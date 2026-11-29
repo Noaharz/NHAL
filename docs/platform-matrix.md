@@ -12,6 +12,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `audio.decode` – Audiodateien im Speicher zu float-PCM (WAV) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `compute.tensor_basic` – Grundrechenarten auf float32-Tensoren (CPU) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
 | `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | abgelehnt | nativ | extern |

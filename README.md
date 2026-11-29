@@ -12,7 +12,7 @@ Auswahl auf die jeweilige Plattform.
 - Ein **Cloud-Dienst** nimmt Netzwerk, Storage und Compute und lässt
   Gamepad-Haptik und Fenster weg.
 
-> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 26 Features:
+> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 27 Features:
 > System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
 > `fs.async_read`, `fs.async_write`, `thread.scheduler`, `thread.basic`,
 > `net.socket_udp`, `net.socket_tcp`, `ipc.local_socket`, `sys.shell`, `sys.info`,
@@ -21,7 +21,8 @@ Auswahl auf die jeweilige Plattform.
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
 > Indirect, Abfragen –, `gfx.mesh_shader` und `gfx.raytracing` mit Metal und
 > Vulkan, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
-> UI-Dreiecke) und Audio (`audio.output`, `audio.mixer`, `audio.decode`). Auf
+> UI-Dreiecke) Audio (`audio.output`, `audio.mixer`, `audio.decode`) und Rechnen
+> (`compute.tensor_basic`). Auf
 > macOS, Linux, Windows und im Web ist jedes Feature gebaut und getestet oder
 > mit Grund abgelehnt ([Linux](backends/linux/README.md),
 > [Windows](backends/windows/README.md)).

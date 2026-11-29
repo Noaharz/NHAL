@@ -1,0 +1,28 @@
+id = "compute.tensor_basic"
+version = 1
+status = "experimental"
+summary = "Grundrechenarten auf float32-Tensoren (CPU)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/compute/tensor_basic.c"]
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/compute/tensor_basic.c"]
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/compute/tensor_basic.c"]
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/compute/tensor_basic.c"]
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/compute/tensor_basic.c"]
+
+[platforms.console]
+policy = "external"
