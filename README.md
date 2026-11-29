@@ -20,7 +20,7 @@ Auswahl auf die jeweilige Plattform.
 > `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan,
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
 > Indirect, Abfragen –, `gfx.mesh_shader` mit Metal, Vulkan und D3D12,
-> `gfx.raytracing` mit Metal und Vulkan, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
+> `gfx.raytracing` mit Metal, Vulkan und D3D12, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
 > UI-Dreiecke), Audio (`audio.output`, `audio.mixer`, `audio.decode`) und Rechnen
 > (`compute.tensor_basic`). Auf
 > macOS, Linux, Windows und im Web ist jedes Feature gebaut und getestet oder

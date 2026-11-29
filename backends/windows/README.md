@@ -13,7 +13,7 @@
 | `gfx.device` | Direct3D 12: erste Hardware-GPU, sonst WARP. HLSL (Shader-Modell 5.1) übersetzt `d3dcompiler_47.dll` zur Laufzeit. Oberflächen über DXGI-Swapchains (`FLIP_DISCARD`, BGRA8). |
 | `gfx2d.batch`, `gfx.allocator` | plattformunabhängig über `gfx.device`. |
 | `gfx.mesh_shader` | Amplification- und Mesh-Shader (Shader-Modell 6.5). HLSL übersetzt DXC zur Laufzeit; `dxcompiler.dll` und `dxil.dll` (Windows-SDK, `bin\<version>\x64`) müssen neben der App oder im Suchpfad liegen, sonst meldet `nhal_init` den Grund. Höchstens 128 Threads je Gruppe. |
-| `gfx.raytracing` | geplant: Inline-Raytracing (DXR 1.1, Ray Queries). |
+| `gfx.raytracing` | Inline-Raytracing (DXR 1.1, Ray Queries) mit DXC (`cs_6_5`); TLAS als Root-SRV auf `t<slot>`. Auf WARP in der CI geprüft. |
 | `audio.output` | WASAPI Shared Mode, ereignisgesteuert, float32; Windows rechnet Rate und Format um. |
 | `input.gamepad` | XInput (bis zu vier Geräte), `xinput1_4.dll` zur Laufzeit geladen. |
 | `net.socket_udp` | Winsock 2, nicht blockierend; `WSAEMSGSIZE` wird zu `truncated`. |
