@@ -97,11 +97,18 @@ struct nhal_gfx_query_set {
 };
 
 /* Für gfx.mesh_shader: gemeinsame Teile aus device.c. */
+
+/* Wie D3D12_RT_FORMAT_ARRAY, das nur der C++-Helfer d3dx12.h kennt. */
+typedef struct nhal_d3d_rt_formats {
+    DXGI_FORMAT RTFormats[8];
+    UINT NumRenderTargets;
+} nhal_d3d_rt_formats;
+
 typedef struct nhal_d3d_gfx_state {
     D3D12_BLEND_DESC blend;
     D3D12_RASTERIZER_DESC raster;
     D3D12_DEPTH_STENCIL_DESC depth;
-    D3D12_RT_FORMAT_ARRAY formats;
+    nhal_d3d_rt_formats formats;
     DXGI_FORMAT dsv;
 } nhal_d3d_gfx_state;
 
