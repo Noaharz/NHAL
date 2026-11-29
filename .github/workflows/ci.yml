@@ -22,6 +22,9 @@ jobs:
         run: cmake --build build --config Release
       - name: Testen
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
+        if: runner.os != 'Linux'
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx2d|window|game_input|audio|gamepad|sys_info)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build

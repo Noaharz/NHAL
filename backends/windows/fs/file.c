@@ -41,6 +41,12 @@ static nhal_status file_open(const char* path, uint32_t flags, nhal_file** out) 
         nhal_win_free_wide(g_alloc, wpath, wbytes);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Datei");
     }
+    const DWORD attr = GetFileAttributesW(wpath);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) { /* wie POSIX: EISDIR */
+        nhal_win_free_wide(g_alloc, wpath, wbytes);
+        g_alloc->free(g_alloc->user, f, sizeof(nhal_file));
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad ist ein Ordner");
+    }
     HANDLE h = CreateFileW(wpath, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                            disposition, FILE_ATTRIBUTE_NORMAL, NULL);
     const DWORD err = GetLastError();

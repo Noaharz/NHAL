@@ -33,10 +33,13 @@ static int counter(void* user) {
     return 100 + idx;
 }
 
+static volatile int g_held, g_release; /* nur als Signal; gelesen mit Pausen */
+
 static int holder(void* user) {
     (void)user;
     T->mutex_lock(g_m);
-    T->sleep_ns(30000000ull); /* 30 ms halten */
+    g_held = 1;
+    while (!g_release) T->sleep_ns(1000000ull); /* halten, bis der Test fertig geprüft hat */
     T->mutex_unlock(g_m);
     return 0;
 }
@@ -91,8 +94,10 @@ int main(void) {
     /* try_lock gegen einen anderen Halter */
     nhal_os_thread* h = NULL;
     CHECK_OK(T->create(holder, NULL, NULL, &h));
-    T->sleep_ns(10000000ull);
+    for (int i = 0; i < 5000 && !g_held; ++i) T->sleep_ns(1000000ull);
+    CHECK(g_held);
     CHECK(!T->mutex_try_lock(g_m));
+    g_release = 1;
     CHECK_OK(T->join(h, NULL));
     CHECK(T->mutex_try_lock(g_m));
     T->mutex_unlock(g_m);

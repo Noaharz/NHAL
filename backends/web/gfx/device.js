@@ -249,6 +249,7 @@ addToLibrary({
       if (typeof navigator === "undefined" || !navigator.gpu) { g.state = -1; g.reason = 1; return; }
       navigator.gpu.requestAdapter().then((a) => {
           if (!a) { g.state = -1; g.reason = 2; return; }
+          g.adapter = a; /* festhalten: sonst kann der Browser die Instanz unter dem Gerät abräumen */
           const info = a.info || {};
           g.name = [info.vendor, info.architecture, info.description].filter((x) => x).join(" ") || "WebGPU";
           const features = [];

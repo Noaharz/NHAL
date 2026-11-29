@@ -129,7 +129,9 @@ static void roundtrip(const char* bind_text) {
     nhal_tcp_socket* refused = NULL;
     s = T->connect(&at, &refused);
     if (s.code == NHAL_OK) {
-        T->wait(refused, NHAL_TCP_WRITABLE, SECOND, &ready);
+        /* Windows wiederholt den Aufbau auch über Loopback einige Male (rund 2 s). */
+        for (int i = 0; i < 10 && T->connected(refused).code == NHAL_ERR_BUSY; ++i)
+            T->wait(refused, NHAL_TCP_WRITABLE, SECOND, &ready);
         CHECK(T->connected(refused).code == NHAL_ERR_UNAVAILABLE);
         T->close(refused);
     } else {

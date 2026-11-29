@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def run(*args):
     return subprocess.run([sys.executable, str(ROOT / "tools" / "nhal.py"), *args],
-                          capture_output=True, text=True, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
 
 
 class NhalCliTest(unittest.TestCase):

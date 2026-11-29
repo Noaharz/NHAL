@@ -751,6 +751,9 @@ def generate(cat: Catalog, sel: Selection, out_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows-Konsole: sonst cp1252 ohne Umlaute
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     default_root = Path(__file__).resolve().parents[2]
     ap = argparse.ArgumentParser(prog="nhalgen", description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=default_root, help="Wurzel des NHAL-Repos")

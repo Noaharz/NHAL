@@ -270,6 +270,9 @@ def cmd_build(cat: nhalgen.Catalog, args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows-Konsole: sonst cp1252 ohne ━, ß …
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         cat = nhalgen.load_catalog(ROOT)
         args = build_parser(cat).parse_args(argv)
