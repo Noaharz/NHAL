@@ -98,10 +98,10 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `ipc.local_socket` auf Xernel: Xernel hat eigene Kanäle zwischen Prozessen; die Anbindung folgt
 - `ipc.local_socket` auf Web (WebAssembly): Ein Browser kann keine lokalen Sockets öffnen
 - `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
-- `net.socket_tcp` auf Xernel: braucht Sockets in xlibc (Netzstack-Server von Xernel)
+- `net.socket_tcp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist
 - `net.socket_tcp` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)
 - `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
-- `net.socket_udp` auf Xernel: braucht Sockets in xlibc (Netzstack-Server von Xernel)
+- `net.socket_udp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
 - `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
@@ -131,7 +131,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `time.monotonic` auf macOS (Apple Silicon): CLOCK_UPTIME_RAW, pausiert im Ruhezustand
 - `time.monotonic` auf Windows: QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert
 - `time.monotonic` auf Linux: CLOCK_MONOTONIC, pausiert im Ruhezustand
-- `time.monotonic` auf Xernel: Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer
+- `time.monotonic` auf Xernel: Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer; ein Syscall für monotone Nanosekunden ist bei Xernel in Arbeit
 - `time.monotonic` auf Web (WebAssembly): performance.now(); der Browser vergröbert die Auflösung, NHAL misst sie beim Start
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
 - `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau

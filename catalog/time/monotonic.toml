@@ -21,7 +21,7 @@ note = "QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert
 
 [platforms.xernel]
 policy = "reject"
-note = "Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer"
+note = "Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer; ein Syscall für monotone Nanosekunden ist bei Xernel in Arbeit"
 
 [platforms.web]
 policy = "native"

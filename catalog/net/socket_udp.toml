@@ -20,7 +20,7 @@ sources = ["backends/posix/net/socket_udp.c"]
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht Sockets in xlibc (Netzstack-Server von Xernel)"
+note = "Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist"
 
 [platforms.web]
 policy = "reject"
