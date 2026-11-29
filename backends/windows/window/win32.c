@@ -222,7 +222,7 @@ static void key_event(w_window* w, unsigned scan, bool down, uint32_t mods_befor
     nhal_evq_push(&X.q, &e);
 }
 
-static void mouse_event(w_window* w, nhal_event_type type, LPARAM lp, int button) {
+static void on_mouse(w_window* w, nhal_event_type type, LPARAM lp, int button) {
     const float x = (float)(short)LOWORD(lp) / w->scale, y = (float)(short)HIWORD(lp) / w->scale;
     nhal_input_event e;
     memset(&e, 0, sizeof e);
@@ -346,27 +346,27 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
             TrackMouseEvent(&t);
             w->tracking = true;
-            mouse_event(w, NHAL_EVENT_MOUSE_ENTER, lp, -1);
+            on_mouse(w, NHAL_EVENT_MOUSE_ENTER, lp, -1);
         }
-        mouse_event(w, NHAL_EVENT_MOUSE_MOVE, lp, -1);
+        on_mouse(w, NHAL_EVENT_MOUSE_MOVE, lp, -1);
         return 0;
     case WM_MOUSELEAVE: {
         w->tracking = false;
         const LPARAM at = MAKELPARAM((WORD)(short)(w->mx * w->scale), (WORD)(short)(w->my * w->scale));
-        mouse_event(w, NHAL_EVENT_MOUSE_LEAVE, at, -1);
+        on_mouse(w, NHAL_EVENT_MOUSE_LEAVE, at, -1);
         return 0;
     }
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_LEFT); return 0;
-    case WM_LBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_LEFT); return 0;
-    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_RIGHT); return 0;
-    case WM_RBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_RIGHT); return 0;
-    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_MIDDLE); return 0;
-    case WM_MBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_MIDDLE); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: on_mouse(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_LEFT); return 0;
+    case WM_LBUTTONUP: on_mouse(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_LEFT); return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: on_mouse(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_RIGHT); return 0;
+    case WM_RBUTTONUP: on_mouse(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_RIGHT); return 0;
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: on_mouse(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_MIDDLE); return 0;
+    case WM_MBUTTONUP: on_mouse(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_MIDDLE); return 0;
     case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
-        mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
+        on_mouse(w, NHAL_EVENT_MOUSE_DOWN, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
         return TRUE;
     case WM_XBUTTONUP:
-        mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
+        on_mouse(w, NHAL_EVENT_MOUSE_UP, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
         return TRUE;
     case WM_MOUSEWHEEL: wheel_event(w, wp, lp, false); return 0;
     case WM_MOUSEHWHEEL: wheel_event(w, wp, lp, true); return 0;

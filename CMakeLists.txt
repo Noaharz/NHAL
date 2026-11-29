@@ -126,6 +126,8 @@ if(NHAL_BUILD_SHARED)
 endif()
 
 if(MSVC)
+    # strncpy, _snwprintf u. a. sind portabel und hier mit festen Grenzen benutzt.
+    target_compile_definitions(nhal PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_compile_options(nhal PRIVATE /W4 $<$<BOOL:${NHAL_WERROR}>:/WX>)
 else()
     target_compile_options(nhal PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes

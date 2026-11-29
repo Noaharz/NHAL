@@ -26,7 +26,7 @@ static nhal_status pool_create(size_t object_size, size_t object_align, size_t c
     if (object_size == 0 || capacity == 0) {
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Objektgröße und Kapazität müssen > 0 sein");
     }
-    if (object_align == 0) object_align = _Alignof(max_align_t);
+    if (object_align == 0) object_align = NHAL_MAX_ALIGN;
     if ((object_align & (object_align - 1)) != 0) {
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ausrichtung muss eine Zweierpotenz sein");
     }

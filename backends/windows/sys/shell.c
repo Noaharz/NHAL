@@ -10,7 +10,9 @@
 #include "nhal/features/sys/shell.h"
 #include "common/sys/shell_util.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 static nhal_status put_wide(const wchar_t* w, char* buf, size_t cap) {
     char u[4 * MAX_PATH];

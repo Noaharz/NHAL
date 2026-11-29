@@ -20,7 +20,7 @@ static nhal_status frame_create(size_t capacity, nhal_mem_frame** out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
     *out = NULL;
     if (capacity == 0) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Kapazität muss > 0 sein");
-    const size_t align = _Alignof(max_align_t);
+    const size_t align = NHAL_MAX_ALIGN;
     const size_t head = (sizeof(nhal_mem_frame) + align - 1) / align * align;
     if (capacity > SIZE_MAX - head) {
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Kapazität wäre größer als der Adressraum");
@@ -43,7 +43,7 @@ static void frame_destroy(nhal_mem_frame* f) {
 }
 
 static void* frame_alloc(nhal_mem_frame* f, size_t size, size_t align) {
-    if (align == 0) align = _Alignof(max_align_t);
+    if (align == 0) align = NHAL_MAX_ALIGN;
     if ((align & (align - 1)) != 0) return NULL;
     const uintptr_t base = (uintptr_t)f->base;
     const uintptr_t cur = base + f->used;

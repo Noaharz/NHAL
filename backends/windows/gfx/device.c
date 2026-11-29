@@ -27,7 +27,14 @@
 #include "nhal/features/gfx/device.h"
 #include "windows/gfx/d3d12.h"
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4115) /* Warnung im SDK-Header selbst */
+#endif
 #include <d3dcompiler.h>
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -16,6 +16,13 @@
 
 #include "nhal/nhal_core.h"
 
+/* Größte grundlegende Ausrichtung. MSVC kennt max_align_t im C-Modus nicht. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NHAL_MAX_ALIGN ((size_t)16u)
+#else
+#define NHAL_MAX_ALIGN _Alignof(max_align_t)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

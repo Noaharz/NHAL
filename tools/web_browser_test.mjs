@@ -104,6 +104,27 @@ async function evaluate(dt, expr) {
   return r.result && r.result.result ? r.result.result.value : undefined;
 }
 
+/* Erster WebGPU-Zugriff: Chrome startet dabei unter Umständen seinen GPU-Prozess
+ * neu (ohne GPU, mit SwiftShader), und die erste Seite verliert ihre Instanz.
+ * Deshalb einmal vorab ein Gerät holen und eine Kopie auf der GPU abwarten. */
+async function warmUpWebGpu(dt, origin) {
+  await dt.call("Page.navigate", { url: `${origin}/runner.html?test=nhal-aufwaermen` });
+  await new Promise((r) => setTimeout(r, 500));
+  const r = await dt.call("Runtime.evaluate", {
+    awaitPromise: true, returnByValue: true,
+    expression: `(async () => {
+      if (!navigator.gpu) return "kein WebGPU";
+      const a = await navigator.gpu.requestAdapter(); if (!a) return "kein Adapter";
+      const d = await a.requestDevice();
+      const b = d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      await d.queue.onSubmittedWorkDone(); await b.mapAsync(GPUMapMode.READ); b.unmap(); d.destroy();
+      return "ok";
+    })().catch((e) => "Fehler: " + e)`,
+  });
+  const v = r.result && r.result.result ? r.result.result.value : "?";
+  if (v !== "ok") console.log(`WebGPU-Aufwärmen: ${v}`);
+}
+
 async function runTest(dt, origin, name) {
   dt.events.length = 0;
   await dt.call("Page.navigate", { url: `${origin}/runner.html?test=${encodeURIComponent(name)}` });
@@ -154,6 +175,8 @@ async function main() {
     await dt.call("Page.enable");
     await dt.call("Runtime.enable");
     ok = true;
+    await warmUpWebGpu(dt, origin);
+    await warmUpWebGpu(dt, origin); /* zweite Runde: läuft auf dem neu gestarteten GPU-Prozess */
     for (const t of tests) ok = (await runTest(dt, origin, t)) && ok;
     dt.close();
   } catch (e) {
