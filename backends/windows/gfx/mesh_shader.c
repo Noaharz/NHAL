@@ -12,7 +12,12 @@
 #include "nhal/features/gfx/mesh_shader.h"
 #include "windows/gfx/d3d12.h"
 
+#include <stdio.h>
 #include <string.h>
+
+#if defined(_MSC_VER)
+#pragma warning(disable : 4324) /* Auffüllen bis zur Ausrichtung ist hier gewollt (Pipeline-Stream) */
+#endif
 
 /* Teilobjekte eines Pipeline-Streams; jedes ist auf sizeof(void*) ausgerichtet. */
 #define SUBOBJECT(name, T)                     \
