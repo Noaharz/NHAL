@@ -2,7 +2,8 @@
 
 > Stand: alle Tests laufen in der CI (`windows-latest`, x86_64, MSVC) grün.
 > Grafik läuft dort auf WARP (Software): Compute, Render, Texturen,
-> Oberflächen, MRT, MSAA, Indirect, Occlusion, Zeitstempel und `gfx2d`.
+> Oberflächen, MRT, MSAA, Indirect, Occlusion, Zeitstempel, `gfx2d` und
+> Mesh-Shader.
 > Nicht geprüft: echte GPUs, ARM64, Audio und Gamepads mit Gerät (der
 > CI-Rechner hat keins), Mehrfachmonitore mit verschiedenen DPI.
 
@@ -11,7 +12,8 @@
 | `window.basic` | Win32. Tasten nach Scancode (physische Lage), Text aus `WM_CHAR`, Per-Monitor-DPI (Größen in Punkten). Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau. |
 | `gfx.device` | Direct3D 12: erste Hardware-GPU, sonst WARP. HLSL (Shader-Modell 5.1) übersetzt `d3dcompiler_47.dll` zur Laufzeit. Oberflächen über DXGI-Swapchains (`FLIP_DISCARD`, BGRA8). |
 | `gfx2d.batch`, `gfx.allocator` | plattformunabhängig über `gfx.device`. |
-| `gfx.mesh_shader`, `gfx.raytracing` | geplant: brauchen Shader-Modell 6.5 und damit DXC. |
+| `gfx.mesh_shader` | Amplification- und Mesh-Shader (Shader-Modell 6.5). HLSL übersetzt DXC zur Laufzeit; `dxcompiler.dll` und `dxil.dll` (Windows-SDK, `bin\<version>\x64`) müssen neben der App oder im Suchpfad liegen, sonst meldet `nhal_init` den Grund. Höchstens 128 Threads je Gruppe. |
+| `gfx.raytracing` | geplant: Inline-Raytracing (DXR 1.1, Ray Queries). |
 | `audio.output` | WASAPI Shared Mode, ereignisgesteuert, float32; Windows rechnet Rate und Format um. |
 | `input.gamepad` | XInput (bis zu vier Geräte), `xinput1_4.dll` zur Laufzeit geladen. |
 | `net.socket_udp` | Winsock 2, nicht blockierend; `WSAEMSGSIZE` wird zu `truncated`. |
