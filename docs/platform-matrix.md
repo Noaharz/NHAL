@@ -34,7 +34,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
-| `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | abgelehnt | nativ | extern |
+| `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | nativ | nativ | extern |
 | `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 
 ## Anmerkungen
@@ -132,7 +132,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `time.monotonic` auf macOS (Apple Silicon): CLOCK_UPTIME_RAW, pausiert im Ruhezustand
 - `time.monotonic` auf Windows: QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert
 - `time.monotonic` auf Linux: CLOCK_MONOTONIC, pausiert im Ruhezustand
-- `time.monotonic` auf Xernel: Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer; ein Syscall für monotone Nanosekunden ist bei Xernel in Arbeit
+- `time.monotonic` auf Xernel: clock_gettime(CLOCK_MONOTONIC) aus xlibc (SYS_CLOCK_NS, gegen den PIT kalibriert, ab Xernel 0.31.0); Xernel kennt keinen Ruhezustand, die Uhr läuft durch; nur x86_64
 - `time.monotonic` auf Web (WebAssembly): performance.now(); der Browser vergröbert die Auflösung, NHAL misst sie beim Start
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
 - `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau

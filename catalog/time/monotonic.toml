@@ -20,8 +20,9 @@ sources = ["backends/windows/time/monotonic.c"]
 note = "QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert"
 
 [platforms.xernel]
-policy = "reject"
-note = "Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer; ein Syscall für monotone Nanosekunden ist bei Xernel in Arbeit"
+policy = "native"
+sources = ["backends/posix/time/monotonic.c"]
+note = "clock_gettime(CLOCK_MONOTONIC) aus xlibc (SYS_CLOCK_NS, gegen den PIT kalibriert, ab Xernel 0.31.0); Xernel kennt keinen Ruhezustand, die Uhr läuft durch; nur x86_64"
 
 [platforms.web]
 policy = "native"

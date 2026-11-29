@@ -31,13 +31,14 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | Xernel / xlibc | NHAL |
 |---|---|
 | `malloc`/`free` | Standard-Allocator (`allocator.c`). Ausrichtungen über 16 Byte richtet NHAL selbst aus, weil xlibc kein `aligned_alloc` hat |
-| – | `mem.pool`, `mem.frame` (plattformunabhängig, laufen nativ) |
+| – | `mem.pool`, `mem.frame`, `audio.mixer`, `audio.decode`, `input.state`, `input.actions`, `compute.tensor_basic` (plattformunabhängig, laufen nativ) |
+| `clock_gettime(CLOCK_MONOTONIC)`, `clock_getres` (ab Xernel 0.31.0, `SYS_CLOCK_NS`) | `time.monotonic` über das POSIX-Backend; in QEMU 17 ns Auflösung. Xernel kennt keinen Ruhezustand, die Uhr läuft durch |
 
 ## Was noch fehlt (und warum)
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `time.monotonic` | Der LAPIC-Timer ist nicht kalibriert: `SYS_GET_TICKS` zählt Ticks unbekannter Dauer; xlibc hat noch kein `time.h` | Kalibrierung des Timers und eine Abfrage der Tick-Frequenz, dann `clock_gettime(CLOCK_MONOTONIC)` |
+| `sys.info` | xlibc hat `uname` und `sysconf` für Seitengröße und CPUs, aber noch keine RAM-Größe | `sysconf(_SC_PHYS_PAGES)` |
 | `fs.file`, `fs.async_read` | Deskriptoren gibt es nur für 0, 1 und 2; der VFS-Server ist noch ein Platzhalter | Datei-Server mit fd-Protokoll, dann `open`/`read`/`close` in xlibc |
 | `thread.scheduler` | Ein Thread pro Prozess | Threads im selben Adressraum (dann ein Backend auf Basis der Xernel-Threads) |
 

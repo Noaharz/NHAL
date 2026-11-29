@@ -32,14 +32,14 @@ class NhalCliTest(unittest.TestCase):
         self.assertIn("web", r.stdout)
 
     def test_check_all_reports_missing_on_xernel(self):
-        r = run("check", "--all", "--features", "time.monotonic")
+        r = run("check", "--all", "--features", "fs.file")  # VFS fehlt auf Xernel noch
         self.assertEqual(r.returncode, 1)
         self.assertIn("xernel", r.stderr)
         self.assertIn("FEHLT", r.stdout)
         self.assertIn("extern", r.stdout)   # console
 
     def test_xernel_memory_features(self):
-        r = run("check", "--xernel", "--features", "mem.pool,mem.frame")
+        r = run("check", "--xernel", "--features", "mem.pool,mem.frame,time.monotonic")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("nativ", r.stdout)
 
@@ -50,7 +50,7 @@ class NhalCliTest(unittest.TestCase):
         self.assertIn("Threads", r.stdout)
 
     def test_optional_is_not_fatal(self):
-        r = run("check", "--xernel", "--optional", "time.monotonic")
+        r = run("check", "--xernel", "--optional", "fs.file")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("weggelassen", r.stdout)
 

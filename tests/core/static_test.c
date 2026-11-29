@@ -14,6 +14,12 @@ int main(void) {
     CHECK(clock->struct_size == sizeof(nhal_time_monotonic_v1));
     const uint64_t a = clock->now_ns();
     CHECK(clock->now_ns() >= a);
+    /* Die Uhr läuft auch: warten, bis sich der Wert ändert (ohne Sleep, das es nicht überall gibt). */
+    uint64_t b = a;
+    for (unsigned long i = 0; i < 400000000ul && b == a; ++i) b = clock->now_ns();
+    CHECK(b > a);
+    CHECK(clock->resolution_ns() >= 1 && clock->resolution_ns() < 100000000u);
+    printf("static_test: Uhr läuft, Auflösung %llu ns\n", (unsigned long long)clock->resolution_ns());
     nhal_shutdown(ctx);
     return check_report("static_test");
 }
