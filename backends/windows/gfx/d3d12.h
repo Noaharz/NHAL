@@ -71,6 +71,7 @@ typedef struct d_res {
     uint64_t offset;
     nhal_gfx_texture* texture;
     nhal_gfx_sampler* sampler;
+    D3D12_GPU_VIRTUAL_ADDRESS accel; /* TLAS aus gfx.raytracing */
 } d_res;
 
 struct nhal_gfx_group {
@@ -123,6 +124,7 @@ nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, i
 void nhal_d3d_release_blob(void* blob);
 ID3D12Device* nhal_d3d_device(void);
 void* nhal_d3d_alloc(size_t size);
+void nhal_d3d_free(void* p, size_t size);
 void nhal_d3d_push_error(const char* msg);
 void nhal_d3d_free_pipeline(nhal_gfx_pipeline* p);
 nhal_status nhal_d3d_make_root(nhal_gfx_pipeline* p);
@@ -130,5 +132,21 @@ void nhal_d3d_layouts_of(const nhal_gfx_group_layout* const in[NHAL_GFX_MAX_GROU
 void nhal_d3d_record(nhal_gfx_pass* p, nhal_status s);
 /* Prüft und bindet alles für einen Mesh-Draw; NULL bei Fehler (steht in der Liste). */
 ID3D12GraphicsCommandList* nhal_d3d_ready_mesh(nhal_gfx_pass* p);
+
+/* Für gfx.raytracing. */
+nhal_status nhal_d3d_ray_caps(void);
+/* Puffer im Gerätespeicher mit UAV-Zugriff in einem festen Zustand (nicht verfolgt), z. B. für BLAS/TLAS. */
+nhal_status nhal_d3d_fixed_buffer(uint64_t size, D3D12_RESOURCE_STATES state, ID3D12Resource** out);
+/* Hilfspuffer (verfolgt) für die Dauer einer Befehlsliste: host = CPU-sichtbar, sonst UAV. */
+nhal_gfx_buffer* nhal_d3d_temp_buffer(uint64_t size, bool host);
+void nhal_d3d_drop_buffer(nhal_gfx_buffer* b);
+void nhal_d3d_drop_resource(ID3D12Resource* r);
+/* Befehlsliste außerhalb eines Passes, sonst NULL mit Fehler in der Liste. */
+ID3D12GraphicsCommandList* nhal_d3d_outside_pass(nhal_gfx_commands* c, const char* what);
+void nhal_d3d_record_commands(nhal_gfx_commands* c, nhal_status s);
+void nhal_d3d_use(nhal_gfx_commands* c, nhal_gfx_buffer* b, D3D12_RESOURCE_STATES state);
+void nhal_d3d_uav_barrier(nhal_gfx_commands* c);
+/* pass_set_tlas: Slot als Beschleunigungsstruktur setzen. */
+void nhal_d3d_set_accel(nhal_gfx_pass* p, uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS va);
 
 #endif /* NHAL_BACKEND_WINDOWS_GFX_D3D12_H */

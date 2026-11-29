@@ -31,6 +31,22 @@ static const char* k_msl =
     "    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ? res.instance_id + 1 : 0;\n"
     "}\n";
 
+/* D3D12: Ray Query im Compute-Shader (DXC, cs_6_5); TLAS als Root-SRV auf t0. */
+static const char* k_hlsl =
+    "RaytracingAccelerationStructure as : register(t0);\n"
+    "RWStructuredBuffer<uint> outv : register(u1);\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void trace(uint3 id : SV_DispatchThreadID) {\n"
+    "    if (id.x >= 32 || id.y >= 32) return;\n"
+    "    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n"
+    "    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n"
+    "    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;\n"
+    "    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n"
+    "    q.Proceed();\n"
+    "    uint res = 0;\n"
+    "    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) res = q.CommittedInstanceIndex() + 1;\n"
+    "    outv[id.y * 32 + id.x] = res;\n"
+    "}\n";
+
 static const char* k_glsl =
     "#extension GL_EXT_ray_query : require\n"
     "layout(set = 0, binding = 0) uniform accelerationStructureEXT as;\n"
@@ -119,7 +135,7 @@ int main(void) {
     const nhal_gfx_tlas_desc td = { 4 };
     CHECK_OK(R->tlas_create(&td, &tlas));
 
-    const nhal_gfx_shader_desc sd = { k_msl, NULL, NULL, NULL, 0, k_glsl };
+    const nhal_gfx_shader_desc sd = { k_msl, NULL, k_hlsl, NULL, 0, k_glsl };
     nhal_gfx_shader* sh = NULL;
     CHECK_OK(G->shader_create(&sd, &sh));
     const nhal_gfx_binding_desc binds[2] = {

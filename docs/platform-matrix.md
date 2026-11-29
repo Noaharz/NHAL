@@ -19,7 +19,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
-| `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
+| `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `gfx2d.batch` – 2D auf gfx.device: Sprites, Rechtecke, Tilemaps, Text (eingebaute Bitmap-Schrift) und Dreiecke für Immediate-Mode-UIs | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.actions` – Aktionen mit Bindungen an Tasten, Maus und Gamepad, Standard-Belegung | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll() | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
@@ -76,7 +76,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `gfx.mesh_shader` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.mesh_shader` auf Web (WebAssembly): WebGPU kennt keine Mesh-Shader
 - `gfx.raytracing` auf macOS (Apple Silicon): Metal (MTLAccelerationStructure, Ray Queries in MSL); nhal_init meldet UNAVAILABLE ohne passende GPU
-- `gfx.raytracing` auf Windows: Inline-Raytracing braucht Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)
+- `gfx.raytracing` auf Windows: D3D12 Inline-Raytracing (DXR 1.1, Ray Queries); Shader mit TLAS übersetzt DXC (cs_6_5), dxcompiler.dll und dxil.dll neben der App; nhal_init meldet UNAVAILABLE ohne RaytracingTier 1.1
 - `gfx.raytracing` auf Linux: Vulkan VK_KHR_acceleration_structure und VK_KHR_ray_query; nhal_init meldet UNAVAILABLE ohne passende GPU. Noch nicht auf echter GPU geprüft: lavapipe stürzt beim BLAS-Bau ab (Treiberfehler, auch ohne NHAL)
 - `gfx.raytracing` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.raytracing` auf Web (WebAssembly): WebGPU kennt kein Raytracing

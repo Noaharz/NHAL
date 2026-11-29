@@ -1225,9 +1225,15 @@ static nhal_status make_root(nhal_gfx_pipeline* p, bool graphics) {
         uint32_t nt = 0, ns = 0;
         for (uint32_t i = 0; i < l->count; ++i) {
             const nhal_gfx_binding_desc* b = &l->bindings[i];
-            if (b->kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE)
-                return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Raytracing gibt es mit D3D12 noch nicht");
-            if (is_buffer_kind(b->kind)) {
+            if (b->kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE) { /* TLAS als Root-SRV (t<slot>) */
+                D3D12_ROOT_PARAMETER* r = &params[np];
+                r->ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+                r->Descriptor.ShaderRegister = b->slot;
+                r->Descriptor.RegisterSpace = g;
+                r->ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+                p->buffer_param[b->slot] = (uint8_t)np++;
+                dwords += 2;
+            } else if (is_buffer_kind(b->kind)) {
                 D3D12_ROOT_PARAMETER* r = &params[np];
                 r->ParameterType = b->kind == NHAL_GFX_BIND_UNIFORM_BUFFER  ? D3D12_ROOT_PARAMETER_TYPE_CBV
                                  : b->kind == NHAL_GFX_BIND_STORAGE_BUFFER ? D3D12_ROOT_PARAMETER_TYPE_UAV
@@ -1507,13 +1513,18 @@ static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc*
     p->kind = D_COMPUTE;
     p->pl = layout;
     ID3DBlob* cs = NULL;
-    s = compile_stage(d->shader, d->entry, D_CS, wg, &cs);
+    void* dxc_blob = NULL;
+    D3D12_SHADER_BYTECODE dxc_code;
+    memset(&dxc_code, 0, sizeof dxc_code);
+    bool ray = false; /* Ray Queries brauchen Shader-Modell 6.5, also DXC */
+    for (uint32_t i = 0; i < layout.slots.count; ++i) ray |= layout.slots.bindings[i].kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE;
+    s = ray ? nhal_d3d_compile_dxc(d->shader, d->entry, 3, wg, &dxc_blob, &dxc_code) : compile_stage(d->shader, d->entry, D_CS, wg, &cs);
     if (!s.code) s = make_root(p, false);
     if (!s.code) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC c;
         memset(&c, 0, sizeof c);
         c.pRootSignature = p->root;
-        c.CS = bytecode(cs);
+        c.CS = ray ? dxc_code : bytecode(cs);
         const HRESULT hr = ID3D12Device_CreateComputePipelineState(V.dev, &c, &IID_ID3D12PipelineState, (void**)&p->pso);
         if (FAILED(hr)) {
             push_hr("CreateComputePipelineState", hr);
@@ -1521,6 +1532,7 @@ static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc*
         }
     }
     release(cs);
+    nhal_d3d_release_blob(dxc_blob);
     if (s.code) {
         free_pipeline(p);
         return s;
@@ -2044,6 +2056,10 @@ static bool bind_space(nhal_gfx_pass* p, uint32_t g, const nhal_gfx_layout* l, c
             D3D12_CPU_DESCRIPTOR_HANDLE dst = tex_cpu;
             dst.ptr += (SIZE_T)it++ * V.view_stride;
             ID3D12Device_CopyDescriptorsSimple(V.dev, 1, dst, cpu_at(&V.views, src), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        } else if (b->kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE) {
+            const UINT param = pl->buffer_param[b->slot];
+            if (compute) ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cl, param, r->accel);
+            else ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cl, param, r->accel);
         } else if (b->kind == NHAL_GFX_BIND_SAMPLER) {
             D3D12_CPU_DESCRIPTOR_HANDLE dst = smp_cpu;
             dst.ptr += (SIZE_T)is++ * V.smp_stride;
@@ -2521,8 +2537,9 @@ nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, i
     if (!sh || !entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder Einstiegspunkt fehlt");
     if (!valid_identifier(entry)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Einstiegspunkt ist kein gültiger Name");
     if (!dxc_load()) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt");
-    static const wchar_t* const k_targets[3] = { L"as_6_5", L"ms_6_5", L"ps_6_5" };
-    static const wchar_t* const k_stages[3] = { L"NHAL_STAGE_OBJECT=1", L"NHAL_STAGE_MESH=1", L"NHAL_STAGE_FRAGMENT=1" };
+    static const wchar_t* const k_targets[4] = { L"as_6_5", L"ms_6_5", L"ps_6_5", L"cs_6_5" };
+    static const wchar_t* const k_stages[4] = { L"NHAL_STAGE_OBJECT=1", L"NHAL_STAGE_MESH=1", L"NHAL_STAGE_FRAGMENT=1",
+                                                 L"NHAL_STAGE_COMPUTE=1" };
     wchar_t wentry[80], entry_macro[96], size_macro[80];
     MultiByteToWideChar(CP_UTF8, 0, entry, -1, wentry, 80);
     _snwprintf(entry_macro, 96, L"NHAL_ENTRY_%ls=1", wentry);
@@ -2576,6 +2593,7 @@ void nhal_d3d_release_blob(void* blob) {
 
 ID3D12Device* nhal_d3d_device(void) { return V.dev; }
 void* nhal_d3d_alloc(size_t size) { return zalloc(size); }
+void nhal_d3d_free(void* p, size_t size) { zfree(p, size); }
 void nhal_d3d_push_error(const char* msg) { push_error(msg); }
 void nhal_d3d_free_pipeline(nhal_gfx_pipeline* p) { free_pipeline(p); }
 nhal_status nhal_d3d_make_root(nhal_gfx_pipeline* p) { return make_root(p, false); }
@@ -2585,6 +2603,77 @@ void nhal_d3d_layouts_of(const nhal_gfx_group_layout* const in[NHAL_GFX_MAX_GROU
 void nhal_d3d_record(nhal_gfx_pass* p, nhal_status s) { record(p->owner, s); }
 ID3D12GraphicsCommandList* nhal_d3d_ready_mesh(nhal_gfx_pass* p) {
     return ready_to_draw(p, D_MESH) ? p->owner->L->cl : NULL;
+}
+
+nhal_status nhal_d3d_ray_caps(void) {
+    nhal_status s = not_ready();
+    if (s.code) return s;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 o5;
+    memset(&o5, 0, sizeof o5);
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_D3D12_OPTIONS5, &o5, sizeof o5)) ||
+        o5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Das D3D12-Gerät kann kein Inline-Raytracing (RaytracingTier 1.1)");
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_5 };
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) ||
+        sm.HighestShaderModel < D3D_SHADER_MODEL_6_5)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Das D3D12-Gerät kann kein Shader-Modell 6.5");
+    if (!dxc_load())
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt – Ray Queries brauchen DXC (mit dxil.dll neben der App)");
+    return nhal_status_ok();
+}
+
+nhal_status nhal_d3d_fixed_buffer(uint64_t size, D3D12_RESOURCE_STATES state, ID3D12Resource** out) {
+    D3D12_HEAP_PROPERTIES hp;
+    memset(&hp, 0, sizeof hp);
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    const D3D12_RESOURCE_DESC d = buffer_desc(size, true);
+    if (FAILED(ID3D12Device_CreateCommittedResource(V.dev, &hp, D3D12_HEAP_FLAG_NONE, &d, state, NULL, &IID_ID3D12Resource,
+                                                    (void**)out)))
+        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein GPU-Speicher für die Beschleunigungsstruktur");
+    return nhal_status_ok();
+}
+
+nhal_gfx_buffer* nhal_d3d_temp_buffer(uint64_t size, bool host) {
+    nhal_gfx_buffer* b = (nhal_gfx_buffer*)zalloc(sizeof *b);
+    if (!b) return NULL;
+    if (make_buffer_res(size, host, !host, b).code || (host && !b->mapped)) {
+        release(b->t.res);
+        zfree(b, sizeof *b);
+        return NULL;
+    }
+    return b;
+}
+
+void nhal_d3d_drop_buffer(nhal_gfx_buffer* b) {
+    if (b) drop_buffer(b);
+}
+
+void nhal_d3d_drop_resource(ID3D12Resource* r) {
+    if (!r) return;
+    garbage g = empty_garbage();
+    g.object = (IUnknown*)r;
+    trash(g);
+}
+
+ID3D12GraphicsCommandList* nhal_d3d_outside_pass(nhal_gfx_commands* c, const char* what) {
+    if (!c) return NULL;
+    if (c->pass.kind != D_PASS_NONE) {
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, what));
+        return NULL;
+    }
+    return c->L->cl;
+}
+
+void nhal_d3d_record_commands(nhal_gfx_commands* c, nhal_status s) { record(c, s); }
+void nhal_d3d_use(nhal_gfx_commands* c, nhal_gfx_buffer* b, D3D12_RESOURCE_STATES state) { use(c->L, &b->t, state); }
+void nhal_d3d_uav_barrier(nhal_gfx_commands* c) { uav_barrier(c->L); }
+
+void nhal_d3d_set_accel(nhal_gfx_pass* p, uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS va) {
+    if (!check_slot(p, slot)) return;
+    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_ACCEL, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    memset(&p->res[slot], 0, sizeof p->res[slot]);
+    p->res[slot].accel = va;
+    p->dirty = true;
 }
 
 static void feature_shutdown(void);

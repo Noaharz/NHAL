@@ -11,8 +11,9 @@ link = ["-Wl,-framework,Metal", "-Wl,-framework,Foundation"]
 note = "Metal (MTLAccelerationStructure, Ray Queries in MSL); nhal_init meldet UNAVAILABLE ohne passende GPU"
 
 [platforms.windows]
-policy = "planned"
-note = "Inline-Raytracing braucht Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)"
+policy = "native"
+sources = ["backends/windows/gfx/raytracing.c"]
+note = "D3D12 Inline-Raytracing (DXR 1.1, Ray Queries); Shader mit TLAS übersetzt DXC (cs_6_5), dxcompiler.dll und dxil.dll neben der App; nhal_init meldet UNAVAILABLE ohne RaytracingTier 1.1"
 
 [platforms.linux]
 policy = "native"
