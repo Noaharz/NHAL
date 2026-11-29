@@ -69,3 +69,12 @@ Besonderheiten des Browsers, die NHAL beschreibt, statt sie zu verstecken:
   landen unter `/drop/` im virtuellen FS.
 - `sys.shell`: Ordner liegen im virtuellen FS und sind flüchtig. `open()`
   öffnet nur URLs (neuer Tab, oft nur nach einer Nutzeraktion erlaubt).
+
+## Browser-Tests ohne GPU (CI)
+
+Chrome ohne GPU (Linux-CI, WebGPU über SwiftShader) verliert die
+WebGPU-Instanz, sobald eine Seite in eine Canvas präsentiert *und* Puffer
+zurückliest. Einzeln geht beides. `tools/web_browser_test.mjs` prüft das vor
+den Tests; trifft es zu, lässt `gfx_test` nur seinen Canvas-Teil weg und nennt
+den Grund. Canvas prüfen dort weiter `window` und `game_input`, auf echten
+GPUs auch `gfx_test`.
