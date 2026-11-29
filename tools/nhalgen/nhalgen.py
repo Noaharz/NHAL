@@ -679,7 +679,7 @@ def render_sources_cmake(cat: Catalog, sel: Selection) -> str:
             entry = sup.base + "/" + js
             if entry not in js_libs:
                 js_libs.append(entry)
-    inputs = ["${NHAL_ROOT}/" + str(p.relative_to(cat.root)) for p in sorted((cat.root / "catalog").rglob("*.toml"))]
+    inputs = ["${NHAL_ROOT}/" + p.relative_to(cat.root).as_posix() for p in sorted((cat.root / "catalog").rglob("*.toml"))]
     for o in cat.overlays:
         inputs += [p.as_posix() for p in sorted(o.rglob("*.toml"))]
     return "\n".join([

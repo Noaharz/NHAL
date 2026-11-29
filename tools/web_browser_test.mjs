@@ -140,7 +140,12 @@ async function main() {
   const browser = spawn(chrome, [
     "--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     "--no-first-run", "--no-default-browser-check", "--enable-unsafe-webgpu",
-    "--autoplay-policy=no-user-gesture-required", "about:blank",
+    "--autoplay-policy=no-user-gesture-required",
+    /* Linux ohne GPU (CI): WebGPU über SwiftShader (Vulkan in Software) statt einer GPU, die es nicht gibt. */
+    ...(process.platform === "linux" && !process.env.NHAL_BROWSER_GPU
+      ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-webgpu-adapter=swiftshader", "--disable-vulkan-surface"]
+      : []),
+    "about:blank",
   ], { stdio: "ignore" });
   let ok = false;
   try {
