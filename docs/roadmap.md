@@ -5,7 +5,7 @@
 | **0 – Fundament** ✅ | Lizenz, CMake, Katalog-Schema, `nhalgen`, `./nhal` (Plattform- und Feature-Auswahl), Kern, `time.monotonic`, Tests, CI, Guard | baubares Gerüst, erstes Feature auf macOS/Linux/Windows/Web |
 | **1 – System** ✅ | `fs.file`, `fs.async_read`, `mem.pool`, `mem.frame`, `thread.scheduler`; Xernel mit xlibc: echte Toolchain, Allocator, Tests in QEMU | ein Werkzeug ohne Fenster läuft nur mit NHAL (`examples/files_minimal`) |
 | **2 – Spiele-Pfad** ✅ (macOS, Linux) | `gfx.device` v2 (Metal ✅, WebGPU ✅, Vulkan ✅), `gfx.mesh_shader` (Metal ✅, Vulkan ✅), `gfx.raytracing` (Metal ✅, Vulkan – lavapipe-Fehler, siehe backends/linux), `window.basic` (Cocoa ✅, Web ✅, X11 ✅), `input.state` ✅, `input.actions` ✅, `input.gamepad` ✅, `audio.output` ✅, `net.socket_udp` ✅, `sys.shell` ✅ | ein kleines Spiel läuft auf macOS und Linux (`examples/game_input` läuft auf macOS, Linux und im Web) |
-| **3 – Windows** (geschrieben, ungeprüft) | `gfx.device` (D3D12 ✎), `window.basic` (Win32 ✎), `audio.output` (WASAPI ✎), `input.gamepad` (XInput ✎), `net.socket_udp` (Winsock ✎), `ipc.local_socket` (Named Pipes ✎), `thread.basic` ✎, `sys.*` ✎; ✎ = noch nie auf Windows kompiliert, die CI (`windows-latest`) prüft beim ersten Push. `fs.async_*` nutzt wie unter POSIX feste I/O-Threads (ReadFile/WriteFile mit Offset); IOCP wäre nur eine Optimierung und ist zurückgestellt. Offen: Mesh-Shader und Raytracing (brauchen DXC) | alle drei Desktop-Plattformen |
+| **3 – Windows** ✅ | `gfx.device` (D3D12 ✅, auf WARP geprüft), `gfx2d.batch` ✅, `gfx.allocator` ✅, `window.basic` (Win32 ✅), `input.gamepad` (XInput), `audio.output` (WASAPI), `net.*` (Winsock ✅), `ipc.local_socket` (Named Pipes ✅), `thread.basic` ✅, `sys.*` ✅. Alle Tests in der CI (`windows-latest`) grün; Audio und Gamepad dort nur ohne Gerät geprüft. `fs.async_*` nutzt feste I/O-Threads, IOCP ist zurückgestellt. Offen: Mesh-Shader und Raytracing (brauchen DXC) | alle drei Desktop-Plattformen |
 | **3b – Web** ✅ | `fs.*` (virtuelles FS), `gfx.device` (WebGPU), `audio.output` (Web Audio), `input.gamepad`; Tests in headless Chrome (`--browser`) | Spiele-Pfad im Browser |
 | **4 – Xernel** | `time.monotonic` (sobald der Timer kalibriert ist), `fs.*` (sobald es einen Datei-Server gibt), Threads | alle System-Features auf Xernel |
 | **5 – v0.1** | Doku, Beispiele, Plattform-Matrix vollständig | erste öffentliche Version |
@@ -44,16 +44,14 @@
    Fehlerereignisse und localStorage), `thread.basic` (Threads mit Namen,
    Mutex, Bedingung mit Zeitlimit), `ipc.local_socket` (Unix-Domain-Sockets,
    nicht blockierend, `wait`) und `gfx.allocator` (Heap mit verzögertem
-   Freigeben, Ring pro Frame) über `gfx.device`. Auf macOS und Linux
-   (POSIX) bzw. im Web, wo es geht. Offen: die Windows-Backends dieser
-   Features, Minidumps.
+   Freigeben, Ring pro Frame) über `gfx.device`. Auf macOS, Linux
+   und Windows bzw. im Web, wo es geht. Offen: Minidumps.
 
 Damit ist die vereinbarte Reihenfolge abgearbeitet. Linux ist seither
-nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Für
-Windows sind alle Backends geschrieben, aber noch nie kompiliert: eine
-Windows-VM auf ARM ließ sich nicht zum Laufen bringen, deshalb prüft erst die
-CI (siehe `backends/windows/README.md`). Es fehlen außerdem die Features, die
-auf Xernel neue Systemfunktionen brauchen (Phase 4).
+nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Windows
+ist ebenfalls fertig und läuft in der CI grün (siehe
+`backends/windows/README.md`). Es fehlen die Features, die auf Xernel neue
+Systemfunktionen brauchen (Phase 4).
 
 ## Offene Designfragen
 

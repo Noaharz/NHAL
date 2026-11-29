@@ -132,7 +132,7 @@ async function warmUpWebGpu(dt, origin) {
     })().catch((e) => "Fehler: " + e)`,
   });
   const v = r.result && r.result.result ? r.result.result.value : "?";
-  if (v !== "ok") console.log(`WebGPU-Aufwärmen: ${v}`);
+  console.log(`WebGPU-Aufwärmen: ${v}`);
 }
 
 async function runTest(dt, origin, name) {
@@ -174,7 +174,7 @@ async function main() {
     "--autoplay-policy=no-user-gesture-required",
     /* Linux ohne GPU (CI): WebGPU über SwiftShader (Vulkan in Software) statt einer GPU, die es nicht gibt. */
     ...(process.platform === "linux" && !process.env.NHAL_BROWSER_GPU
-      ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-webgpu-adapter=swiftshader", "--disable-vulkan-surface"]
+      ? ["--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader"]
       : []),
     "about:blank",
   ], { stdio: "ignore" });

@@ -1,8 +1,10 @@
 # Windows-Backends
 
-> Stand: geschrieben, **noch nicht auf Windows kompiliert und getestet**.
-> Die Test-VM (Windows 11 auf ARM) ist in Arbeit; bis dahin gilt hier nichts
-> als geprüft.
+> Stand: alle Tests laufen in der CI (`windows-latest`, x86_64, MSVC) grün.
+> Grafik läuft dort auf WARP (Software): Compute, Render, Texturen,
+> Oberflächen, MRT, MSAA, Indirect, Occlusion, Zeitstempel und `gfx2d`.
+> Nicht geprüft: echte GPUs, ARM64, Audio und Gamepads mit Gerät (der
+> CI-Rechner hat keins), Mehrfachmonitore mit verschiedenen DPI.
 
 | Feature | Umsetzung |
 |---|---|
