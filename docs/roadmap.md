@@ -9,7 +9,7 @@
 | **3b – Web** ✅ | `fs.*` (virtuelles FS), `gfx.device` (WebGPU), `audio.output` (Web Audio), `input.gamepad`; Tests in headless Chrome (`--browser`) | Spiele-Pfad im Browser |
 | **4 – Xernel** | `time.monotonic` (sobald der Timer kalibriert ist), `fs.*` (sobald es einen Datei-Server gibt), Threads | alle System-Features auf Xernel |
 | **5 – v0.1** | Doku, Beispiele, Plattform-Matrix vollständig | erste öffentliche Version |
-| **später** | ✅ externe Backends (Katalog-Overlay), ✅ Konsolen-Vorlage (`templates/console_overlay`), `net.*` (✅ `net.socket_tcp`; offen: Namensauflösung, TLS, WebSocket), `compute.tensor_*`, statische Bindung ohne Tabellen, Bindings (✅ Rust und C# für Kern, `time.monotonic`, `sys.info`, siehe `bindings/`; offen: weitere Features) | |
+| **später** | ✅ externe Backends (Katalog-Overlay), ✅ Konsolen-Vorlage (`templates/console_overlay`), `net.*` (✅ `net.socket_tcp`; offen: Namensauflösung, TLS, WebSocket), `compute.tensor_*`, ✅ statische Bindung (`nhal/nhal_static.h`: `NHAL_STATIC_<FEATURE>` ohne Suche zur Laufzeit), Bindings (✅ Rust und C# für Kern, `time.monotonic`, `sys.info`, siehe `bindings/`; offen: weitere Features) | |
 
 ## Als Nächstes (vereinbarte Reihenfolge)
 
@@ -57,8 +57,9 @@ Systemfunktionen brauchen (Phase 4).
 
 - **Wayland ohne XWayland:** `window.basic` nutzt unter Linux X11. Ein
   eigenes Wayland-Backend (xdg-shell, Text über text-input) fehlt noch.
-- **Statische Bindung:** Bei genau einem Backend pro Build könnten die
-  Feature-Header die Funktionen auch direkt deklarieren (ohne Zeiger), etwa per
-  `NHAL_STATIC_DISPATCH`.
+- **Statische Bindung, zweite Stufe:** `NHAL_STATIC_<FEATURE>` spart die
+  Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
+  Direkt deklarierte Funktionen ohne Zeiger bräuchten feste Symbolnamen in
+  allen Backends.
 - **Mehrere Versionen gleichzeitig:** Ein Backend bietet `_v1` und `_v2` an,
   damit Apps schrittweise umsteigen können.

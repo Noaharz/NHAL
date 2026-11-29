@@ -127,6 +127,13 @@ uint64_t t = clock->now_ns();                                          /* Hot Pa
 nhal_shutdown(ctx);
 ```
 
+Ohne Suche zur Laufzeit geht es auch statisch, für Features des Builds:
+
+```c
+#include "nhal/nhal_static.h"
+const nhal_time_monotonic_v1* clock = NHAL_STATIC_TIME_MONOTONIC; /* Fehler beim Kompilieren, wenn nicht im Build */
+```
+
 Beispiele: [examples/minimal](examples/minimal) (Start, Fähigkeiten, Uhr) und
 [examples/files_minimal](examples/files_minimal) (Werkzeug ohne Fenster: Ordner
 lesen, asynchron laden, Prüfsummen parallel).

@@ -609,6 +609,37 @@ def render_features_h(cat: Catalog, sel: Selection) -> str:
     return "\n".join(out)
 
 
+def render_static_h(cat: Catalog, sel: Selection) -> str:
+    """Statische Bindung: je gebautem Feature ein Makro auf seine Funktionstabelle."""
+    out = [
+        f"/* {HEADER_NOTE} */",
+        "/*",
+        " * Statische Bindung (nur für Features dieses Builds):",
+        " *   const nhal_time_monotonic_v1* clock = NHAL_STATIC_TIME_MONOTONIC;",
+        " * liefert dieselbe Tabelle wie nhal_get(), aber ohne Suche zur Laufzeit.",
+        " * Ein Feature außerhalb des Builds ist ein Fehler beim Kompilieren; mit",
+        " * LTO kann der Compiler die Aufrufe direkt auflösen.",
+        " * Gültig nur, solange das Feature aktiv ist (nhal_init gelungen, Feature",
+        " * Pflicht oder per nhal_query als aktiv bestätigt). Vorher den Header des",
+        " * Features einbinden.",
+        " */",
+        "#ifndef NHAL_STATIC_H",
+        "#define NHAL_STATIC_H",
+        "",
+        '#include "nhal/nhal_backend.h"',
+        "",
+        "#ifdef __cplusplus",
+        'extern "C" {',
+        "#endif",
+        "",
+    ]
+    for f in sel.order:
+        out.append(f"extern const nhal_feature_impl nhal_impl_{f.symbol};")
+        out.append(f"#define NHAL_STATIC_{f.macro} ((const nhal_{f.symbol}_v{f.version}*)nhal_impl_{f.symbol}.table)")
+    out += ["", "#ifdef __cplusplus", "}", "#endif", "", "#endif /* NHAL_STATIC_H */", ""]
+    return "\n".join(out)
+
+
 def render_registry_c(cat: Catalog, sel: Selection) -> str:
     index = {f.id: i for i, f in enumerate(sel.order)}
     out = [
@@ -744,6 +775,7 @@ def _write_if_changed(path: Path, text: str) -> None:
 def generate(cat: Catalog, sel: Selection, out_dir: Path) -> None:
     _write_if_changed(out_dir / "include/nhal/nhal_features.h", render_features_h(cat, sel))
     _write_if_changed(out_dir / "src/nhal_registry.c", render_registry_c(cat, sel))
+    _write_if_changed(out_dir / "include/nhal/nhal_static.h", render_static_h(cat, sel))
     _write_if_changed(out_dir / "nhal_sources.cmake", render_sources_cmake(cat, sel))
 
 

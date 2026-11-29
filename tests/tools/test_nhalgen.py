@@ -138,6 +138,8 @@ class NhalgenTest(unittest.TestCase):
         self.assertIn("#define NHAL_HAS_A_BASE 1", header)
         self.assertIn("deps_b_top[] = { 0u }", registry)
         self.assertIn("NHAL_REQUIRED", registry)
+        static = (out / "include/nhal/nhal_static.h").read_text(encoding="utf-8")
+        self.assertIn("#define NHAL_STATIC_B_TOP ((const nhal_b_top_v1*)nhal_impl_b_top.table)", static)
         self.assertIn("backends/desk/a_base.c", sources)
 
     def _js_feature(self, pid):
