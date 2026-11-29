@@ -104,11 +104,12 @@ async function evaluate(dt, expr) {
   return r.result && r.result.result ? r.result.result.value : undefined;
 }
 
-/* Erster WebGPU-Zugriff: Chrome startet dabei unter Umständen seinen GPU-Prozess
- * neu (ohne GPU, mit SwiftShader), und die erste Seite verliert ihre Instanz.
- * Deshalb einmal vorab ein Gerät holen und eine Kopie auf der GPU abwarten. */
-async function warmUpWebGpu(dt, origin) {
-  await dt.call("Page.navigate", { url: `${origin}/runner.html?test=nhal-aufwaermen` });
+/* Prüft WebGPU vorab in einer leeren Seite: canvas = false nur Zurücklesen,
+ * true zusätzlich eine Canvas präsentieren. Ergebnis "ok" oder ein Grund.
+ * Chrome ohne GPU (SwiftShader) verliert die Instanz, wenn eine Seite
+ * präsentiert und zurückliest; das erkennt der Läufer so vor den Tests. */
+async function probeWebGpu(dt, origin, canvas) {
+  await dt.call("Page.navigate", { url: `${origin}/runner.html?test=nhal-probe` });
   await new Promise((r) => setTimeout(r, 500));
   const r = await dt.call("Runtime.evaluate", {
     awaitPromise: true, returnByValue: true,
@@ -117,9 +118,8 @@ async function warmUpWebGpu(dt, origin) {
       const a = await navigator.gpu.requestAdapter(); if (!a) return "kein Adapter";
       const d = await a.requestDevice();
       const b = d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      const canvas = document.getElementById("nhal-canvas");
-      const cx = canvas && canvas.getContext("webgpu");
-      if (cx) { /* erste Canvas: auch die Präsentation einmal anstoßen */
+      const cx = ${canvas} && document.getElementById("nhal-canvas").getContext("webgpu");
+      if (cx) {
         cx.configure({ device: d, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
         const e = d.createCommandEncoder();
         e.beginRenderPass({ colorAttachments: [{ view: cx.getCurrentTexture().createView(), loadOp: "clear",
@@ -131,13 +131,12 @@ async function warmUpWebGpu(dt, origin) {
       return "ok";
     })().catch((e) => "Fehler: " + e)`,
   });
-  const v = r.result && r.result.result ? r.result.result.value : "?";
-  console.log(`WebGPU-Aufwärmen: ${v}`);
+  return r.result && r.result.result ? r.result.result.value : "?";
 }
 
-async function runTest(dt, origin, name) {
+async function runTest(dt, origin, name, extra) {
   dt.events.length = 0;
-  await dt.call("Page.navigate", { url: `${origin}/runner.html?test=${encodeURIComponent(name)}` });
+  await dt.call("Page.navigate", { url: `${origin}/runner.html?test=${encodeURIComponent(name)}${extra}` });
   const deadline = Date.now() + TIMEOUT_MS;
   let result = null;
   while (Date.now() < deadline) {
@@ -185,9 +184,14 @@ async function main() {
     await dt.call("Page.enable");
     await dt.call("Runtime.enable");
     ok = true;
-    await warmUpWebGpu(dt, origin);
-    await warmUpWebGpu(dt, origin); /* zweite Runde: läuft auf dem neu gestarteten GPU-Prozess */
-    for (const t of tests) ok = (await runTest(dt, origin, t)) && ok;
+    const plain = await probeWebGpu(dt, origin, false);
+    const both = plain === "ok" ? await probeWebGpu(dt, origin, true) : plain;
+    let extra = "";
+    if (plain === "ok" && both !== "ok") {
+      console.log(`WebGPU: Zurücklesen geht, zusammen mit einer Canvas nicht (${both}) – Oberflächen-Teil von gfx_test entfällt`);
+      extra = "&nocanvasreadback=1";
+    }
+    for (const t of tests) ok = (await runTest(dt, origin, t, extra)) && ok;
     dt.close();
   } catch (e) {
     console.error(String(e.message || e));

@@ -22,6 +22,8 @@ var Module;
 (() => {
   // Eigener Gültigkeitsbereich: Emscripten legt globale Namen wie "out" an.
   const name = new URLSearchParams(location.search).get("test") || "gfx";
+  // Vom Läufer gesetzt, wenn der Browser Canvas und Zurücklesen nicht zusammen kann (Chrome ohne GPU).
+  globalThis.nhalNoCanvasReadback = new URLSearchParams(location.search).get("nocanvasreadback") === "1";
   const out = document.getElementById("out");
   window.nhalResult = null;
   window.nhalLog = [];

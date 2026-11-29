@@ -405,6 +405,10 @@ static void setup_texture(void) {
 static void setup_surface(void) {
     nhal_gfx_surface_desc sd = { 0, NULL };
 #ifdef __EMSCRIPTEN__
+    if (EM_ASM_INT({ return globalThis.nhalNoCanvasReadback ? 1 : 0; })) {
+        printf("gfx_test: Oberfläche übersprungen – dieser Browser kann Canvas und Zurücklesen nicht auf einer Seite (Chrome ohne GPU)\n");
+        return;
+    }
     sd.kind = NHAL_GFX_SURFACE_CANVAS;
     sd.handle = (void*)"#nhal-canvas";
 #elif defined(__APPLE__)
