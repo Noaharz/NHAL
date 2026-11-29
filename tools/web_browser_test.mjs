@@ -117,6 +117,16 @@ async function warmUpWebGpu(dt, origin) {
       const a = await navigator.gpu.requestAdapter(); if (!a) return "kein Adapter";
       const d = await a.requestDevice();
       const b = d.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const canvas = document.getElementById("nhal-canvas");
+      const cx = canvas && canvas.getContext("webgpu");
+      if (cx) { /* erste Canvas: auch die Präsentation einmal anstoßen */
+        cx.configure({ device: d, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: "opaque" });
+        const e = d.createCommandEncoder();
+        e.beginRenderPass({ colorAttachments: [{ view: cx.getCurrentTexture().createView(), loadOp: "clear",
+                                                 storeOp: "store", clearValue: [0, 0, 0, 1] }] }).end();
+        d.queue.submit([e.finish()]);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
       await d.queue.onSubmittedWorkDone(); await b.mapAsync(GPUMapMode.READ); b.unmap(); d.destroy();
       return "ok";
     })().catch((e) => "Fehler: " + e)`,

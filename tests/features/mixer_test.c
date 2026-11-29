@@ -16,7 +16,7 @@ static float g_dc[4800];
 static float g_alt[4800];
 static float g_stereo[2 * 64];
 
-static bool near(float a, float b, float eps) { return a - b < eps && b - a < eps; }
+static bool approx(float a, float b, float eps) { return a - b < eps && b - a < eps; }
 
 static void render(nhal_audio_mixer* m, uint32_t frames) {
     while (frames) {
@@ -88,12 +88,12 @@ int main(void) {
     CHECK_OK(M->play(m, &dc, &pd, &v));
     CHECK(M->voice_playing(m, v));
     M->render(m, g_out, BLK);
-    CHECK(near(g_out[0], 0.35355f, 1e-3f) && near(g_out[1], 0.35355f, 1e-3f));
+    CHECK(approx(g_out[0], 0.35355f, 1e-3f) && approx(g_out[1], 0.35355f, 1e-3f));
     CHECK(M->voices_active(m) == 1);
     /* ganz links: nach einem Block Überblendung */
     CHECK_OK(M->voice_set(m, v, 0.5f, -1.0f, 1.0f));
     render(m, 2 * BLK);
-    CHECK(near(g_out[0], 0.5f, 1e-3f) && near(g_out[1], 0.0f, 1e-3f));
+    CHECK(approx(g_out[0], 0.5f, 1e-3f) && approx(g_out[1], 0.0f, 1e-3f));
     /* Ende des Sounds (4800 Frames) */
     render(m, 4800);
     CHECK(!M->voice_playing(m, v) && M->voices_active(m) == 0);
@@ -116,7 +116,7 @@ int main(void) {
     CHECK(M->voice_playing(m, v));
     CHECK_OK(M->voice_stop(m, v));
     M->render(m, g_out, BLK);
-    CHECK(near(g_out[(BLK - 1) * 2], 0.0f, 0.01f)); /* ausgeblendet */
+    CHECK(approx(g_out[(BLK - 1) * 2], 0.0f, 0.01f)); /* ausgeblendet */
     CHECK(g_out[0] > 0.5f);
     CHECK(!M->voice_playing(m, v));
     printf("mixer_test: Tonhöhe, Schleife, Stopp geprüft\n");
@@ -126,7 +126,7 @@ int main(void) {
     pd = play(1, 1, 0.5f, 1, true);
     CHECK_OK(M->play(m, &st, &pd, &v));
     render(m, 2 * BLK);
-    CHECK(near(g_out[0], 0.125f, 1e-3f) && near(g_out[1], 0.0f, 1e-3f)); /* L: 1 · 0,5 · 0,25 */
+    CHECK(approx(g_out[0], 0.125f, 1e-3f) && approx(g_out[1], 0.0f, 1e-3f)); /* L: 1 · 0,5 · 0,25 */
     CHECK_OK(M->voice_stop(m, v));
     render(m, BLK);
 
@@ -147,7 +147,7 @@ int main(void) {
     pd = play(2, 0.5f, 0, 1, true);
     CHECK_OK(M->play(m, &dc_st, &pd, &v));
     const float lp_dc = peak(m, 10);
-    CHECK(near(lp_dc, 0.5f, 0.01f));
+    CHECK(approx(lp_dc, 0.5f, 0.01f));
     printf("mixer_test: Filter – Hochpass DC %.4f, Tiefpass Nyquist %.4f, Tiefpass DC %.3f\n", hp, lp_alt, lp_dc);
 
     /* Volle Befehlsschlange ohne render(). */
@@ -168,7 +168,7 @@ int main(void) {
     pd = play(0, 1, 0, 1, true);
     CHECK_OK(M->play(m, &st, &pd, NULL));
     M->render(m, g_out, BLK);
-    CHECK(near(g_out[0], 0.5f, 1e-3f) && near(g_out[BLK - 1], 0.5f, 1e-3f));
+    CHECK(approx(g_out[0], 0.5f, 1e-3f) && approx(g_out[BLK - 1], 0.5f, 1e-3f));
     M->destroy(m);
     printf("mixer_test: Bus, Schlange, Mono geprüft\n");
 

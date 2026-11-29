@@ -51,7 +51,7 @@ static size_t make_wav(uint32_t format, uint32_t channels, uint32_t rate, uint32
     return at + 8 + bytes;
 }
 
-static bool near(float a, float b) { return a - b < 1e-4f && b - a < 1e-4f; }
+static bool approx(float a, float b) { return a - b < 1e-4f && b - a < 1e-4f; }
 
 int main(void) {
     const nhal_request req = { NHAL_FEATURE_AUDIO_DECODE, 1u, NHAL_REQUIRED };
@@ -73,7 +73,7 @@ int main(void) {
     CHECK(fi.container == NHAL_AUDIO_CONTAINER_WAV && fi.channels == 2 && fi.sample_rate == 44100 && fi.frames == 2 &&
           fi.bits_per_sample == 16 && !fi.is_float);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 2 && near(out[0], 0.0f) && near(out[1], 0.5f) && near(out[2], -1.0f) && near(out[3], 32767.0f / 32768.0f));
+    CHECK(n == 2 && approx(out[0], 0.0f) && approx(out[1], 0.5f) && approx(out[2], -1.0f) && approx(out[3], 32767.0f / 32768.0f));
     /* begrenzter Platz */
     CHECK_OK(D->decode(g_buf, size, out, 1, NULL, &n));
     CHECK(n == 1);
@@ -82,29 +82,29 @@ int main(void) {
     const uint8_t s8[3] = { 0, 128, 255 };
     size = make_wav(1, 1, 8000, 8, s8, 3, false);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 3 && near(out[0], -1.0f) && near(out[1], 0.0f) && near(out[2], 127.0f / 128.0f));
+    CHECK(n == 3 && approx(out[0], -1.0f) && approx(out[1], 0.0f) && approx(out[2], 127.0f / 128.0f));
 
     /* 24 Bit mono */
     const uint8_t s24[6] = { 0x00, 0x00, 0x40, 0x00, 0x00, 0xC0 };
     size = make_wav(1, 1, 48000, 24, s24, 6, false);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 2 && near(out[0], 0.5f) && near(out[1], -0.5f));
+    CHECK(n == 2 && approx(out[0], 0.5f) && approx(out[1], -0.5f));
 
     /* 32 Bit PCM über EXTENSIBLE */
     const uint8_t s32[4] = { 0x00, 0x00, 0x00, 0x40 };
     size = make_wav(1, 1, 48000, 32, s32, 4, true);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 1 && near(out[0], 0.5f));
+    CHECK(n == 1 && approx(out[0], 0.5f));
 
     /* float 32 und 64 */
     const float f32[2] = { 0.25f, -0.75f };
     size = make_wav(3, 2, 48000, 32, f32, sizeof f32, false);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 1 && fi.is_float && near(out[0], 0.25f) && near(out[1], -0.75f));
+    CHECK(n == 1 && fi.is_float && approx(out[0], 0.25f) && approx(out[1], -0.75f));
     const double f64[1] = { -0.125 };
     size = make_wav(3, 1, 48000, 64, f64, sizeof f64, false);
     CHECK_OK(D->decode(g_buf, size, out, 16, &fi, &n));
-    CHECK(n == 1 && near(out[0], -0.125f));
+    CHECK(n == 1 && approx(out[0], -0.125f));
 
     /* abgeschnitten: data meldet 8 Bytes, es sind aber nur 4 da */
     size = make_wav(1, 1, 8000, 16, s16, sizeof s16, false);

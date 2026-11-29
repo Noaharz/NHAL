@@ -3,12 +3,20 @@
  * schreibt den Bericht und ruft dann den vorher installierten Handler – hier
  * einer, der mit Code 42 endet (so entsteht kein Absturzbericht des Systems).
  * Der Elternprozess findet den Bericht über previous().
+ * Windows: Der Test startet sich selbst als Kindprozess (--kind), der mit
+ * einer Zugriffsverletzung abstürzt; der frühere Filter endet mit Code 42.
  * Web: Bericht von Hand und über ein simuliertes Fehlerereignis.
  */
 #include "nhal/features/sys/crash_report.h"
 #include "check.h"
 
+#if defined(_WIN32)
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#define rmdir _rmdir
+#else
 #include <dirent.h>
+#endif
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +27,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#else
+#elif !defined(_WIN32)
 #include <sys/wait.h>
 #endif
 
@@ -37,31 +45,53 @@ static bool file_contains(const char* path, const char* needle) {
     return strstr(buf, needle) != NULL;
 }
 
-static int count_reports(void) {
-    DIR* d = opendir(DIR_NAME);
-    if (!d) return -1;
-    int n = 0;
-    struct dirent* e;
-    while ((e = readdir(d)) != NULL) n += strstr(e->d_name, "-crash-") != NULL;
-    closedir(d);
-    return n;
-}
-
-static void cleanup(void) {
+/* Ruft fn für jeden Eintrag im Testordner (ohne "." und ".."). */
+static void each_entry(void (*fn)(const char* name, void* user), void* user) {
+#if defined(_WIN32)
+    WIN32_FIND_DATAA fd;
+    const HANDLE h = FindFirstFileA(DIR_NAME "\\*", &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] != '.') fn(fd.cFileName, user);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
     DIR* d = opendir(DIR_NAME);
     if (!d) return;
     struct dirent* e;
-    char p[512];
     while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.') continue;
-        snprintf(p, sizeof p, "%s/%s", DIR_NAME, e->d_name);
-        remove(p);
+        if (e->d_name[0] != '.') fn(e->d_name, user);
     }
     closedir(d);
+#endif
+}
+
+static void count_one(const char* name, void* user) { *(int*)user += strstr(name, "-crash-") != NULL; }
+
+static int count_reports(void) {
+    int n = 0;
+    each_entry(count_one, &n);
+    return n;
+}
+
+static void remove_one(const char* name, void* user) {
+    (void)user;
+    char p[512];
+    snprintf(p, sizeof p, "%s/%s", DIR_NAME, name);
+    remove(p);
+}
+
+static void cleanup(void) {
+    each_entry(remove_one, NULL);
     rmdir(DIR_NAME);
 }
 
-#ifndef __EMSCRIPTEN__
+#if defined(_WIN32)
+static LONG WINAPI earlier_filter(EXCEPTION_POINTERS* ep) {
+    (void)ep;
+    ExitProcess(42);
+}
+#elif !defined(__EMSCRIPTEN__)
 static void earlier_handler(int sig) {
     (void)sig;
     _exit(42);
@@ -78,13 +108,47 @@ static nhal_context* start(void) {
     return ctx;
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc > 1 && !strcmp(argv[1], "--kind")) {
+        const nhal_crash_desc kd = { DIR_NAME, "crash-test", "1.2" };
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        SetUnhandledExceptionFilter(earlier_filter); /* steht vor NHAL in der Kette */
+        start();
+        if (!C || C->install(&kd).code != NHAL_OK) return 3;
+        *(volatile int*)(uintptr_t)8 = 1; /* Zugriffsverletzung */
+        return 4;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     cleanup();
     mkdir(DIR_NAME, 0700);
     const nhal_crash_desc desc = { DIR_NAME, "crash-test", "1.2" };
     char path[512];
 
-#ifndef __EMSCRIPTEN__
+#if defined(_WIN32)
+    fflush(stdout);
+    {
+        char cmd[1024];
+        snprintf(cmd, sizeof cmd, "\"%s\" --kind", argv[0]);
+        STARTUPINFOA si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        DWORD code = 0;
+        const BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+        CHECK(ok);
+        if (ok) {
+            WaitForSingleObject(pi.hProcess, 30000);
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        CHECK(code == 42); /* früherer Filter lief nach NHAL */
+    }
+#elif !defined(__EMSCRIPTEN__)
     fflush(stdout);
     const pid_t child = fork();
     if (child == 0) {
