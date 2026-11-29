@@ -1,0 +1,32 @@
+id = "sys.crash_report"
+version = 1
+status = "experimental"
+summary = "Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/sys/crash_report.c"]
+note = "Signal-Handler auf eigenem Stack, backtrace()"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/sys/crash_report.c"]
+note = "SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/sys/crash_report.c"]
+note = "Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht Signale oder Fehlerkanäle in Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/web/sys/crash_report.c"]
+note = "window error/unhandledrejection; Bericht im virtuellen FS und im localStorage (für previous nach dem Neuladen)"
+
+[platforms.console]
+policy = "external"

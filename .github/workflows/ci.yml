@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest, windows-latest]
+        os: [macos-14, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +33,29 @@ jobs:
         run: |
           cmake -S examples/game_input -B examples/game_input/build
           cmake --build examples/game_input/build --config Release
+
+  # Linux mit denselben Paketen wie die Test-VM: Vulkan über lavapipe (ohne GPU),
+  # glslang, X11 und ALSA; Fenster- und Grafiktests laufen unter Xvfb.
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pakete
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake python3 git \
+            libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools libx11-dev libasound2-dev xvfb xauth
+      - name: Konfigurieren
+        run: cmake -S . -B build -DNHAL_WERROR=ON
+      - name: Bauen
+        run: cmake --build build -j4
+      - name: Testen (unter Xvfb)
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+      - name: Beispiele
+        run: |
+          cmake -S examples/files_minimal -B examples/files_minimal/build && cmake --build examples/files_minimal/build
+          cmake -S examples/game_input -B examples/game_input/build && cmake --build examples/game_input/build
 
   # Braucht den Xernel-Workspace: Repo-Variable XERNEL_REPO (Git-URL) setzen.
   # Ohne sie wird der Job übersprungen und als übersprungen angezeigt.

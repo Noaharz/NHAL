@@ -12,11 +12,12 @@ note = "Metal (MTLAccelerationStructure, Ray Queries in MSL); nhal_init meldet U
 
 [platforms.windows]
 policy = "planned"
-note = "DXR (Inline-Raytracing) folgt mit dem D3D12-Backend"
+note = "Inline-Raytracing braucht Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)"
 
 [platforms.linux]
-policy = "planned"
-note = "VK_KHR_acceleration_structure und VK_KHR_ray_query folgen mit dem Vulkan-Backend"
+policy = "native"
+sources = ["backends/vulkan/gfx/raytracing.c"]
+note = "Vulkan VK_KHR_acceleration_structure und VK_KHR_ray_query; nhal_init meldet UNAVAILABLE ohne passende GPU. Noch nicht auf echter GPU geprüft: lavapipe stürzt beim BLAS-Bau ab (Treiberfehler, auch ohne NHAL)"
 
 [platforms.xernel]
 policy = "planned"

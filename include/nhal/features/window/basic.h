@@ -29,6 +29,9 @@
  *     nicht selbst tut (Menü mit "Beenden", Dock-Symbol). Touch gibt es auf
  *     dem Mac nicht (das Trackpad liefert Maus und Rad), Stifte über
  *     Grafiktabletts schon.
+ *   - Linux: X11 (unter Wayland über XWayland). Datei-Drops, Touch und
+ *     Stift gibt es dort noch nicht, scale ist immer 1. Wiederholte Tasten
+ *     kommen als KEY_DOWN mit repeat. inject_key geht über XSendEvent.
  *   - Web: ein Fenster ist eine Canvas (vorhandene per CSS-Selektor oder neu
  *     angelegte). Titel setzt document.title. wait_events kann nicht
  *     blockieren. QUIT gibt es nicht. Abgelegte Dateien schreibt NHAL ins
@@ -62,8 +65,16 @@ typedef struct nhal_window_desc {
 /* Werte gleich wie nhal_gfx_surface_kind, damit native() direkt in gfx passt. */
 typedef enum nhal_window_native_kind {
     NHAL_WINDOW_NATIVE_NSVIEW = 2, /* handle: NSView* */
-    NHAL_WINDOW_NATIVE_CANVAS = 3  /* handle: const char* CSS-Selektor */
+    NHAL_WINDOW_NATIVE_CANVAS = 3, /* handle: const char* CSS-Selektor */
+    NHAL_WINDOW_NATIVE_XLIB = 4,   /* handle: const nhal_window_xlib* */
+    NHAL_WINDOW_NATIVE_HWND = 5    /* handle: HWND */
 } nhal_window_native_kind;
+
+/* X11 (Xlib): Display* und Window; gleiches Layout wie nhal_gfx_xlib. */
+typedef struct nhal_window_xlib {
+    void* display;
+    unsigned long window;
+} nhal_window_xlib;
 
 typedef struct nhal_window_native {
     nhal_window_native_kind kind;

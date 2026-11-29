@@ -91,6 +91,8 @@ def build_parser(cat: nhalgen.Catalog) -> argparse.ArgumentParser:
     b.add_argument("--skip-unavailable", action="store_true",
                    help="nicht baubare Plattformen nur melden statt als Fehler zu werten")
     b.add_argument("--werror", action="store_true", help="Warnungen als Fehler")
+    b.add_argument("--external-backends", action="append", default=[], type=Path, metavar="ORDNER",
+                   help="Ordner mit externen Backends (Katalog-Overlay, z. B. für Konsolen)")
     return ap
 
 
@@ -185,7 +187,7 @@ def configure_command(pid: str, cat: nhalgen.Catalog, toolchains: dict[str, Path
         return None, "Backends liegen außerhalb dieses Repos"
     if pid in toolchains:
         return base + [f"-DCMAKE_TOOLCHAIN_FILE={toolchains[pid]}"], ""
-    if plat.toolchain:
+    if plat.toolchain:  # aus einem Overlay ist der Pfad schon absolut
         return base + [f"-DCMAKE_TOOLCHAIN_FILE={ROOT / plat.toolchain}"], ""
     if plat.wrapper:
         if shutil.which(plat.wrapper):
@@ -217,6 +219,9 @@ def cmd_build(cat: nhalgen.Catalog, args) -> int:
 
         build = args.build_dir.resolve() / pid
         defines = [f"-DNHAL_WERROR={'ON' if args.werror else 'OFF'}"]
+        if args.external_backends:
+            dirs = ";".join(str(d.resolve()) for d in args.external_backends)
+            defines.append(f"-DNHAL_EXTERNAL_BACKEND_DIR={dirs}")
         manifest_path = build / "nhal.selection.toml"
         defines.append(f"-DNHAL_MANIFEST={manifest_path if explicit else ''}")
         cmd, why = configure_command(pid, cat, toolchains, ROOT, build, defines)
@@ -268,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cat = nhalgen.load_catalog(ROOT)
         args = build_parser(cat).parse_args(argv)
+        for overlay in getattr(args, "external_backends", []):
+            nhalgen.apply_overlay(cat, overlay)
         if args.cmd == "list":
             return cmd_list(cat)
         if args.cmd == "check":

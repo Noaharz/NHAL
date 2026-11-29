@@ -4,12 +4,18 @@
  * Bildhälfte). Zurückgelesen und pixelweise geprüft. Läuft nur, wo das
  * Feature gebaut wird (heute macOS); ohne fähige GPU wird der Grund gemeldet.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
 #include "nhal/features/gfx/mesh_shader.h"
 #include "check.h"
 
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 static const char* k_msl =
     "#include <metal_stdlib>\n"
@@ -33,6 +39,38 @@ static const char* k_msl =
     "}\n"
     "struct FIn { VOut v; POut p; };\n"
     "fragment float4 frag(FIn in [[stage_in]]) { return in.p.color; }\n";
+
+/* Vulkan: Task (Object), Mesh und Fragment in einem GLSL-Modul. */
+static const char* k_glsl =
+    "#ifdef NHAL_STAGE_FRAGMENT\n"
+    "#extension GL_EXT_mesh_shader : require\n"
+    "#endif\n"
+    "struct Payload { vec4 color; };\n"
+    "#ifdef NHAL_ENTRY_obj\n"
+    "layout(set = 0, binding = 0) uniform U { vec4 color; } u;\n"
+    "taskPayloadSharedEXT Payload payload;\n"
+    "void obj() { if (gl_LocalInvocationIndex == 0u) payload.color = u.color; EmitMeshTasksEXT(1u, 1u, 1u); }\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_msh\n"
+    "layout(max_vertices = 4, max_primitives = 2, triangles) out;\n"
+    "taskPayloadSharedEXT Payload payload;\n"
+    "layout(location = 0) perprimitiveEXT out vec4 pcolor[];\n"
+    "const vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 1.0));\n"
+    "void msh() {\n"
+    "    uint t = gl_LocalInvocationIndex;\n"
+    "    SetMeshOutputsEXT(4u, 2u);\n"
+    "    if (t < 4u) gl_MeshVerticesEXT[t].gl_Position = vec4(kPos[t], 0.0, 1.0);\n"
+    "    if (t < 2u) {\n"
+    "        gl_PrimitiveTriangleIndicesEXT[t] = t == 0u ? uvec3(0u, 1u, 2u) : uvec3(0u, 2u, 3u);\n"
+    "        pcolor[t] = payload.color;\n"
+    "    }\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_frag\n"
+    "layout(location = 0) perprimitiveEXT in vec4 pcolor;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void frag() { o = pcolor; }\n"
+    "#endif\n";
 
 enum { W = 64, H = 64, ROW = 256 };
 
@@ -75,7 +113,7 @@ int main(void) {
         return check_report("mesh_test");
     }
 
-    const nhal_gfx_shader_desc sd = { k_msl, NULL, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc sd = { k_msl, NULL, NULL, NULL, 0, k_glsl };
     nhal_gfx_shader* sh = NULL;
     CHECK_OK(G->shader_create(&sd, &sh));
     const nhal_gfx_binding_desc ub = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_OBJECT, NHAL_GFX_FORMAT_NONE };

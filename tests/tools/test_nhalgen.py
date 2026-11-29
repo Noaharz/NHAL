@@ -224,5 +224,81 @@ class NhalgenTest(unittest.TestCase):
         self.assertEqual(nhalgen.split_list(["a,b", " c ", ""]), ["a", "b", "c"])
 
 
+    # ── Overlay für externe Backends ─────────────────────────────────────────
+
+    def _overlay(self, policy="native", source=True, feature="a.base", plat=True):
+        o = self.cat.root / "overlay"
+        if plat:
+            self.cat.write("overlay/overlay.toml", '[platforms.box]\nallocator = ["alloc.c"]\n')
+            self.cat.write("overlay/alloc.c", "/* leer */\n")
+        body = f'id = "{feature}"\n\n[platforms.box]\npolicy = "{policy}"\nsources = ["box/a.c"]\n'
+        self.cat.write("overlay/catalog/" + "/".join(feature.split(".")) + ".toml", body)
+        if source:
+            self.cat.write("overlay/box/a.c", "/* leer */\n")
+        return o
+
+    def test_overlay_fills_external_and_builds_platform(self):
+        self.cat.feature("a.base")
+        cat = self.cat.load()
+        o = self._overlay()
+        nhalgen.apply_overlay(cat, o)
+        sel = nhalgen.resolve(cat, "box", ["a.base"], [])
+        out = self.cat.root / "out"
+        nhalgen.generate(cat, sel, out)
+        text = (out / "nhal_sources.cmake").read_text(encoding="utf-8")
+        base = o.resolve().as_posix()
+        self.assertIn(f'set(NHAL_FEATURE_SOURCES "{base}/box/a.c")', text)
+        self.assertIn(f'set(NHAL_ALLOCATOR_SOURCES "{base}/alloc.c")', text)
+        self.assertIn(f'set(NHAL_OVERLAY_DIRS "{base}")', text)
+        self.assertIn(f"{base}/catalog/a/base.toml", text)  # Neu-Konfigurieren bei Änderung
+
+    def test_overlay_only_fills_external_entries(self):
+        self.cat.feature("a.base")
+        self.cat.write("overlay/catalog/a/base.toml", 'id = "a.base"\n\n[platforms.desk]\npolicy = "native"\nsources = ["x.c"]\n')
+        self.cat.write("overlay/x.c", "/* leer */\n")
+        cat = self.cat.load()
+        with self.assertRaises(nhalgen.CatalogError) as ctx:
+            nhalgen.apply_overlay(cat, self.cat.root / "overlay")
+        self.assertTrue(any("external" in e for e in ctx.exception.errors))
+
+    def test_overlay_errors(self):
+        self.cat.feature("a.base")
+        cat = self.cat.load()
+        with self.assertRaises(nhalgen.CatalogError) as ctx:
+            nhalgen.apply_overlay(cat, self._overlay(source=False))
+        self.assertTrue(any("Quelle box/a.c fehlt" in e for e in ctx.exception.errors))
+        cat = self.cat.load()
+        with self.assertRaises(nhalgen.CatalogError) as ctx:
+            nhalgen.apply_overlay(cat, self._overlay(policy="planned"))
+        self.assertTrue(any("native oder emulated" in e for e in ctx.exception.errors))
+        cat = self.cat.load()
+        with self.assertRaises(nhalgen.CatalogError) as ctx:
+            nhalgen.apply_overlay(cat, self._overlay(feature="z.fehlt"))
+        self.assertTrue(any("gibt es im Katalog nicht" in e for e in ctx.exception.errors))
+
+    def test_overlay_without_platform_data_keeps_platform_external(self):
+        self.cat.feature("a.base")
+        cat = self.cat.load()
+        nhalgen.apply_overlay(cat, self._overlay(plat=False))
+        with self.assertRaises(nhalgen.CatalogError):
+            nhalgen.resolve(cat, "box", ["a.base"], [])
+
+    def test_external_entry_without_overlay_names_the_option(self):
+        self.cat.feature("a.base")
+        self.cat.feature("a.extra")
+        cat = self.cat.load()
+        o = self._overlay()
+        nhalgen.apply_overlay(cat, o)
+        a = nhalgen.analyse(cat, "box", ["a.extra"], [])
+        self.assertTrue(any("NHAL_EXTERNAL_BACKEND_DIR" in e for e in a.errors))
+
+    def test_console_template_is_a_valid_overlay(self):
+        root = Path(__file__).resolve().parents[2]
+        cat = nhalgen.load_catalog(root)
+        nhalgen.apply_overlay(cat, root / "templates" / "console_overlay")
+        sel = nhalgen.resolve(cat, "console", ["time.monotonic"], [])
+        self.assertEqual([f.id for f in sel.order], ["time.monotonic"])
+
+
 if __name__ == "__main__":
     unittest.main()

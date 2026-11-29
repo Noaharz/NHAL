@@ -9,8 +9,10 @@ policy = "native"
 sources = ["backends/posix/net/socket_udp.c"]
 
 [platforms.windows]
-policy = "planned"
-note = "Winsock-Backend folgt"
+policy = "native"
+sources = ["backends/windows/net/socket_udp.c"]
+link = ["ws2_32"]
+note = "Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)"
 
 [platforms.linux]
 policy = "native"

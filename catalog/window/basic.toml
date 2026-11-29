@@ -11,12 +11,16 @@ link = ["-Wl,-framework,AppKit", "-Wl,-framework,Foundation"]
 note = "Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)"
 
 [platforms.windows]
-policy = "planned"
-note = "Win32-Backend folgt"
+policy = "native"
+sources = ["backends/windows/window/win32.c"]
+link = ["user32"]
+note = "Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau"
 
 [platforms.linux]
-policy = "planned"
-note = "Wayland-Backend (mit X11 als Rückfall) folgt"
+policy = "native"
+sources = ["backends/linux/window/x11.c"]
+link = ["-lX11"]
+note = "X11/Xlib (unter Wayland über XWayland); noch ohne Drops, Touch, Stift und HiDPI"
 
 [platforms.xernel]
 policy = "planned"

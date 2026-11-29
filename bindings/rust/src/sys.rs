@@ -1,0 +1,132 @@
+//! Rohe C-Schnittstelle (nhal_core.h und Feature-Header). Layout wie in C.
+#![allow(non_camel_case_types)]
+
+use std::os::raw::{c_char, c_int, c_void};
+
+pub type nhal_feature_id = u32;
+pub const NHAL_FEATURE_NONE: nhal_feature_id = 0;
+
+/// Feature-ID wie im Generator: FNV-1a (32 Bit) über den Namen.
+pub const fn feature_id(name: &str) -> nhal_feature_id {
+    let bytes = name.as_bytes();
+    let mut h: u32 = 0x811c_9dc5;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u32;
+        h = h.wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    h
+}
+
+pub type nhal_code = c_int;
+pub const NHAL_OK: nhal_code = 0;
+pub const NHAL_ERR_INVALID_ARGUMENT: nhal_code = 1;
+pub const NHAL_ERR_UNSUPPORTED: nhal_code = 2;
+pub const NHAL_ERR_UNAVAILABLE: nhal_code = 3;
+pub const NHAL_ERR_OUT_OF_MEMORY: nhal_code = 4;
+pub const NHAL_ERR_IO: nhal_code = 5;
+pub const NHAL_ERR_NOT_FOUND: nhal_code = 6;
+pub const NHAL_ERR_BUSY: nhal_code = 7;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_status {
+    pub code: nhal_code,
+    pub feature: nhal_feature_id,
+    pub reason: *const c_char,
+}
+
+#[repr(C)]
+pub struct nhal_allocator {
+    pub alloc: Option<unsafe extern "C" fn(*mut c_void, usize, usize) -> *mut c_void>,
+    pub free: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, usize)>,
+    pub user: *mut c_void,
+}
+
+pub type nhal_need = c_int;
+pub const NHAL_REQUIRED: nhal_need = 0;
+pub const NHAL_OPTIONAL: nhal_need = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_request {
+    pub feature: nhal_feature_id,
+    pub version: u32,
+    pub need: nhal_need,
+}
+
+#[repr(C)]
+pub struct nhal_manifest {
+    pub requests: *const nhal_request,
+    pub count: usize,
+}
+
+#[repr(C)]
+pub struct nhal_init_info {
+    pub struct_size: u32,
+    pub manifest: *const nhal_manifest,
+    pub allocator: *const nhal_allocator,
+}
+
+#[repr(C)]
+pub struct nhal_context {
+    _private: [u8; 0],
+}
+
+pub type nhal_support = c_int;
+
+#[repr(C)]
+pub struct nhal_feature_info {
+    pub id: nhal_feature_id,
+    pub name: *const c_char,
+    pub version: u32,
+    pub support: nhal_support,
+    pub active: bool,
+    pub status: nhal_status,
+}
+
+extern "C" {
+    pub fn nhal_code_name(code: nhal_code) -> *const c_char;
+    pub fn nhal_build_manifest() -> *const nhal_manifest;
+    pub fn nhal_init(info: *const nhal_init_info, out: *mut *mut nhal_context) -> nhal_status;
+    pub fn nhal_shutdown(ctx: *mut nhal_context);
+    pub fn nhal_get(ctx: *const nhal_context, feature: nhal_feature_id, version: u32) -> *const c_void;
+    pub fn nhal_query(ctx: *const nhal_context, feature: nhal_feature_id, info: *mut nhal_feature_info) -> bool;
+    pub fn nhal_feature_count() -> usize;
+    pub fn nhal_feature_at(ctx: *const nhal_context, index: usize, info: *mut nhal_feature_info) -> bool;
+    pub fn nhal_platform_name() -> *const c_char;
+    pub fn nhal_feature_name(feature: nhal_feature_id) -> *const c_char;
+}
+
+/* time.monotonic v1 */
+pub type nhal_time_suspend = c_int;
+
+#[repr(C)]
+pub struct nhal_time_monotonic_v1 {
+    pub struct_size: u32,
+    pub suspend: nhal_time_suspend,
+    pub now_ns: unsafe extern "C" fn() -> u64,
+    pub resolution_ns: unsafe extern "C" fn() -> u64,
+}
+
+/* sys.info v1 */
+#[repr(C)]
+pub struct nhal_sys_info_data {
+    pub os_name: [c_char; 32],
+    pub os_version: [c_char; 128],
+    pub arch: [c_char; 16],
+    pub cpu_name: [c_char; 128],
+    pub logical_cores: u32,
+    pub physical_cores: u32,
+    pub memory_bytes: u64,
+    pub memory_is_estimate: bool,
+    pub page_size: u32,
+    pub cache_line: u32,
+}
+
+#[repr(C)]
+pub struct nhal_sys_info_v1 {
+    pub struct_size: u32,
+    pub get: unsafe extern "C" fn(*mut nhal_sys_info_data) -> nhal_status,
+}

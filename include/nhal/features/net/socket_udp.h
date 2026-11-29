@@ -17,25 +17,11 @@
 #ifndef NHAL_FEATURES_NET_SOCKET_UDP_H
 #define NHAL_FEATURES_NET_SOCKET_UDP_H
 
-#include "nhal/nhal_core.h"
+#include "nhal/features/net/address.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef enum nhal_net_family {
-    NHAL_NET_IPV4 = 4,
-    NHAL_NET_IPV6 = 6
-} nhal_net_family;
-
-typedef struct nhal_net_address {
-    nhal_net_family family;
-    uint8_t bytes[16]; /* IPv4: die ersten 4 Bytes, Netzwerk-Reihenfolge */
-    uint16_t port;     /* Host-Reihenfolge */
-} nhal_net_address;
-
-/* Längster Text von format_address inklusive Nullbyte. */
-#define NHAL_NET_ADDRESS_TEXT_MAX 48u
 
 typedef struct nhal_udp_datagram {
     bool received;

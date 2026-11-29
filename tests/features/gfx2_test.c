@@ -8,6 +8,10 @@
  * Zustandsmaschine wie gfx_test, weil im Browser Gerät, Lesen und
  * Fortschritt erst in der Ereignisschleife ankommen.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
 #include "nhal/features/gfx/device.h"
 #include "check.h"
 
@@ -17,7 +21,9 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #else
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 #endif
 
 /* ── Shader ────────────────────────────────────────────────────────────── */
@@ -71,6 +77,59 @@ static const char* k_wgsl_compute =
     "@compute @workgroup_size(64) fn scale(@builtin(global_invocation_id) id: vec3<u32>) {\n"
     "    if (id.x < arrayLength(&data)) { data[id.x] = data[id.x] * m.mul + addv[id.x]; }\n"
     "}\n";
+
+/* D3D12 (HLSL): Push-Konstanten in b0, space3; Gruppe g = space g. */
+static const char* k_hlsl =
+    "cbuffer C : register(b0, space3) { float4 color; };\n"
+    "cbuffer Tint : register(b0, space0) { float4 tint; };\n"
+    "float4 tri(uint i : SV_VertexID) : SV_Position {\n"
+    "    float x = float((i << 1) & 2); float y = float(i & 2);\n"
+    "    return float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n"
+    "}\n"
+    "struct FOut { float4 c0 : SV_Target0; float4 c1 : SV_Target1; };\n"
+    "FOut mrt() { FOut o; o.c0 = color; o.c1 = tint; return o; }\n"
+    "static const float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\n"
+    "float4 rect(uint i : SV_VertexID) : SV_Position { return float4(kPos[i], 0.5, 1.0); }\n"
+    "float4 solid() : SV_Target { return color; }\n";
+
+static const char* k_hlsl_compute =
+    "StructuredBuffer<float> addv : register(t0, space0);\n"
+    "RWStructuredBuffer<float> data : register(u1, space1);\n"
+    "cbuffer M : register(b0, space3) { float mul; float p0; float p1; float p2; };\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void scale(uint3 id : SV_DispatchThreadID) {\n"
+    "    uint n, stride; data.GetDimensions(n, stride);\n"
+    "    if (id.x < n) data[id.x] = data[id.x] * mul + addv[id.x];\n"
+    "}\n";
+
+/* Vulkan (GLSL): Push-Konstanten sind echte Push-Konstanten. */
+static const char* k_glsl =
+    "layout(push_constant) uniform C { vec4 color; } c;\n"
+    "#ifdef NHAL_ENTRY_tri\n"
+    "void tri() {\n"
+    "    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n"
+    "    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_mrt\n"
+    "layout(set = 0, binding = 0) uniform Tint { vec4 color; } tint;\n"
+    "layout(location = 0) out vec4 c0;\n"
+    "layout(location = 1) out vec4 c1;\n"
+    "void mrt() { c0 = c.color; c1 = tint.color; }\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_rect\n"
+    "const vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));\n"
+    "void rect() { gl_Position = vec4(kPos[gl_VertexIndex], 0.5, 1.0); }\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_solid\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void solid() { o = c.color; }\n"
+    "#endif\n";
+
+static const char* k_glsl_compute =
+    "layout(set = 0, binding = 0) readonly buffer A { float addv[]; };\n"
+    "layout(set = 1, binding = 1) buffer D { float data[]; };\n"
+    "layout(push_constant) uniform M { float mul; float p0; float p1; float p2; } m;\n"
+    "void scale() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * m.mul + addv[i]; }\n";
 
 /* ── Zustand ───────────────────────────────────────────────────────────── */
 
@@ -287,9 +346,9 @@ static void check_recording_errors(void) {
 /* ── GPU-Arbeit ────────────────────────────────────────────────────────── */
 
 static void setup(void) {
-    const nhal_gfx_shader_desc sd = { k_msl, k_wgsl, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc sd = { k_msl, k_wgsl, k_hlsl, NULL, 0, k_glsl };
     CHECK_OK(G->shader_create(&sd, &g_sh));
-    const nhal_gfx_shader_desc csd = { k_msl, k_wgsl_compute, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc csd = { k_msl, k_wgsl_compute, k_hlsl_compute, NULL, 0, k_glsl_compute };
     CHECK_OK(G->shader_create(&csd, &g_csh));
 
     /* Gruppen-Layouts: Tint (Uniform, Slot 0) und Daten (Storage, Slot 1). */

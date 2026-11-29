@@ -1,230 +1,123 @@
 /*
- * fs.async_read – gemeinsamer Teil: Warteschlangen, Lese-Threads, poll().
+ * fs.async_read – gemeinsamer Teil auf der I/O-Maschine (io_engine.c).
  *
  * Das eigentliche Lesen eines Bereichs liefert die Plattform über
  * nhal_platform_read_range() (backends/<plattform>/fs/read_range.c).
- * Ohne Threads (Web) wird in poll() gelesen.
+ * Im Web gehen URLs (http://, https://, url:) über fetch mit HTTP-Range.
  */
+#include "common/fs/io_engine.h"
 #include "common/fs/read_range.h"
-#include "common/threads.h"
 #include "nhal/features/fs/async_read.h"
-#include "nhal/nhal_backend.h"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #define READ_THREADS 2u
 
-typedef struct request {
-    struct request* next;
-    char* path;
-    size_t path_bytes;
-    uint64_t offset;
-    size_t size;
-    void* dst;
-    nhal_read_done_fn done;
-    void* user;
-    nhal_status status;
-    size_t bytes;
-} request;
+static nhal_io_engine E;
 
-typedef struct queue {
-    request* head;
-    request* tail;
-} queue;
-
-static struct {
-    const nhal_allocator* alloc;
-    nhal_mutex lock;
-    queue todo;      /* eingereicht, noch nicht gelesen */
-    queue finished;  /* gelesen, noch nicht ausgeliefert */
-    size_t pending;  /* eingereicht, noch nicht ausgeliefert */
-#if !defined(NHAL_THREADS_INLINE)
-    nhal_cond work;
-    nhal_cond ready;
-    bool stop;
-    nhal_thread threads[READ_THREADS];
-    unsigned thread_count;
-#endif
-} S;
-
-static void push(queue* q, request* r) {
-    r->next = NULL;
-    if (q->tail) {
-        q->tail->next = r;
-    } else {
-        q->head = r;
-    }
-    q->tail = r;
+static nhal_status perform(const nhal_allocator* alloc, nhal_io_job* j) {
+    return nhal_platform_read_range(alloc, j->path, j->offset, j->buf, j->size, &j->bytes);
 }
 
-static request* pop(queue* q) {
-    request* r = q->head;
-    if (r) {
-        q->head = r->next;
-        if (!q->head) q->tail = NULL;
-    }
-    return r;
-}
-
-static void release(request* r) {
-    S.alloc->free(S.alloc->user, r->path, r->path_bytes);
-    S.alloc->free(S.alloc->user, r, sizeof(request));
-}
-
-static void perform(request* r) {
-    r->status = nhal_platform_read_range(S.alloc, r->path, r->offset, r->dst, r->size, &r->bytes);
-}
-
-#if !defined(NHAL_THREADS_INLINE)
-NHAL_THREAD_FN(reader_main, arg) {
-    (void)arg;
-    nhal_mutex_lock(&S.lock);
-    for (;;) {
-        request* r = pop(&S.todo);
-        if (r) {
-            nhal_mutex_unlock(&S.lock);
-            perform(r);
-            nhal_mutex_lock(&S.lock);
-            push(&S.finished, r);
-            nhal_cond_broadcast(&S.ready);
-            continue;
+#ifdef __EMSCRIPTEN__
+/* clang-format off */
+EM_JS(void, nhal_js_fetch_start, (double id, const char* path, double offset, double size, void* dst), {
+    const t = (globalThis.nhalFetch = globalThis.nhalFetch || { done: [] });
+    const finish = (code, bytes) => { if (globalThis.nhalFetch === t) t.done.push([id, code, bytes]); };
+    let url = UTF8ToString(path);
+    try {
+        if (url.startsWith("url:")) {
+            if (typeof location === "undefined") { finish(3, 0); return; }
+            url = new URL(url.slice(4), location.href).href;
         }
-        if (S.stop) break;
-        nhal_cond_wait(&S.work, &S.lock);
+    } catch (e) { finish(2, 0); return; }
+    if (typeof fetch === "undefined") { finish(3, 0); return; }
+    const last = offset + size - 1;
+    fetch(url, { headers: { Range: "bytes=" + offset + "-" + last } }).then((r) => {
+        if (r.status === 416) { finish(0, 0); return; }               /* Offset hinter dem Ende */
+        if (r.status === 404 || r.status === 410) { finish(1, 0); return; }
+        if (r.status !== 206 && r.status !== 200) { finish(2, 0); return; }
+        return r.arrayBuffer().then((buf) => {
+            if (globalThis.nhalFetch !== t) return;
+            let bytes = new Uint8Array(buf);
+            if (r.status === 200) bytes = bytes.subarray(Math.min(offset, bytes.length)); /* Server ohne Range */
+            const n = Math.min(bytes.length, size);
+            HEAPU8.set(bytes.subarray(0, n), dst);
+            finish(0, n);
+        });
+    }).catch(() => finish(2, 0));
+})
+
+/* Nächste fertige Anfrage: Code (0 gut, 1 nicht gefunden, 2 Fehler, 3 keine Umgebung) oder −1. */
+EM_JS(int, nhal_js_fetch_take, (double* id, int* bytes), {
+    const t = globalThis.nhalFetch;
+    if (!t || !t.done.length) return -1;
+    const d = t.done.shift();
+    HEAPF64[id >> 3] = d[0];
+    HEAP32[bytes >> 2] = d[2];
+    return d[1];
+})
+
+EM_JS(void, nhal_js_fetch_reset, (void), { globalThis.nhalFetch = null; })
+/* clang-format on */
+
+static bool remote_start(nhal_io_engine* e, nhal_io_job* j) {
+    (void)e;
+    if (!nhal_io_is_url(j->path)) return false;
+    j->state = NHAL_IO_REMOTE;
+    if (j->size == 0) {
+        j->state = NHAL_IO_FINISHED;
+        j->bytes = 0;
+        return true;
     }
-    nhal_mutex_unlock(&S.lock);
-    NHAL_THREAD_RETURN;
-}
-#endif
-
-static nhal_status ar_submit(const char* path, uint64_t offset, size_t size, void* dst,
-                             nhal_read_done_fn done, void* user) {
-    if (!path || !*path) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad ist leer");
-    if (!done) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "done ist NULL");
-    if (size > 0 && !dst) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "dst ist NULL");
-
-    size_t len = 0;
-    while (path[len]) ++len;
-    request* r = (request*)S.alloc->alloc(S.alloc->user, sizeof(request), _Alignof(request));
-    char* copy = (char*)S.alloc->alloc(S.alloc->user, len + 1, 1);
-    if (!r || !copy) {
-        if (r) S.alloc->free(S.alloc->user, r, sizeof(request));
-        if (copy) S.alloc->free(S.alloc->user, copy, len + 1);
-        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Leseauftrag");
-    }
-    for (size_t i = 0; i <= len; ++i) copy[i] = path[i];
-    r->path = copy;
-    r->path_bytes = len + 1;
-    r->offset = offset;
-    r->size = size;
-    r->dst = dst;
-    r->done = done;
-    r->user = user;
-    r->status = nhal_status_ok();
-    r->bytes = 0;
-
-    nhal_mutex_lock(&S.lock);
-    push(&S.todo, r);
-    ++S.pending;
-#if !defined(NHAL_THREADS_INLINE)
-    nhal_cond_signal(&S.work);
-#endif
-    nhal_mutex_unlock(&S.lock);
-    return nhal_status_ok();
+    nhal_js_fetch_start((double)j->id, j->path, (double)j->offset, (double)j->size, j->buf);
+    return true;
 }
 
-static size_t ar_poll(size_t max) {
-    size_t delivered = 0;
-    while (delivered < max) {
-        nhal_mutex_lock(&S.lock);
-        request* r = pop(&S.finished);
-#if defined(NHAL_THREADS_INLINE)
-        if (!r) {
-            r = pop(&S.todo);
-            if (r) perform(r); /* emuliert: hier lesen */
-        }
-#endif
-        if (r) --S.pending;
-        nhal_mutex_unlock(&S.lock);
-        if (!r) break;
-        r->done(r->user, r->status, r->bytes);
-        release(r);
-        ++delivered;
-    }
-    return delivered;
-}
-
-static size_t ar_pending(void) {
-    nhal_mutex_lock(&S.lock);
-    const size_t n = S.pending;
-    nhal_mutex_unlock(&S.lock);
-    return n;
-}
-
-static void ar_drain(void) {
-    for (;;) {
-        ar_poll((size_t)-1);
-        nhal_mutex_lock(&S.lock);
-        if (S.pending == 0) {
-            nhal_mutex_unlock(&S.lock);
-            return;
-        }
-#if !defined(NHAL_THREADS_INLINE)
-        while (!S.finished.head) nhal_cond_wait(&S.ready, &S.lock);
-#endif
-        nhal_mutex_unlock(&S.lock);
+static void remote_collect(nhal_io_engine* e) {
+    double id = 0;
+    int bytes = 0, code;
+    while ((code = nhal_js_fetch_take(&id, &bytes)) >= 0) {
+        nhal_status s = nhal_status_ok();
+        if (code == 1) s = nhal_status_error(NHAL_ERR_NOT_FOUND, "Server meldet 404 für die URL");
+        if (code == 2) s = nhal_status_error(NHAL_ERR_IO, "fetch fehlgeschlagen (Netz, CORS oder Serverfehler)");
+        if (code == 3) s = nhal_status_error(NHAL_ERR_UNAVAILABLE, "Keine Seite bzw. kein fetch (z. B. node mit url:)");
+        nhal_io_remote_finish(e, (uint64_t)id, s, (size_t)bytes);
     }
 }
-
-static void stop_threads(void) {
-#if !defined(NHAL_THREADS_INLINE)
-    nhal_mutex_lock(&S.lock);
-    S.stop = true;
-    nhal_cond_broadcast(&S.work);
-    nhal_mutex_unlock(&S.lock);
-    for (unsigned i = 0; i < S.thread_count; ++i) nhal_thread_join(S.threads[i]);
-    S.thread_count = 0;
 #endif
+
+static nhal_status ar_submit(const char* path, uint64_t offset, size_t size, void* dst, nhal_read_done_fn done,
+                             void* user, nhal_fs_request* out) {
+    return nhal_io_submit(&E, path, offset, size, dst, 0, done, user, out);
 }
+
+static size_t ar_poll(size_t max) { return nhal_io_poll(&E, max); }
+static void ar_drain(void) { nhal_io_drain(&E); }
+static size_t ar_pending(void) { return nhal_io_pending(&E); }
+static nhal_status ar_wait(nhal_fs_request r, uint64_t timeout_ns) { return nhal_io_wait(&E, r, timeout_ns); }
+static nhal_status ar_result(nhal_fs_request r, size_t* bytes) { return nhal_io_result(&E, r, bytes); }
+static uint32_t ar_threads(void) { return nhal_io_threads(&E); }
 
 static nhal_status init(const nhal_allocator* allocator) {
-    S.alloc = allocator;
-    S.todo.head = S.todo.tail = NULL;
-    S.finished.head = S.finished.tail = NULL;
-    S.pending = 0;
-    nhal_mutex_init(&S.lock);
-#if !defined(NHAL_THREADS_INLINE)
-    nhal_cond_init(&S.work);
-    nhal_cond_init(&S.ready);
-    S.stop = false;
-    S.thread_count = 0;
-    for (unsigned i = 0; i < READ_THREADS; ++i) {
-        if (nhal_thread_start(&S.threads[i], reader_main, NULL) != 0) {
-            stop_threads();
-            nhal_cond_destroy(&S.ready);
-            nhal_cond_destroy(&S.work);
-            nhal_mutex_destroy(&S.lock);
-            return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Lese-Thread konnte nicht starten");
-        }
-        S.thread_count = i + 1;
-    }
+#ifdef __EMSCRIPTEN__
+    E.remote_start = remote_start;
+    E.remote_collect = remote_collect;
 #endif
-    return nhal_status_ok();
+    return nhal_io_init(&E, allocator, perform, READ_THREADS);
 }
 
 static void shutdown(void) {
-    stop_threads(); /* Lese-Threads arbeiten die Warteschlange noch ab */
-    request* r;
-    while ((r = pop(&S.todo)) != NULL) release(r);
-    while ((r = pop(&S.finished)) != NULL) release(r);
-    S.pending = 0;
-#if !defined(NHAL_THREADS_INLINE)
-    nhal_cond_destroy(&S.ready);
-    nhal_cond_destroy(&S.work);
+#ifdef __EMSCRIPTEN__
+    nhal_js_fetch_reset(); /* späte Antworten schreiben nicht mehr in den Speicher */
 #endif
-    nhal_mutex_destroy(&S.lock);
+    nhal_io_shutdown(&E);
 }
 
-static const nhal_fs_async_read_v1 table = {
-    sizeof(nhal_fs_async_read_v1), ar_submit, ar_poll, ar_drain, ar_pending,
+static const nhal_fs_async_read_v2 table = {
+    sizeof(nhal_fs_async_read_v2), ar_submit, ar_poll, ar_drain, ar_pending, ar_wait, ar_result, ar_threads,
 };
 
-const nhal_feature_impl nhal_impl_fs_async_read = { 1u, init, shutdown, &table };
+const nhal_feature_impl nhal_impl_fs_async_read = { 2u, init, shutdown, &table };

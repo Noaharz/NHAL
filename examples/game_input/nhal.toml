@@ -2,8 +2,8 @@
 # Dateien, Netzwerk und Audio sind nicht dabei und werden nicht gebaut.
 
 [platforms]
-targets = ["macos", "web"]
+targets = ["macos", "linux", "windows", "web"]
 
 [features]
 required = ["window.basic", "gfx.device", "input.state", "input.actions"]
-optional = ["input.gamepad"]
+optional = ["input.gamepad", "gfx2d.batch"]

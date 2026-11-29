@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const nhal_fs_file_v1* fs = nhal_get_fs_file_v1(ctx);
-    const nhal_fs_async_read_v1* ar = nhal_get_fs_async_read_v1(ctx);
+    const nhal_fs_async_read_v2* ar = nhal_get_fs_async_read_v2(ctx);
     const nhal_mem_frame_v1* mem = nhal_get_mem_frame_v1(ctx);
     const nhal_thread_scheduler_v1* sched = nhal_get_thread_scheduler_v1(ctx);
 #if NHAL_HAS_TIME_MONOTONIC
@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
         j->data = (unsigned char*)mem->alloc(buffer, j->size ? j->size : 1, 16);
         g_reads[i].j = j;
         g_reads[i].sched = sched;
-        ar->submit(j->path, 0, j->size, j->data, on_read, &g_reads[i]);
+        ar->submit(j->path, 0, j->size, j->data, on_read, &g_reads[i], NULL);
     }
     ar->drain();      /* Rückrufe laufen hier, im Hauptthread */
     sched->wait_all(); /* Prüfsummen fertig */

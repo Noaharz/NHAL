@@ -26,7 +26,8 @@ typedef enum nhal_gfx_slot_kind {
     NHAL_GFX_SLOT_EMPTY = 0,
     NHAL_GFX_SLOT_BUFFER,
     NHAL_GFX_SLOT_TEXTURE,
-    NHAL_GFX_SLOT_SAMPLER
+    NHAL_GFX_SLOT_SAMPLER,
+    NHAL_GFX_SLOT_ACCEL /* TLAS aus gfx.raytracing */
 } nhal_gfx_slot_kind;
 
 typedef struct nhal_gfx_slot {
@@ -106,7 +107,7 @@ static inline nhal_status nhal_gfx_copy_layout(const nhal_gfx_binding_desc* b, u
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungs-Slot über NHAL_GFX_MAX_BINDINGS");
         if (used & (1u << b[i].slot)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungs-Slot doppelt");
         used |= 1u << b[i].slot;
-        if (b[i].kind < NHAL_GFX_BIND_UNIFORM_BUFFER || b[i].kind > NHAL_GFX_BIND_SAMPLER)
+        if (b[i].kind < NHAL_GFX_BIND_UNIFORM_BUFFER || b[i].kind > NHAL_GFX_BIND_ACCELERATION_STRUCTURE)
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Bindungsart");
         if (!b[i].stages || (b[i].stages & ~(uint32_t)NHAL_GFX_STAGE_ALL_))
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindung ohne gültige Shader-Stufe");
@@ -284,6 +285,10 @@ static inline nhal_status nhal_gfx_check_bound(const nhal_gfx_layout* l, const n
             if (s->kind != NHAL_GFX_SLOT_SAMPLER)
                 return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler-Slot ohne Sampler");
             break;
+        case NHAL_GFX_BIND_ACCELERATION_STRUCTURE:
+            if (s->kind != NHAL_GFX_SLOT_ACCEL)
+                return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "TLAS-Slot ohne TLAS (gfx.raytracing pass_set_tlas)");
+            break;
         }
     }
     return nhal_status_ok();
@@ -293,6 +298,10 @@ static inline nhal_status nhal_gfx_check_bound(const nhal_gfx_layout* l, const n
  * Format, Offset); hier wird geprüft, dass Einträge und Layout zusammenpassen. */
 static inline nhal_status nhal_gfx_check_group(const nhal_gfx_layout* l, const nhal_gfx_group_entry* e, uint32_t n,
                                                const nhal_gfx_slot* slots) {
+    for (uint32_t k = 0; k < l->count; ++k) {
+        if (l->bindings[k].kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE)
+            return nhal_status_error(NHAL_ERR_UNSUPPORTED, "TLAS gibt es nur als Slot-Bindung, nicht in Gruppen");
+    }
     if (n != l->count) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Gruppe braucht genau einen Eintrag pro Bindung");
     if (n && !e) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "entries ist NULL");
     uint32_t seen = 0;

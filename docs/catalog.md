@@ -85,6 +85,36 @@ external = true       # Backends außerhalb dieses Repos
 
 Die ID ist zugleich das Flag von `./nhal` (`--xernel`).
 
+## Externe Backends (Overlay)
+
+Einträge mit `policy = "external"` füllt ein Ordner außerhalb dieses Repos –
+etwa das private Repo eines lizenzierten Konsolen-Entwicklers. NHAL selbst
+enthält dafür nur die Schnittstelle. Aufbau (Vorlage:
+`templates/console_overlay`):
+
+```toml
+# overlay.toml – macht eine externe Plattform baubar
+[platforms.console]
+allocator = ["backends/allocator.c"]  # Pfade relativ zum Overlay
+toolchain = "toolchain.cmake"
+
+# catalog/time/monotonic.toml – füllt einen external-Eintrag
+id = "time.monotonic"
+[platforms.console]
+policy = "native"                     # native oder emulated
+sources = ["backends/time/monotonic.c"]
+```
+
+Einbinden mit `./nhal build --console --external-backends ORDNER` oder
+`-DNHAL_EXTERNAL_BACKEND_DIR=ORDNER` (mehrere durch `;`). Der Overlay-Ordner
+kommt in den Include-Pfad der Backends. Geprüft wird:
+
+- Nur Einträge mit `external` lassen sich füllen; native, geplante oder
+  abgelehnte Einträge bleiben unverändert.
+- Das Feature muss im Katalog stehen, die Quellen müssen existieren.
+- Ohne `overlay.toml` bleibt eine externe Plattform nicht baubar.
+- Fehlt einem Feature das Backend im Overlay, nennt die Meldung die Option.
+
 ## Neues Feature anlegen
 
 1. Entwurf unter `docs/rfcs/` beschreiben (Semantik, Plattform-Unterschiede).

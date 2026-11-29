@@ -8,17 +8,20 @@
  * Beide werden in einer Befehlsliste gebaut (außerhalb eines Passes) und
  * danach in Shadern abgefragt (Ray Queries, z. B. in einem Compute-Shader).
  *
- * Bindung im Shader (eine TLAS pro Slot):
- *   MSL: instance_acceleration_structure as [[buffer(SLOT)]]
- *   Den Slot setzt pass_set_tlas; er darf in der Pipeline nicht zusätzlich
- *   als Puffer, Textur oder Sampler belegt sein.
+ * Bindung (eine TLAS pro Slot): In der Pipeline als Slot-Bindung mit
+ * NHAL_GFX_BIND_ACCELERATION_STRUCTURE deklarieren, im Pass mit pass_set_tlas setzen.
+ *   MSL:  instance_acceleration_structure as [[buffer(SLOT)]]
+ *   GLSL: layout(set = 0, binding = SLOT) uniform accelerationStructureEXT as;
+ *         (mit #extension GL_EXT_ray_query : require am Anfang des Moduls)
  *   Instanz-Index im Treffer = Position der Instanz im Array von build_tlas.
  *
  * Reihenfolge: build_blas vor build_tlas (in derselben oder einer früheren
  * Liste); eine TLAS gilt bis zum nächsten build_tlas.
  *
  * Verfügbarkeit: nhal_init meldet NHAL_ERR_UNAVAILABLE ohne fähige GPU
- * (Metal: supportsRaytracing, Apple Silicon). WebGPU kennt kein Raytracing;
+ * (Metal: supportsRaytracing, Apple Silicon; Vulkan: VK_KHR_acceleration_structure
+ * und VK_KHR_ray_query). Puffer für Vertices und Indizes brauchen unter Vulkan
+ * nichts Besonderes: NHAL gibt ihnen die nötigen Flags selbst. WebGPU kennt kein Raytracing;
  * im Web wird das Feature beim Bauen abgelehnt.
  */
 #ifndef NHAL_FEATURES_GFX_RAYTRACING_H

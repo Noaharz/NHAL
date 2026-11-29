@@ -7,6 +7,10 @@
  * in der Ereignisschleife ankommen. Ohne GPU (node, CI ohne Grafik) meldet
  * der Test den Grund und gilt als bestanden.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
 #include "nhal/features/gfx/device.h"
 #include "check.h"
 
@@ -18,7 +22,14 @@
 #elif defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
+#elif defined(__linux__)
+#include <X11/Xlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #endif
 
 /* ── Shader ────────────────────────────────────────────────────────────── */
@@ -66,6 +77,57 @@ static const char* k_render_wgsl =
     "@group(0) @binding(1) var smp: sampler;\n"
     "@fragment fn tfs(v: TOut) -> @location(0) vec4<f32> { return textureSample(tex, smp, v.uv); }\n";
 
+/* D3D12: HLSL-Modul mit mehreren Einstiegspunkten (siehe device.h). */
+static const char* k_compute_hlsl =
+    "RWStructuredBuffer<float> data : register(u0);\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void double_it(uint3 id : SV_DispatchThreadID) {\n"
+    "    uint n, stride; data.GetDimensions(n, stride);\n"
+    "    if (id.x < n) data[id.x] = data[id.x] * 2.0;\n"
+    "}\n";
+
+static const char* k_render_hlsl =
+    "cbuffer Params : register(b0) { float4 color; };\n"
+    "Texture2D tex : register(t0);\n"
+    "SamplerState smp : register(s1);\n"
+    "float4 vs(float2 p : TEXCOORD0) : SV_Position { return float4(p, 0.0, 1.0); }\n"
+    "float4 fs() : SV_Target { return color; }\n"
+    "struct TOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "TOut tvs(uint i : SV_VertexID) {\n"
+    "    float x = float((i << 1) & 2); float y = float(i & 2);\n"
+    "    TOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = float2(x, y); return o;\n"
+    "}\n"
+    "float4 tfs(TOut v) : SV_Target { return tex.Sample(smp, v.uv); }\n";
+
+/* Vulkan: GLSL-Modul mit mehreren Einstiegspunkten (siehe device.h). */
+static const char* k_compute_glsl =
+    "layout(set = 0, binding = 0) buffer Data { float data[]; };\n"
+    "void double_it() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * 2.0; }\n";
+
+static const char* k_render_glsl =
+    "#ifdef NHAL_ENTRY_vs\n"
+    "layout(location = 0) in vec2 p;\n"
+    "void vs() { gl_Position = vec4(p, 0.0, 1.0); }\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_fs\n"
+    "layout(set = 0, binding = 0) uniform Params { vec4 color; };\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void fs() { o = color; }\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_tvs\n"
+    "layout(location = 0) out vec2 uv;\n"
+    "void tvs() {\n"
+    "    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n"
+    "    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); uv = vec2(x, y);\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_tfs\n"
+    "layout(location = 0) in vec2 uv;\n"
+    "layout(set = 0, binding = 0) uniform texture2D tex;\n"
+    "layout(set = 0, binding = 1) uniform sampler smp;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void tfs() { o = texture(sampler2D(tex, smp), uv); }\n"
+    "#endif\n";
+
 /* ── Zustand ───────────────────────────────────────────────────────────── */
 
 enum { N = 256, W = 64, H = 64, TW = 4, ROW = 256 };
@@ -93,6 +155,14 @@ static nhal_gfx_shader *g_cs, *g_rs;
 static nhal_gfx_pipeline *g_cp, *g_rp, *g_tp;
 static nhal_gfx_surface* g_surface;
 static void* g_layer;
+#if defined(__linux__)
+static Display* g_dpy;
+static Window g_xwin;
+static nhal_gfx_xlib g_xlib;
+#endif
+#if defined(_WIN32)
+static HWND g_hwnd;
+#endif
 
 static void read_done(void* user, nhal_status s) {
     (void)user;
@@ -131,6 +201,15 @@ static void finish(void) {
     nhal_shutdown(g_ctx);
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
     if (g_layer) ((void (*)(id, SEL))objc_msgSend)((id)g_layer, sel_registerName("release"));
+#endif
+#if defined(__linux__)
+    if (g_dpy) {
+        XDestroyWindow(g_dpy, g_xwin);
+        XCloseDisplay(g_dpy);
+    }
+#endif
+#if defined(_WIN32)
+    if (g_hwnd) DestroyWindow(g_hwnd);
 #endif
     g_rc = check_report("gfx_test");
     g_finished = true;
@@ -178,7 +257,7 @@ static void setup_compute(void) {
     CHECK_OK(G->buffer_create(&dd, init, &g_data));
     const nhal_gfx_buffer_desc rd = { sizeof init, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC };
     CHECK_OK(G->buffer_create(&rd, NULL, &g_readback));
-    const nhal_gfx_shader_desc sd = { k_compute_msl, k_compute_wgsl, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc sd = { k_compute_msl, k_compute_wgsl, k_compute_hlsl, NULL, 0, k_compute_glsl };
     CHECK_OK(G->shader_create(&sd, &g_cs));
     const nhal_gfx_binding_desc b = { 0, NHAL_GFX_BIND_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE };
     const nhal_gfx_compute_pipeline_desc cd = { .shader = g_cs, .entry = "double_it", .binding_count = 1,
@@ -219,7 +298,7 @@ static void setup_render(void) {
     const nhal_gfx_buffer_desc rd = { ROW * H, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC };
     CHECK_OK(G->buffer_create(&rd, NULL, &g_tex_readback));
 
-    const nhal_gfx_shader_desc sd = { k_render_msl, k_render_wgsl, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc sd = { k_render_msl, k_render_wgsl, k_render_hlsl, NULL, 0, k_render_glsl };
     CHECK_OK(G->shader_create(&sd, &g_rs));
     const nhal_gfx_vertex_buffer_layout vl = { 8, false, 1, { { NHAL_GFX_VERTEX_FLOAT32X2, 0, 0 } } };
     const nhal_gfx_binding_desc ub = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE };
@@ -332,6 +411,24 @@ static void setup_surface(void) {
     g_layer = ((void* (*)(Class, SEL))objc_msgSend)(objc_getClass("CAMetalLayer"), sel_registerName("new"));
     sd.kind = NHAL_GFX_SURFACE_METAL_LAYER;
     sd.handle = g_layer;
+#elif defined(__linux__)
+    g_dpy = XOpenDisplay(NULL);
+    if (!g_dpy) {
+        printf("gfx_test: Oberfläche übersprungen – kein X-Server\n");
+        return;
+    }
+    g_xwin = XCreateSimpleWindow(g_dpy, DefaultRootWindow(g_dpy), 0, 0, 32, 16, 0, 0, 0);
+    g_xlib = (nhal_gfx_xlib){ g_dpy, (unsigned long)g_xwin };
+    sd.kind = NHAL_GFX_SURFACE_XLIB;
+    sd.handle = &g_xlib;
+#elif defined(_WIN32)
+    g_hwnd = CreateWindowExW(0, L"STATIC", L"gfx_test", WS_OVERLAPPEDWINDOW, 0, 0, 32, 16, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (!g_hwnd) {
+        printf("gfx_test: Oberfläche übersprungen – kein Fenster\n");
+        return;
+    }
+    sd.kind = NHAL_GFX_SURFACE_HWND;
+    sd.handle = g_hwnd;
 #endif
     const nhal_status s = G->surface_create(&sd, &g_surface);
     if (s.code != NHAL_OK) {

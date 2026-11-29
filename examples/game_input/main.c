@@ -4,23 +4,36 @@
  * Ein Quadrat folgt den Aktionen move_x/move_y (WASD, Pfeiltasten, linker
  * Stick); jump (Leertaste, SOUTH) wechselt die Farbe; cancel (Escape, EAST)
  * oder das Schließen des Fensters beendet. Läuft unverändert auf macOS
- * (Metal) und im Browser (WebGPU).
+ * (Metal), Linux (Vulkan, X11) und im Browser (WebGPU). Ist gfx2d.batch im Build, zeigt ein HUD
+ * Text mit der eingebauten Schrift und einen Balken für die Position.
  *
  * Mit NHAL_DEMO_SELFTEST (so baut es tests/CMakeLists.txt) drückt das
  * Programm selbst D über window.basic.inject_key, prüft, dass das Quadrat
  * nach rechts gewandert ist und die GPU keinen Fehler gemeldet hat, und endet.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
 #include "nhal/features/gfx/device.h"
 #include "nhal/features/input/actions.h"
 #include "nhal/features/input/gamepad.h"
 #include "nhal/features/input/state.h"
 #include "nhal/features/window/basic.h"
+#if NHAL_HAS_GFX2D_BATCH
+#include "nhal/features/gfx2d/batch.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#define usleep(us) Sleep((DWORD)((us) / 1000u ? (us) / 1000u : 1u))
 #else
 #include <unistd.h>
 #endif
@@ -48,6 +61,31 @@ static const char* k_wgsl =
     "}\n"
     "@fragment fn fs() -> @location(0) vec4<f32> { return u.color; }\n";
 
+static const char* k_hlsl =
+    "cbuffer U : register(b0) { float4 rect; float4 color; };\n"
+    "static const float2 kCorner[6] = { float2(-1, -1), float2(1, -1), float2(1, 1),\n"
+    "                                   float2(-1, -1), float2(1, 1), float2(-1, 1) };\n"
+    "float4 vs(uint i : SV_VertexID) : SV_Position {\n"
+    "    float2 p = kCorner[i] * rect.z;\n"
+    "    return float4(rect.x + p.x / rect.w, rect.y + p.y, 0.0, 1.0);\n"
+    "}\n"
+    "float4 fs() : SV_Target { return color; }\n";
+
+static const char* k_glsl =
+    "layout(set = 0, binding = 0) uniform U { vec4 rect; vec4 color; } u;\n"
+    "#ifdef NHAL_ENTRY_vs\n"
+    "const vec2 kCorner[6] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),\n"
+    "                               vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));\n"
+    "void vs() {\n"
+    "    vec2 p = kCorner[gl_VertexIndex] * u.rect.z;\n"
+    "    gl_Position = vec4(u.rect.x + p.x / u.rect.w, u.rect.y + p.y, 0.0, 1.0);\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_fs\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void fs() { o = u.color; }\n"
+    "#endif\n";
+
 static const float k_colors[3][4] = { { 0.95f, 0.55f, 0.15f, 1 }, { 0.2f, 0.75f, 0.45f, 1 }, { 0.35f, 0.5f, 0.95f, 1 } };
 
 static struct {
@@ -57,6 +95,11 @@ static struct {
     const nhal_input_state_v1* S;
     const nhal_input_actions_v1* A;
     const nhal_input_gamepad_v1* P; /* optional */
+#if NHAL_HAS_GFX2D_BATCH
+    const nhal_gfx2d_batch_v1* B; /* optional: HUD */
+    nhal_gfx2d_batch* hud;
+    nhal_status hud_status;
+#endif
     uint32_t window;
     nhal_gfx_surface* surface;
     nhal_gfx_shader* shader;
@@ -83,7 +126,7 @@ static nhal_status setup_gfx(void) {
     if (s.code) return s;
     const nhal_gfx_surface_desc sd = { (nhal_gfx_surface_kind)n.kind, n.handle }; /* gleiche Werte */
     if ((s = D.G->surface_create(&sd, &D.surface)).code) return s;
-    const nhal_gfx_shader_desc shd = { k_msl, k_wgsl, NULL, NULL, 0 };
+    const nhal_gfx_shader_desc shd = { k_msl, k_wgsl, k_hlsl, NULL, 0, k_glsl };
     if ((s = D.G->shader_create(&shd, &D.shader)).code) return s;
     const nhal_gfx_binding_desc b = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_VERTEX | NHAL_GFX_STAGE_FRAGMENT,
                                       NHAL_GFX_FORMAT_NONE };
@@ -99,6 +142,12 @@ static nhal_status setup_gfx(void) {
     if ((s = D.G->render_pipeline_create(&pd, &D.pipeline)).code) return s;
     const nhal_gfx_buffer_desc ud = { 256, NHAL_GFX_BUFFER_UNIFORM | NHAL_GFX_BUFFER_COPY_DST };
     if ((s = D.G->buffer_create(&ud, NULL, &D.uniform)).code) return s;
+#if NHAL_HAS_GFX2D_BATCH
+    if (D.B) {
+        const nhal_gfx2d_desc hd = { pd.colors[0].format, 1, NHAL_GFX_FILTER_NEAREST, 0, 0 };
+        if ((s = D.B->create(D.G, &hd, &D.hud)).code) return s;
+    }
+#endif
     D.resized = true;
     return s; /* letzter Aufruf war erfolgreich */
 }
@@ -138,6 +187,17 @@ static void render(void) {
     D.G->pass_set_pipeline(p, D.pipeline);
     D.G->pass_set_buffer(p, 0, D.uniform, 0, 32);
     D.G->pass_draw(p, 6, 1, 0, 0);
+#if NHAL_HAS_GFX2D_BATCH
+    if (D.hud) {
+        const float scale = D.height >= 600 ? 3.0f : 2.0f;
+        D.B->begin(D.hud, D.width, D.height);
+        D.B->rect(D.hud, 0, 0, (float)D.width, 9.0f * scale + 16.0f, 0xC0201810u);
+        D.B->text(D.hud, D.B->font_builtin(D.hud), 8, 8, scale, 0xFFFFFFFFu, "NHAL – WASD bewegt, Leertaste färbt, Esc beendet");
+        const float bar = (D.x + 1.0f) * 0.5f * (float)D.width;
+        D.B->rect(D.hud, 0, (float)D.height - 6.0f, bar, 6.0f, 0xFF40C0F0u);
+        D.hud_status = D.B->end(D.hud, p);
+    }
+#endif
     D.G->pass_end(p);
     const nhal_status s = D.G->commands_submit(c, NULL);
     if (s.code) {
@@ -162,7 +222,14 @@ static void selftest(void) {
         const bool moved = D.x > 0.3f && D.y == 0.0f;
         if (!moved) fprintf(stderr, "game_input: Quadrat steht bei %.3f/%.3f statt rechts\n", D.x, D.y);
         if (D.color != 1) fprintf(stderr, "game_input: Farbe %d statt 1 nach jump\n", D.color);
-        const bool ok = moved && D.color == 1 && errors == 0;
+        bool hud_ok = true;
+#if NHAL_HAS_GFX2D_BATCH
+        if (D.hud && D.hud_status.code) {
+            fprintf(stderr, "game_input: HUD: %s\n", D.hud_status.reason);
+            hud_ok = false;
+        }
+#endif
+        const bool ok = moved && D.color == 1 && errors == 0 && hud_ok;
         printf(ok ? "game_input: alles in Ordnung (x = %.2f)\n" : "game_input: 1 Prüfung(en) fehlgeschlagen\n", D.x);
         stop(ok ? 0 : 1);
     }
@@ -205,6 +272,9 @@ static void frame(void) {
 }
 
 static void shutdown_all(void) {
+#if NHAL_HAS_GFX2D_BATCH
+    if (D.B) D.B->destroy(D.hud);
+#endif
     if (D.G) {
         D.G->buffer_destroy(D.uniform);
         D.G->pipeline_destroy(D.pipeline);
@@ -232,6 +302,9 @@ int main(void) {
         { NHAL_FEATURE_INPUT_STATE, 1u, NHAL_REQUIRED },
         { NHAL_FEATURE_INPUT_ACTIONS, 1u, NHAL_REQUIRED },
         { NHAL_FEATURE_INPUT_GAMEPAD, 1u, NHAL_OPTIONAL },
+#if NHAL_HAS_GFX2D_BATCH
+        { NHAL_FEATURE_GFX2D_BATCH, 1u, NHAL_OPTIONAL },
+#endif
     };
     const nhal_manifest m = { req, sizeof req / sizeof req[0] };
     const nhal_init_info info = { sizeof info, &m, NULL };
@@ -245,6 +318,9 @@ int main(void) {
     D.S = nhal_get_input_state_v1(D.ctx);
     D.A = nhal_get_input_actions_v1(D.ctx);
     D.P = nhal_get_input_gamepad_v1(D.ctx);
+#if NHAL_HAS_GFX2D_BATCH
+    D.B = nhal_get_gfx2d_batch_v1(D.ctx);
+#endif
 
     uint32_t flags = NHAL_WINDOW_RESIZABLE | NHAL_WINDOW_HIGH_DPI;
 #ifdef NHAL_DEMO_SELFTEST

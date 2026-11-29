@@ -1,5 +1,6 @@
 /* fs.file und fs.async_read; arbeitet in einem Ordner im aktuellen Verzeichnis. */
 #include "nhal/features/fs/async_read.h"
+#include "nhal/features/fs/async_write.h"
 #include "nhal/features/fs/file.h"
 #include "check.h"
 
@@ -122,7 +123,7 @@ static void test_file(const nhal_fs_file_v1* fs) {
     CHECK(fs->remove(DIR_NAME).code != NHAL_OK); /* nicht leer */
 }
 
-static void test_async(const nhal_fs_async_read_v1* ar) {
+static void test_async(const nhal_fs_async_read_v2* ar) {
     unsigned char expect[1000];
     for (int i = 0; i < 1000; ++i) expect[i] = (unsigned char)(i * 7);
 
@@ -131,7 +132,7 @@ static void test_async(const nhal_fs_async_read_v1* ar) {
     read_result results[N];
     memset(results, 0, sizeof results);
     for (int i = 0; i < N; ++i) {
-        CHECK_OK(ar->submit(FILE_NAME, (uint64_t)i * 50, 100, bufs[i], on_read, &results[i]));
+        CHECK_OK(ar->submit(FILE_NAME, (uint64_t)i * 50, 100, bufs[i], on_read, &results[i], NULL));
     }
     CHECK(ar->pending() == N);
     for (int i = 0; i < N; ++i) CHECK(results[i].calls == 0); /* nie innerhalb von submit */
@@ -147,23 +148,109 @@ static void test_async(const nhal_fs_async_read_v1* ar) {
 
     read_result miss = { 0, { NHAL_OK, 0, "" }, 0 };
     unsigned char tmp[8];
-    CHECK_OK(ar->submit(DIR_NAME "/fehlt.bin", 0, sizeof tmp, tmp, on_read, &miss));
+    CHECK_OK(ar->submit(DIR_NAME "/fehlt.bin", 0, sizeof tmp, tmp, on_read, &miss, NULL));
     read_result past = { 0, { NHAL_OK, 0, "" }, 0 };
-    CHECK_OK(ar->submit(FILE_NAME, 5000, sizeof tmp, tmp, on_read, &past));
+    CHECK_OK(ar->submit(FILE_NAME, 5000, sizeof tmp, tmp, on_read, &past, NULL));
     while (ar->pending() > 0) ar->poll(1);
     CHECK(miss.calls == 1 && miss.status.code == NHAL_ERR_NOT_FOUND);
     CHECK(past.calls == 1 && past.status.code == NHAL_OK && past.bytes == 0);
 
-    CHECK(ar->submit("", 0, 1, tmp, on_read, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
-    CHECK(ar->submit(FILE_NAME, 0, 1, tmp, NULL, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(ar->submit("", 0, 1, tmp, on_read, NULL, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(ar->submit(FILE_NAME, 0, 1, tmp, NULL, NULL, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+
+    /* Handles: ohne done(), Warten und Abholen. */
+    unsigned char hb[64];
+    nhal_fs_request req = 0;
+    CHECK_OK(ar->submit(FILE_NAME, 100, sizeof hb, hb, NULL, NULL, &req));
+    CHECK(req != 0);
+    CHECK(ar->poll(10) == 0); /* poll() liefert Handle-Aufträge nicht aus */
+    CHECK_OK(ar->wait(req, NHAL_FS_WAIT_FOREVER));
+    size_t bytes = 0;
+    CHECK_OK(ar->result(req, &bytes));
+    CHECK(bytes == sizeof hb && memcmp(hb, expect + 100, sizeof hb) == 0);
+    CHECK(ar->result(req, &bytes).code == NHAL_ERR_NOT_FOUND); /* schon abgeholt */
+    CHECK(ar->wait(req, 0).code == NHAL_ERR_NOT_FOUND);
+    /* Handle mit done(): result() verweist auf poll(). */
+    read_result both = { 0, { NHAL_OK, 0, "" }, 0 };
+    CHECK_OK(ar->submit(FILE_NAME, 0, 8, tmp, on_read, &both, &req));
+    CHECK_OK(ar->wait(req, NHAL_FS_WAIT_FOREVER));
+    CHECK(ar->result(req, &bytes).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(ar->poll(10) == 1 && both.calls == 1 && both.bytes == 8);
+    /* Fehler über den Handle */
+    CHECK_OK(ar->submit(DIR_NAME "/fehlt.bin", 0, 8, tmp, NULL, NULL, &req));
+    CHECK_OK(ar->wait(req, NHAL_FS_WAIT_FOREVER));
+    CHECK(ar->result(req, &bytes).code == NHAL_ERR_NOT_FOUND);
+    /* Viele Handles, Abholen in umgekehrter Reihenfolge */
+    nhal_fs_request many[10];
+    unsigned char mb[10][10];
+    for (int i = 0; i < 10; ++i) CHECK_OK(ar->submit(FILE_NAME, (uint64_t)i * 10, 10, mb[i], NULL, NULL, &many[i]));
+    ar->drain(); /* wartet auch auf Handle-Aufträge, holt sie aber nicht ab */
+    CHECK(ar->pending() == 10);
+    for (int i = 9; i >= 0; --i) {
+        CHECK_OK(ar->result(many[i], &bytes));
+        CHECK(bytes == 10 && memcmp(mb[i], expect + i * 10, 10) == 0);
+    }
+    CHECK(ar->pending() == 0);
+#ifndef __EMSCRIPTEN__
+    CHECK(ar->io_threads() == 2);
+    CHECK(ar->submit("https://example.invalid/x", 0, 8, tmp, NULL, NULL, &req).code == NHAL_ERR_UNSUPPORTED);
+#else
+    CHECK(ar->io_threads() == 0);
+#endif
+}
+
+#define WRITE_NAME DIR_NAME "/schreib.txt"
+
+static void on_write(void* user, nhal_status status, size_t bytes) { on_read(user, status, bytes); }
+
+static void test_write(const nhal_fs_async_write_v1* aw, const nhal_fs_file_v1* fs) {
+    /* Reihenfolge: anlegen, anhängen, dann vorne überschreiben. */
+    read_result r1 = { 0, { NHAL_OK, 0, "" }, 0 }, r2 = r1;
+    CHECK_OK(aw->submit(WRITE_NAME, 0, "Hallo", 5, NHAL_WRITE_CREATE | NHAL_WRITE_TRUNCATE, on_write, &r1, NULL));
+    CHECK_OK(aw->submit(WRITE_NAME, 0, " Welt", 5, NHAL_WRITE_APPEND, on_write, &r2, NULL));
+    nhal_fs_request req = 0;
+    CHECK_OK(aw->submit(WRITE_NAME, 0, "J", 1, NHAL_WRITE_SYNC, NULL, NULL, &req));
+    CHECK(r1.calls == 0 && r2.calls == 0);
+    CHECK_OK(aw->wait(req, NHAL_FS_WAIT_FOREVER));
+    size_t bytes = 0;
+    CHECK_OK(aw->result(req, &bytes));
+    CHECK(bytes == 1);
+    aw->drain();
+    CHECK(r1.calls == 1 && r1.bytes == 5 && r2.calls == 1 && r2.bytes == 5 && aw->pending() == 0);
+    char got[16] = { 0 };
+    nhal_file* f = NULL;
+    CHECK_OK(fs->open(WRITE_NAME, NHAL_FILE_READ, &f));
+    if (f) {
+        size_t n = 0;
+        CHECK_OK(fs->read(f, got, sizeof got - 1, &n));
+        CHECK(n == 10);
+        fs->close(f);
+    }
+    CHECK(strcmp(got, "Jallo Welt") == 0);
+    printf("fs_test: async_write in Reihenfolge – \"%s\"\n", got);
+
+    /* Fehler: Datei fehlt ohne CREATE, Ordner fehlt, falsche Flags, URL. */
+    CHECK_OK(aw->submit(DIR_NAME "/neu.txt", 0, "x", 1, 0, NULL, NULL, &req));
+    CHECK_OK(aw->wait(req, NHAL_FS_WAIT_FOREVER));
+    CHECK(aw->result(req, &bytes).code == NHAL_ERR_NOT_FOUND);
+    CHECK_OK(aw->submit(DIR_NAME "/fehlt/neu.txt", 0, "x", 1, NHAL_WRITE_CREATE, NULL, NULL, &req));
+    CHECK_OK(aw->wait(req, NHAL_FS_WAIT_FOREVER));
+    CHECK(aw->result(req, &bytes).code == NHAL_ERR_NOT_FOUND);
+    CHECK(aw->submit(WRITE_NAME, 0, "x", 1, 0x100u, NULL, NULL, &req).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(aw->submit("url:x", 0, "x", 1, 0, NULL, NULL, &req).code == NHAL_ERR_UNSUPPORTED);
+#ifndef __EMSCRIPTEN__
+    CHECK(aw->io_threads() == 1);
+#endif
+    CHECK_OK(fs->remove(WRITE_NAME));
 }
 
 int main(void) {
     nhal_request req[] = {
         { NHAL_FEATURE_FS_FILE, 1u, NHAL_REQUIRED },
-        { NHAL_FEATURE_FS_ASYNC_READ, 1u, NHAL_OPTIONAL },
+        { NHAL_FEATURE_FS_ASYNC_READ, 2u, NHAL_OPTIONAL },
+        { NHAL_FEATURE_FS_ASYNC_WRITE, 1u, NHAL_OPTIONAL },
     };
-    const nhal_manifest m = { req, 2 };
+    const nhal_manifest m = { req, 3 };
     const nhal_init_info info = { sizeof info, &m, NULL };
     nhal_context* ctx = NULL;
     CHECK_OK(nhal_init(&info, &ctx));
@@ -172,12 +259,14 @@ int main(void) {
     if (!fs) return check_report("fs_test");
 
     test_file(fs);
-    const nhal_fs_async_read_v1* ar = nhal_get_fs_async_read_v1(ctx);
+    const nhal_fs_async_read_v2* ar = nhal_get_fs_async_read_v2(ctx);
     if (ar) test_async(ar);
+    const nhal_fs_async_write_v1* aw = nhal_get_fs_async_write_v1(ctx);
+    if (aw) test_write(aw, fs);
 
     CHECK_OK(fs->remove(FILE_NAME));
     CHECK_OK(fs->remove(DIR_NAME "/unter"));
     CHECK_OK(fs->remove(DIR_NAME));
     nhal_shutdown(ctx);
-    return check_report(ar ? "fs_test (file + async_read)" : "fs_test (file)");
+    return check_report(ar && aw ? "fs_test (file + async_read + async_write)" : "fs_test (file)");
 }

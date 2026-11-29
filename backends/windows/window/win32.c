@@ -1,0 +1,623 @@
+/*
+ * window.basic – Windows (Win32).
+ *
+ * Tasten nach Scancode (Set 1, Bit 0x100 = erweitert), also nach physischer
+ * Lage: WASD bleibt WASD auch auf AZERTY. Text getrennt davon aus WM_CHAR
+ * (UTF-16, Ersatzpaare werden zusammengesetzt).
+ * HiDPI: Per-Monitor-v2, wenn verfügbar; Größen in Punkten = Pixel / (DPI/96).
+ * inject_key läuft durch dieselbe Übersetzung wie WM_KEYDOWN; den Text bildet
+ * ToUnicodeEx mit den angegebenen Modifikatoren, ohne den Tastaturzustand
+ * des Systems zu ändern.
+ * Noch nicht: Datei-Drops, Touch und Stift, IME-Vorschau (TEXT_EDITING).
+ * Threads: alle Aufrufe aus dem Thread, der die Fenster anlegt.
+ */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+#include "nhal/features/window/basic.h"
+#include "common/window/queue.h"
+
+#include <string.h>
+
+#define MAX_WINDOWS 16u
+#define CLASS_NAME L"nhal_window"
+
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+typedef struct w_window {
+    uint32_t id;
+    HWND hwnd;
+    uint32_t width, height;    /* Punkte */
+    uint32_t pwidth, pheight;  /* Pixel */
+    float scale;
+    bool focused, text_input, cursor_hidden, tracking, resizable;
+    float mx, my;
+    uint32_t buttons;
+    uint32_t last_button, clicks;
+    double last_click;
+    float last_cx, last_cy;
+    wchar_t high_surrogate;
+} w_window;
+
+static struct {
+    HINSTANCE inst;
+    bool registered;
+    w_window win[MAX_WINDOWS];
+    uint32_t next_id;
+    bool down[0x200];
+    LARGE_INTEGER freq;
+    nhal_evq q;
+    UINT (WINAPI* dpi_for_window)(HWND);
+    BOOL (WINAPI* adjust_for_dpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+} X;
+
+/* Scancode (Set 1, 0x100 = erweitert) → nhal_key */
+static nhal_key key_from_scan(unsigned c) {
+    static const nhal_key letters_q[] = { NHAL_KEY_Q, NHAL_KEY_W, NHAL_KEY_E, NHAL_KEY_R, NHAL_KEY_T,
+                                          NHAL_KEY_Y, NHAL_KEY_U, NHAL_KEY_I, NHAL_KEY_O, NHAL_KEY_P };
+    static const nhal_key letters_a[] = { NHAL_KEY_A, NHAL_KEY_S, NHAL_KEY_D, NHAL_KEY_F, NHAL_KEY_G,
+                                          NHAL_KEY_H, NHAL_KEY_J, NHAL_KEY_K, NHAL_KEY_L };
+    static const nhal_key letters_z[] = { NHAL_KEY_Z, NHAL_KEY_X, NHAL_KEY_C, NHAL_KEY_V, NHAL_KEY_B, NHAL_KEY_N, NHAL_KEY_M };
+    static const nhal_key digits[] = { NHAL_KEY_1, NHAL_KEY_2, NHAL_KEY_3, NHAL_KEY_4, NHAL_KEY_5,
+                                       NHAL_KEY_6, NHAL_KEY_7, NHAL_KEY_8, NHAL_KEY_9, NHAL_KEY_0 };
+    static const nhal_key f1_10[] = { NHAL_KEY_F1, NHAL_KEY_F2, NHAL_KEY_F3, NHAL_KEY_F4, NHAL_KEY_F5,
+                                      NHAL_KEY_F6, NHAL_KEY_F7, NHAL_KEY_F8, NHAL_KEY_F9, NHAL_KEY_F10 };
+    static const nhal_key f13_20[] = { NHAL_KEY_F13, NHAL_KEY_F14, NHAL_KEY_F15, NHAL_KEY_F16,
+                                       NHAL_KEY_F17, NHAL_KEY_F18, NHAL_KEY_F19, NHAL_KEY_F20 };
+    if (c >= 0x10 && c <= 0x19) return letters_q[c - 0x10];
+    if (c >= 0x1E && c <= 0x26) return letters_a[c - 0x1E];
+    if (c >= 0x2C && c <= 0x32) return letters_z[c - 0x2C];
+    if (c >= 0x02 && c <= 0x0B) return digits[c - 0x02];
+    if (c >= 0x3B && c <= 0x44) return f1_10[c - 0x3B];
+    if (c >= 0x64 && c <= 0x6B) return f13_20[c - 0x64];
+    switch (c) {
+    case 0x01: return NHAL_KEY_ESCAPE; case 0x0C: return NHAL_KEY_MINUS; case 0x0D: return NHAL_KEY_EQUAL;
+    case 0x0E: return NHAL_KEY_BACKSPACE; case 0x0F: return NHAL_KEY_TAB;
+    case 0x1A: return NHAL_KEY_LEFT_BRACKET; case 0x1B: return NHAL_KEY_RIGHT_BRACKET;
+    case 0x1C: return NHAL_KEY_ENTER; case 0x11C: return NHAL_KEY_KP_ENTER;
+    case 0x1D: return NHAL_KEY_LEFT_CTRL; case 0x11D: return NHAL_KEY_RIGHT_CTRL;
+    case 0x27: return NHAL_KEY_SEMICOLON; case 0x28: return NHAL_KEY_APOSTROPHE; case 0x29: return NHAL_KEY_GRAVE;
+    case 0x2A: return NHAL_KEY_LEFT_SHIFT; case 0x2B: return NHAL_KEY_BACKSLASH;
+    case 0x33: return NHAL_KEY_COMMA; case 0x34: return NHAL_KEY_PERIOD;
+    case 0x35: return NHAL_KEY_SLASH; case 0x135: return NHAL_KEY_KP_DIVIDE;
+    case 0x36: return NHAL_KEY_RIGHT_SHIFT;
+    case 0x37: return NHAL_KEY_KP_MULTIPLY; case 0x137: return NHAL_KEY_PRINT_SCREEN;
+    case 0x38: return NHAL_KEY_LEFT_ALT; case 0x138: return NHAL_KEY_RIGHT_ALT;
+    case 0x39: return NHAL_KEY_SPACE; case 0x3A: return NHAL_KEY_CAPS_LOCK;
+    case 0x45: return NHAL_KEY_PAUSE; case 0x145: return NHAL_KEY_NUM_LOCK;
+    case 0x46: return NHAL_KEY_SCROLL_LOCK;
+    case 0x47: return NHAL_KEY_KP_7; case 0x147: return NHAL_KEY_HOME;
+    case 0x48: return NHAL_KEY_KP_8; case 0x148: return NHAL_KEY_UP;
+    case 0x49: return NHAL_KEY_KP_9; case 0x149: return NHAL_KEY_PAGE_UP;
+    case 0x4A: return NHAL_KEY_KP_SUBTRACT;
+    case 0x4B: return NHAL_KEY_KP_4; case 0x14B: return NHAL_KEY_LEFT;
+    case 0x4C: return NHAL_KEY_KP_5;
+    case 0x4D: return NHAL_KEY_KP_6; case 0x14D: return NHAL_KEY_RIGHT;
+    case 0x4E: return NHAL_KEY_KP_ADD;
+    case 0x4F: return NHAL_KEY_KP_1; case 0x14F: return NHAL_KEY_END;
+    case 0x50: return NHAL_KEY_KP_2; case 0x150: return NHAL_KEY_DOWN;
+    case 0x51: return NHAL_KEY_KP_3; case 0x151: return NHAL_KEY_PAGE_DOWN;
+    case 0x52: return NHAL_KEY_KP_0; case 0x152: return NHAL_KEY_INSERT;
+    case 0x53: return NHAL_KEY_KP_DECIMAL; case 0x153: return NHAL_KEY_DELETE;
+    case 0x56: return NHAL_KEY_INTL_BACKSLASH;
+    case 0x57: return NHAL_KEY_F11; case 0x58: return NHAL_KEY_F12;
+    case 0x59: return NHAL_KEY_KP_EQUAL;
+    case 0x15B: return NHAL_KEY_LEFT_SUPER; case 0x15C: return NHAL_KEY_RIGHT_SUPER;
+    case 0x15D: return NHAL_KEY_MENU;
+    default: return NHAL_KEY_UNKNOWN;
+    }
+}
+
+static unsigned scan_from_key(nhal_key k) {
+    for (unsigned c = 1; c < 0x200u; ++c) {
+        if (key_from_scan(c) == k) return c;
+    }
+    return 0;
+}
+
+static double now_seconds(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)X.freq.QuadPart;
+}
+
+static uint32_t mods_now(void) {
+    uint32_t m = 0;
+    if (GetKeyState(VK_SHIFT) & 0x8000) m |= NHAL_MOD_SHIFT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) m |= NHAL_MOD_CTRL;
+    if (GetKeyState(VK_MENU) & 0x8000) m |= NHAL_MOD_ALT;
+    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) m |= NHAL_MOD_SUPER;
+    if (GetKeyState(VK_CAPITAL) & 1) m |= NHAL_MOD_CAPS_LOCK;
+    return m;
+}
+
+static uint32_t mods_with(uint32_t m, nhal_key k, bool down) {
+    uint32_t bit = 0;
+    switch (k) {
+    case NHAL_KEY_LEFT_SHIFT: case NHAL_KEY_RIGHT_SHIFT: bit = NHAL_MOD_SHIFT; break;
+    case NHAL_KEY_LEFT_CTRL: case NHAL_KEY_RIGHT_CTRL: bit = NHAL_MOD_CTRL; break;
+    case NHAL_KEY_LEFT_ALT: case NHAL_KEY_RIGHT_ALT: bit = NHAL_MOD_ALT; break;
+    case NHAL_KEY_LEFT_SUPER: case NHAL_KEY_RIGHT_SUPER: bit = NHAL_MOD_SUPER; break;
+    default: return m;
+    }
+    return down ? (m | bit) : (m & ~bit);
+}
+
+static w_window* find(uint32_t id) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (id && X.win[i].id == id) return &X.win[i];
+    }
+    return NULL;
+}
+
+static w_window* find_hwnd(HWND h) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (X.win[i].id && X.win[i].hwnd == h) return &X.win[i];
+    }
+    return NULL;
+}
+
+static nhal_status no_window(void) { return nhal_status_error(NHAL_ERR_NOT_FOUND, "Unbekanntes Fenster"); }
+
+static float dpi_scale(HWND h) {
+    const UINT dpi = X.dpi_for_window && h ? X.dpi_for_window(h) : 96u;
+    return dpi ? (float)dpi / 96.0f : 1.0f;
+}
+
+static DWORD style_for(bool resizable, bool borderless) {
+    if (borderless) return WS_POPUP;
+    return resizable ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX));
+}
+
+static void outer_size(HWND h, uint32_t pw, uint32_t ph, int* ow, int* oh) {
+    RECT r = { 0, 0, (LONG)pw, (LONG)ph };
+    const DWORD style = (DWORD)GetWindowLongPtrW(h, GWL_STYLE);
+    if (X.adjust_for_dpi) {
+        X.adjust_for_dpi(&r, style, FALSE, 0, X.dpi_for_window ? X.dpi_for_window(h) : 96u);
+    } else {
+        AdjustWindowRectEx(&r, style, FALSE, 0);
+    }
+    *ow = r.right - r.left;
+    *oh = r.bottom - r.top;
+}
+
+static void push_simple(w_window* w, nhal_event_type t) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = t;
+    e.window = w->id;
+    e.time = now_seconds();
+    nhal_evq_push(&X.q, &e);
+}
+
+static void push_text_utf16(w_window* w, const wchar_t* s, int n) {
+    char utf8[64];
+    const int len = WideCharToMultiByte(CP_UTF8, 0, s, n, utf8, (int)sizeof utf8 - 1, NULL, NULL);
+    if (len <= 0) return;
+    utf8[len] = '\0';
+    if ((unsigned char)utf8[0] < 0x20 || utf8[0] == 0x7F) return; /* Steuerzeichen sind keine Texteingabe */
+    nhal_input_event t;
+    memset(&t, 0, sizeof t);
+    t.type = NHAL_EVENT_TEXT_INPUT;
+    t.window = w->id;
+    t.time = now_seconds();
+    t.text.cursor = -1;
+    nhal_evq_push_text(&X.q, t, utf8);
+}
+
+static void key_event(w_window* w, unsigned scan, bool down, uint32_t mods_before) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = down ? NHAL_EVENT_KEY_DOWN : NHAL_EVENT_KEY_UP;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.key.key = key_from_scan(scan);
+    e.key.mods = mods_with(mods_before, e.key.key, down);
+    e.key.native = scan;
+    e.key.repeat = down && X.down[scan & 0x1FFu];
+    X.down[scan & 0x1FFu] = down;
+    nhal_evq_push(&X.q, &e);
+}
+
+static void mouse_event(w_window* w, nhal_event_type type, LPARAM lp, int button) {
+    const float x = (float)(short)LOWORD(lp) / w->scale, y = (float)(short)HIWORD(lp) / w->scale;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.mouse.x = x;
+    e.mouse.y = y;
+    e.mouse.dx = x - w->mx;
+    e.mouse.dy = y - w->my;
+    e.mouse.mods = mods_now();
+    if (button >= 0) {
+        e.mouse.button = (nhal_mouse_button)button;
+        if (type == NHAL_EVENT_MOUSE_DOWN) {
+            w->buttons |= 1u << button;
+            const double limit = (double)GetDoubleClickTime() / 1000.0;
+            const bool again = w->last_button == (uint32_t)button && e.time - w->last_click < limit &&
+                               (x - w->last_cx) * (x - w->last_cx) + (y - w->last_cy) * (y - w->last_cy) < 25.0f;
+            w->clicks = again ? w->clicks + 1u : 1u;
+            w->last_button = (uint32_t)button;
+            w->last_click = e.time;
+            w->last_cx = x;
+            w->last_cy = y;
+            e.mouse.clicks = w->clicks;
+            SetCapture(w->hwnd);
+        } else {
+            w->buttons &= ~(1u << button);
+            if (!w->buttons) ReleaseCapture();
+        }
+    }
+    e.mouse.buttons = w->buttons;
+    w->mx = x;
+    w->my = y;
+    nhal_evq_push(&X.q, &e);
+}
+
+static void wheel_event(w_window* w, WPARAM wp, LPARAM lp, bool horizontal) {
+    POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) }; /* Bildschirmkoordinaten */
+    ScreenToClient(w->hwnd, &p);
+    const float d = (float)(short)HIWORD(wp) / (float)WHEEL_DELTA;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_MOUSE_WHEEL;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.wheel.dx = horizontal ? d : 0.0f;
+    e.wheel.dy = horizontal ? 0.0f : d;
+    e.wheel.x = (float)p.x / w->scale;
+    e.wheel.y = (float)p.y / w->scale;
+    e.wheel.mods = mods_now();
+    nhal_evq_push(&X.q, &e);
+}
+
+static void update_size(w_window* w, bool notify) {
+    RECT r;
+    GetClientRect(w->hwnd, &r);
+    const uint32_t pw = (uint32_t)(r.right - r.left), ph = (uint32_t)(r.bottom - r.top);
+    if (!pw || !ph) return; /* minimiert */
+    const float sc = dpi_scale(w->hwnd);
+    const uint32_t nw = (uint32_t)((float)pw / sc + 0.5f), nh = (uint32_t)((float)ph / sc + 0.5f);
+    if (pw == w->pwidth && ph == w->pheight && sc == w->scale) return;
+    w->pwidth = pw;
+    w->pheight = ph;
+    w->width = nw;
+    w->height = nh;
+    w->scale = sc;
+    if (!notify) return;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_WINDOW_RESIZE;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.resize = (nhal_resize_event){ nw, nh, pw, ph, sc };
+    nhal_evq_push(&X.q, &e);
+}
+
+static unsigned scan_of(LPARAM lp) { return (unsigned)((lp >> 16) & 0xFF) | ((lp & (1 << 24)) ? 0x100u : 0u); }
+
+static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    w_window* w = find_hwnd(h);
+    if (!w) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYUP: {
+        const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        unsigned scan = scan_of(lp);
+        if (wp == VK_PAUSE) scan = 0x45; /* kommt als 0x1D mit NumLock-Sonderfall */
+        if (wp == VK_NUMLOCK) scan = 0x145;
+        if (wp == VK_SNAPSHOT) scan = 0x137;
+        if (!scan) scan = MapVirtualKeyW((UINT)wp, MAPVK_VK_TO_VSC);
+        if (wp == VK_SHIFT && !scan_of(lp)) break;
+        uint32_t before = mods_now();
+        before = mods_with(before, key_from_scan(scan), !down); /* Zustand vor diesem Ereignis */
+        key_event(w, scan, down, before);
+        if (msg == WM_SYSKEYDOWN && wp == VK_F4) break; /* Alt+F4 → WM_CLOSE über DefWindowProc */
+        if (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) return 0; /* kein Systemmenü über Alt */
+        return 0;
+    }
+    case WM_CHAR: {
+        if (!w->text_input) return 0;
+        const wchar_t c = (wchar_t)wp;
+        if (c >= 0xD800 && c <= 0xDBFF) {
+            w->high_surrogate = c;
+            return 0;
+        }
+        if (c >= 0xDC00 && c <= 0xDFFF) {
+            if (!w->high_surrogate) return 0;
+            const wchar_t pair[2] = { w->high_surrogate, c };
+            w->high_surrogate = 0;
+            push_text_utf16(w, pair, 2);
+            return 0;
+        }
+        if (GetKeyState(VK_CONTROL) & 0x8000 && !(GetKeyState(VK_MENU) & 0x8000)) return 0; /* Strg+Taste, nicht AltGr */
+        push_text_utf16(w, &c, 1);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (!w->tracking) {
+            TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+            TrackMouseEvent(&t);
+            w->tracking = true;
+            mouse_event(w, NHAL_EVENT_MOUSE_ENTER, lp, -1);
+        }
+        mouse_event(w, NHAL_EVENT_MOUSE_MOVE, lp, -1);
+        return 0;
+    case WM_MOUSELEAVE: {
+        w->tracking = false;
+        const LPARAM at = MAKELPARAM((WORD)(short)(w->mx * w->scale), (WORD)(short)(w->my * w->scale));
+        mouse_event(w, NHAL_EVENT_MOUSE_LEAVE, at, -1);
+        return 0;
+    }
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_LEFT); return 0;
+    case WM_LBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_LEFT); return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_RIGHT); return 0;
+    case WM_RBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_RIGHT); return 0;
+    case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, NHAL_MOUSE_MIDDLE); return 0;
+    case WM_MBUTTONUP: mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, NHAL_MOUSE_MIDDLE); return 0;
+    case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+        mouse_event(w, NHAL_EVENT_MOUSE_DOWN, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
+        return TRUE;
+    case WM_XBUTTONUP:
+        mouse_event(w, NHAL_EVENT_MOUSE_UP, lp, HIWORD(wp) == XBUTTON1 ? NHAL_MOUSE_X1 : NHAL_MOUSE_X2);
+        return TRUE;
+    case WM_MOUSEWHEEL: wheel_event(w, wp, lp, false); return 0;
+    case WM_MOUSEHWHEEL: wheel_event(w, wp, lp, true); return 0;
+    case WM_SETFOCUS:
+        if (!w->focused) {
+            w->focused = true;
+            push_simple(w, NHAL_EVENT_WINDOW_FOCUS);
+        }
+        return 0;
+    case WM_KILLFOCUS:
+        if (w->focused) {
+            w->focused = false;
+            push_simple(w, NHAL_EVENT_WINDOW_BLUR);
+            memset(X.down, 0, sizeof X.down);
+        }
+        return 0;
+    case WM_SIZE: update_size(w, true); return 0;
+    case WM_DPICHANGED: {
+        const RECT* r = (const RECT*)lp;
+        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        update_size(w, true);
+        return 0;
+    }
+    case WM_SETCURSOR:
+        if (w->cursor_hidden && LOWORD(lp) == HTCLIENT) {
+            SetCursor(NULL);
+            return TRUE;
+        }
+        break;
+    case WM_CLOSE: push_simple(w, NHAL_EVENT_WINDOW_CLOSE); return 0; /* die App entscheidet */
+    case WM_ERASEBKGND: return 1;
+    default: break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static nhal_status ensure_class(void) {
+    if (X.registered) return nhal_status_ok();
+    X.inst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+    wc.lpfnWndProc = wnd_proc;
+    wc.hInstance = X.inst;
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    wc.lpszClassName = CLASS_NAME;
+    if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "RegisterClassExW fehlgeschlagen");
+    X.registered = true;
+    return nhal_status_ok();
+}
+
+static bool to_wide(const char* s, wchar_t* out, int cap) {
+    if (!s) s = "";
+    return MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap) > 0;
+}
+
+static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_id ist NULL");
+    *out = 0;
+    nhal_status s = ensure_class();
+    if (s.code) return s;
+    w_window* w = NULL;
+    for (uint32_t i = 0; i < MAX_WINDOWS && !w; ++i) {
+        if (!X.win[i].id) w = &X.win[i];
+    }
+    if (!w) return nhal_status_error(NHAL_ERR_BUSY, "Zu viele Fenster (höchstens 16)");
+    memset(w, 0, sizeof *w);
+    const uint32_t flags = d ? d->flags : 0;
+    const uint32_t width = d && d->width ? d->width : 1280u, height = d && d->height ? d->height : 720u;
+    w->resizable = (flags & NHAL_WINDOW_RESIZABLE) != 0;
+    wchar_t title[512];
+    if (!to_wide(d ? d->title : NULL, title, 512)) title[0] = 0;
+    const DWORD style = style_for(w->resizable, (flags & NHAL_WINDOW_BORDERLESS) != 0);
+    w->hwnd = CreateWindowExW(0, CLASS_NAME, title, style, CW_USEDEFAULT, CW_USEDEFAULT, (int)width, (int)height,
+                              NULL, NULL, X.inst, NULL);
+    if (!w->hwnd) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "CreateWindowExW fehlgeschlagen");
+    uint32_t id = ++X.next_id;
+    if (!id) id = X.next_id = 1;
+    w->id = id;
+    w->text_input = true;
+    w->scale = dpi_scale(w->hwnd);
+    int ow, oh;
+    outer_size(w->hwnd, (uint32_t)((float)width * w->scale + 0.5f), (uint32_t)((float)height * w->scale + 0.5f), &ow, &oh);
+    SetWindowPos(w->hwnd, NULL, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    w->pwidth = w->pheight = 0;
+    update_size(w, false);
+    if (!(flags & NHAL_WINDOW_HIDDEN)) {
+        ShowWindow(w->hwnd, SW_SHOW);
+        SetForegroundWindow(w->hwnd);
+    }
+    *out = id;
+    return nhal_status_ok();
+}
+
+static void win_destroy(uint32_t id) {
+    w_window* w = find(id);
+    if (!w) return;
+    const HWND h = w->hwnd;
+    memset(w, 0, sizeof *w); /* zuerst austragen: wnd_proc sieht keine Ereignisse mehr */
+    DestroyWindow(h);
+}
+
+static nhal_status win_show(uint32_t id, bool visible) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    ShowWindow(w->hwnd, visible ? SW_SHOW : SW_HIDE);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_title(uint32_t id, const char* title) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    wchar_t t[512];
+    if (!to_wide(title, t, 512)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Titel ist kein gültiges UTF-8 oder zu lang");
+    SetWindowTextW(w->hwnd, t);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_size(uint32_t id, uint32_t width, uint32_t height) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
+    int ow, oh;
+    outer_size(w->hwnd, (uint32_t)((float)width * w->scale + 0.5f), (uint32_t)((float)height * w->scale + 0.5f), &ow, &oh);
+    SetWindowPos(w->hwnd, NULL, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return nhal_status_ok(); /* die neue Größe meldet RESIZE */
+}
+
+static nhal_status win_size(uint32_t id, nhal_window_size* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    *out = (nhal_window_size){ w->width, w->height, w->pwidth, w->pheight, w->scale };
+    return nhal_status_ok();
+}
+
+static nhal_status win_native(uint32_t id, nhal_window_native* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    out->kind = NHAL_WINDOW_NATIVE_HWND;
+    out->handle = (void*)w->hwnd;
+    return nhal_status_ok();
+}
+
+static bool win_focused(uint32_t id) {
+    const w_window* w = find(id);
+    return w && w->focused;
+}
+
+static void win_poll(void) {
+    MSG m;
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+}
+
+static bool win_wait(uint32_t timeout_ms) {
+    const uint32_t before = X.q.count;
+    win_poll();
+    if (X.q.count > before) return true;
+    if (MsgWaitForMultipleObjectsEx(0, NULL, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0) win_poll();
+    return X.q.count > before;
+}
+
+static bool win_next(nhal_input_event* out) { return nhal_evq_pop(&X.q, out); }
+static uint64_t win_dropped(void) { return X.q.dropped; }
+
+static nhal_status win_text_input(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->text_input = enabled;
+    return nhal_status_ok();
+}
+
+static nhal_status win_cursor(uint32_t id, bool visible) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->cursor_hidden = !visible;
+    POINT p;
+    if (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd) SetCursor(visible ? LoadCursorW(NULL, (LPCWSTR)IDC_ARROW) : NULL);
+    return nhal_status_ok();
+}
+
+static nhal_status win_push(const nhal_input_event* ev) {
+    nhal_status s = nhal_evq_check_synthetic(ev);
+    if (s.code) return s;
+    nhal_input_event e = *ev;
+    e.synthetic = true;
+    if (e.time == 0.0) e.time = now_seconds();
+    if (!nhal_evq_push(&X.q, &e)) return nhal_status_error(NHAL_ERR_BUSY, "Warteschlange voll oder String zu lang");
+    return nhal_status_ok();
+}
+
+static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t mods) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (key <= NHAL_KEY_UNKNOWN || key >= NHAL_KEY_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Taste");
+    const unsigned scan = scan_from_key(key);
+    if (!scan) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Taste hat unter Windows keinen Scancode");
+    win_poll(); /* ältere Ereignisse zuerst */
+    key_event(w, scan, down, mods_with(mods, key, !down));
+    if (!down || !w->text_input || (mods & (NHAL_MOD_CTRL | NHAL_MOD_SUPER))) return nhal_status_ok();
+    const HKL layout = GetKeyboardLayout(0);
+    const UINT vk = MapVirtualKeyExW(scan | ((scan & 0x100u) ? 0xE000u : 0u), MAPVK_VSC_TO_VK_EX, layout);
+    if (!vk) return nhal_status_ok();
+    BYTE state[256];
+    memset(state, 0, sizeof state);
+    if (mods & NHAL_MOD_SHIFT) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    if (mods & NHAL_MOD_ALT) state[VK_MENU] = state[VK_LMENU] = 0x80;
+    if (mods & NHAL_MOD_CAPS_LOCK) state[VK_CAPITAL] = 0x01;
+    wchar_t buf[8];
+    const int n = ToUnicodeEx(vk, scan & 0xFFu, state, buf, 8, 0x4 /* Zustand nicht ändern */, layout);
+    if (n > 0) push_text_utf16(w, buf, n);
+    return nhal_status_ok();
+}
+
+typedef BOOL(WINAPI* set_dpi_ctx_fn)(HANDLE);
+
+static nhal_status feature_init(const nhal_allocator* allocator) {
+    memset(&X, 0, sizeof X);
+    QueryPerformanceFrequency(&X.freq);
+    const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        const set_dpi_ctx_fn set_ctx = (set_dpi_ctx_fn)(void*)GetProcAddress(user32, "SetProcessDpiAwarenessContext");
+        if (set_ctx) set_ctx((HANDLE)(intptr_t)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2; schon gesetzt ist auch gut */
+        X.dpi_for_window = (UINT(WINAPI*)(HWND))(void*)GetProcAddress(user32, "GetDpiForWindow");
+        X.adjust_for_dpi = (BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT))(void*)GetProcAddress(user32, "AdjustWindowRectExForDpi");
+    }
+    return nhal_evq_init(&X.q, allocator);
+}
+
+static void feature_shutdown(void) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (X.win[i].id) win_destroy(X.win[i].id);
+    }
+    if (X.registered) UnregisterClassW(CLASS_NAME, X.inst);
+    nhal_evq_free(&X.q);
+    memset(&X, 0, sizeof X);
+}
+
+static const nhal_window_basic_v1 table = {
+    sizeof(nhal_window_basic_v1),
+    win_create, win_destroy, win_show, win_set_title, win_set_size, win_size, win_native, win_focused,
+    win_poll, win_wait, win_next, win_dropped,
+    win_text_input, win_cursor,
+    win_push, win_inject_key,
+};
+
+const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

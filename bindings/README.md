@@ -1,0 +1,44 @@
+# Bindings
+
+Dünne Hüllen um die C-Schnittstelle. Sie folgen demselben Modell wie C:
+Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
+holen. Höchstens ein aktiver Kontext pro Prozess.
+
+Abgedeckt sind bisher der Kern, `time.monotonic` und `sys.info`. Weitere
+Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
+Layout + sichere Hülle).
+
+## Rust (`bindings/rust`)
+
+Keine Abhängigkeiten. `build.rs` baut NHAL mit CMake und linkt die statische
+Bibliothek samt Plattform-Abhängigkeiten (aus `nhal_link.txt`, das CMake
+schreibt). `NHAL_MANIFEST=pfad/nhal.toml` wählt die Features.
+
+```sh
+cd bindings/rust && cargo test
+```
+
+```rust
+let ctx = nhal::Context::new(&[nhal::Request::required::<nhal::TimeMonotonic>()])?;
+let t = ctx.clock().unwrap().now_ns();
+```
+
+## C# (`bindings/csharp`)
+
+.NET 8, P/Invoke gegen die gemeinsame Bibliothek `nhal_shared`
+(`-DNHAL_BUILD_SHARED=ON`). Fehler kommen als `NhalException` mit `Code`,
+`Feature` und `Reason`.
+
+```sh
+cmake -S . -B build/shared -DNHAL_BUILD_SHARED=ON && cmake --build build/shared --target nhal_shared
+cd bindings/csharp && NHAL_LIB_DIR=../../build/shared dotnet run --project Nhal.Test
+```
+
+```csharp
+using var ctx = new Nhal.Context(Nhal.Request.Need("time.monotonic", 1));
+var t = ctx.Clock!.NowNs;
+```
+
+## Geprüft
+
+macOS (arm64): beide Testprogramme grün. Linux, Windows und Web noch nicht.

@@ -1,0 +1,177 @@
+/*
+ * audio.mixer: Panorama, Balance, Lautstärke von Stimme und Bus, Tonhöhe,
+ * Schleife, Stopp mit Ausblenden, Biquad-Filter, Mono-Ausgabe und die Regeln
+ * der Steuerseite. Läuft ohne Audiogerät (render() direkt gerufen).
+ */
+#include "nhal/features/audio/mixer.h"
+#include "check.h"
+
+#include <string.h>
+
+enum { RATE = 48000, BLK = 256 };
+
+static const nhal_audio_mixer_v1* M;
+static float g_out[BLK * 2];
+static float g_dc[4800];
+static float g_alt[4800];
+static float g_stereo[2 * 64];
+
+static bool near(float a, float b, float eps) { return a - b < eps && b - a < eps; }
+
+static void render(nhal_audio_mixer* m, uint32_t frames) {
+    while (frames) {
+        const uint32_t n = frames < BLK ? frames : BLK;
+        M->render(m, g_out, n);
+        frames -= n;
+    }
+}
+
+static nhal_audio_play_desc play(uint32_t bus, float volume, float pan, float pitch, bool loop) {
+    const nhal_audio_play_desc d = { bus, volume, pan, pitch, loop };
+    return d;
+}
+
+static float peak(nhal_audio_mixer* m, uint32_t blocks) {
+    float p = 0.0f;
+    for (uint32_t b = 0; b < blocks; ++b) {
+        M->render(m, g_out, BLK);
+        for (int i = 0; i < BLK * 2; ++i) {
+            const float v = g_out[i] < 0 ? -g_out[i] : g_out[i];
+            if (b + 1 == blocks && v > p) p = v;
+        }
+    }
+    return p;
+}
+
+int main(void) {
+    const nhal_request req = { NHAL_FEATURE_AUDIO_MIXER, 1u, NHAL_REQUIRED };
+    const nhal_manifest man = { &req, 1 };
+    const nhal_init_info info = { sizeof info, &man, NULL };
+    nhal_context* ctx = NULL;
+    CHECK_OK(nhal_init(&info, &ctx));
+    M = nhal_get_audio_mixer_v1(ctx);
+    if (!M) return check_report("mixer_test");
+
+    for (int i = 0; i < 4800; ++i) {
+        g_dc[i] = 1.0f;
+        g_alt[i] = (i & 1) ? -1.0f : 1.0f;
+    }
+    for (int i = 0; i < 64; ++i) {
+        g_stereo[2 * i] = 1.0f;
+        g_stereo[2 * i + 1] = 0.0f;
+    }
+    const nhal_audio_sound dc = { g_dc, 4800, 1, RATE };
+    const nhal_audio_sound alt = { g_alt, 4800, 1, RATE };
+    const nhal_audio_sound st = { g_stereo, 64, 2, RATE };
+    const nhal_audio_sound dc_st = { g_dc, 2400, 2, RATE };
+
+    nhal_audio_mixer* m = NULL;
+    const nhal_audio_mixer_desc bad = { RATE, 0, 0, 0 };
+    CHECK(M->create(&bad, &m).code == NHAL_ERR_INVALID_ARGUMENT && !m);
+    const nhal_audio_mixer_desc d = { RATE, 2, 8, 3 };
+    CHECK_OK(M->create(&d, &m));
+    if (!m) return check_report("mixer_test");
+
+    /* Regeln */
+    nhal_audio_voice v = 0;
+    nhal_audio_play_desc pd = play(5, 1, 0, 1, false);
+    CHECK(M->play(m, &dc, &pd, &v).code == NHAL_ERR_INVALID_ARGUMENT && v == 0);
+    pd = play(0, 1, 2.0f, 1, false);
+    CHECK(M->play(m, &dc, &pd, &v).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->bus_set_parent(m, 1, 1).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->bus_set_parent(m, 0, 0).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->bus_set_filter(m, 1, NHAL_AUDIO_FILTER_LOWPASS, 30000.0f, 0.707f).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(!M->voice_playing(m, 0) && !M->voice_playing(m, 12345));
+
+    /* Mono, Mitte: gleiche Leistung, je cos(π/4) · 0,5 */
+    pd = play(0, 0.5f, 0.0f, 0.0f, false);
+    CHECK_OK(M->play(m, &dc, &pd, &v));
+    CHECK(M->voice_playing(m, v));
+    M->render(m, g_out, BLK);
+    CHECK(near(g_out[0], 0.35355f, 1e-3f) && near(g_out[1], 0.35355f, 1e-3f));
+    CHECK(M->voices_active(m) == 1);
+    /* ganz links: nach einem Block Überblendung */
+    CHECK_OK(M->voice_set(m, v, 0.5f, -1.0f, 1.0f));
+    render(m, 2 * BLK);
+    CHECK(near(g_out[0], 0.5f, 1e-3f) && near(g_out[1], 0.0f, 1e-3f));
+    /* Ende des Sounds (4800 Frames) */
+    render(m, 4800);
+    CHECK(!M->voice_playing(m, v) && M->voices_active(m) == 0);
+    CHECK(M->voice_stop(m, v).code == NHAL_ERR_NOT_FOUND);
+    printf("mixer_test: Panorama, Überblendung, Ende geprüft\n");
+
+    /* Tonhöhe 2: halbe Dauer */
+    pd = play(0, 1, 0, 2.0f, false);
+    CHECK_OK(M->play(m, &dc, &pd, &v));
+    render(m, 2304);
+    CHECK(M->voice_playing(m, v));
+    render(m, BLK);
+    CHECK(!M->voice_playing(m, v));
+
+    /* Schleife, dann Stopp mit Ausblenden */
+    const nhal_audio_sound short_dc = { g_dc, 100, 1, RATE };
+    pd = play(0, 1, 0, 1, true);
+    CHECK_OK(M->play(m, &short_dc, &pd, &v));
+    render(m, 1000);
+    CHECK(M->voice_playing(m, v));
+    CHECK_OK(M->voice_stop(m, v));
+    M->render(m, g_out, BLK);
+    CHECK(near(g_out[(BLK - 1) * 2], 0.0f, 0.01f)); /* ausgeblendet */
+    CHECK(g_out[0] > 0.5f);
+    CHECK(!M->voice_playing(m, v));
+    printf("mixer_test: Tonhöhe, Schleife, Stopp geprüft\n");
+
+    /* Balance (Stereo-Quelle) und Bus-Lautstärke */
+    CHECK_OK(M->bus_set_volume(m, 1, 0.25f));
+    pd = play(1, 1, 0.5f, 1, true);
+    CHECK_OK(M->play(m, &st, &pd, &v));
+    render(m, 2 * BLK);
+    CHECK(near(g_out[0], 0.125f, 1e-3f) && near(g_out[1], 0.0f, 1e-3f)); /* L: 1 · 0,5 · 0,25 */
+    CHECK_OK(M->voice_stop(m, v));
+    render(m, BLK);
+
+    /* Filter: Hochpass sperrt Gleichspannung, Tiefpass sperrt Nyquist und lässt DC durch. */
+    CHECK_OK(M->bus_set_filter(m, 2, NHAL_AUDIO_FILTER_HIGHPASS, 200.0f, 0.707f));
+    pd = play(2, 1, 0, 1, true);
+    CHECK_OK(M->play(m, &dc_st, &pd, &v));
+    const float hp = peak(m, 40);
+    CHECK(hp < 0.01f);
+    CHECK_OK(M->voice_stop(m, v));
+    CHECK_OK(M->bus_set_filter(m, 2, NHAL_AUDIO_FILTER_LOWPASS, 1000.0f, 0.707f));
+    render(m, BLK);
+    CHECK_OK(M->play(m, &alt, &pd, &v));
+    const float lp_alt = peak(m, 10);
+    CHECK(lp_alt < 0.01f);
+    CHECK_OK(M->voice_stop(m, v));
+    render(m, BLK);
+    pd = play(2, 0.5f, 0, 1, true);
+    CHECK_OK(M->play(m, &dc_st, &pd, &v));
+    const float lp_dc = peak(m, 10);
+    CHECK(near(lp_dc, 0.5f, 0.01f));
+    printf("mixer_test: Filter – Hochpass DC %.4f, Tiefpass Nyquist %.4f, Tiefpass DC %.3f\n", hp, lp_alt, lp_dc);
+
+    /* Volle Befehlsschlange ohne render(). */
+    nhal_status s = { NHAL_OK, 0, "" };
+    for (int i = 0; i < 2000 && s.code == NHAL_OK; ++i) s = M->voice_set(m, v, 0.5f, 0, 1);
+    CHECK(s.code == NHAL_ERR_BUSY);
+    render(m, BLK);
+    CHECK_OK(M->voice_set(m, v, 0.5f, 0, 1));
+    /* Alle Stimmen belegt. */
+    s.code = NHAL_OK;
+    for (int i = 0; i < 9 && s.code == NHAL_OK; ++i) s = M->play(m, &dc, &pd, NULL);
+    CHECK(s.code == NHAL_ERR_BUSY);
+    M->destroy(m);
+
+    /* Mono-Ausgabe: Mittel der Quellkanäle. */
+    const nhal_audio_mixer_desc mono = { RATE, 1, 4, 1 };
+    CHECK_OK(M->create(&mono, &m));
+    pd = play(0, 1, 0, 1, true);
+    CHECK_OK(M->play(m, &st, &pd, NULL));
+    M->render(m, g_out, BLK);
+    CHECK(near(g_out[0], 0.5f, 1e-3f) && near(g_out[BLK - 1], 0.5f, 1e-3f));
+    M->destroy(m);
+    printf("mixer_test: Bus, Schlange, Mono geprüft\n");
+
+    nhal_shutdown(ctx);
+    return check_report("mixer_test");
+}

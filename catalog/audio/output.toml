@@ -11,12 +11,16 @@ link = ["-Wl,-framework,AudioToolbox", "-Wl,-framework,CoreAudio"]
 note = "CoreAudio (Default-Output-Unit), render() auf dem Echtzeit-Thread"
 
 [platforms.windows]
-policy = "planned"
-note = "WASAPI-Backend folgt"
+policy = "native"
+sources = ["backends/windows/audio/output.c"]
+link = ["ole32", "avrt"]
+note = "WASAPI Shared Mode, ereignisgesteuert, float32 mit Umrechnung durch Windows; Periode des Geräts (meist 10 ms)"
 
 [platforms.linux]
-policy = "planned"
-note = "PipeWire/ALSA-Backend folgt"
+policy = "native"
+sources = ["backends/linux/audio/output.c"]
+link = ["-lasound"]
+note = "ALSA (Gerät default, meist PipeWire/PulseAudio dahinter), render() auf einem eigenen Thread"
 
 [platforms.xernel]
 policy = "planned"
@@ -25,7 +29,8 @@ note = "braucht einen Audio-Treiber in Xernel"
 [platforms.web]
 policy = "native"
 sources = ["backends/web/audio/output.c"]
-note = "Web Audio (ScriptProcessorNode), render() im Hauptthread; startet erst nach einer Nutzeraktion"
+js_libraries = ["backends/web/audio/output.js"]
+note = "Web Audio (AudioWorklet, ohne SharedArrayBuffer), render() im Hauptthread mit zwei Blöcken Vorlauf; startet erst nach einer Nutzeraktion"
 
 [platforms.console]
 policy = "external"

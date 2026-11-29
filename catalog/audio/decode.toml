@@ -1,0 +1,30 @@
+id = "audio.decode"
+version = 1
+status = "experimental"
+summary = "Audiodateien im Speicher zu float-PCM (WAV)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+
+[platforms.console]
+policy = "native"
+sources = ["backends/common/audio/decode.c"]
+note = "plattformunabhängig, läuft überall mit"

@@ -39,7 +39,22 @@ function serve(root) {
       res.writeHead(404).end();
       return;
     }
-    res.writeHead(200, { "Content-Type": TYPES[extname(path)] || "application/octet-stream" });
+    const type = TYPES[extname(path)] || "application/octet-stream";
+    const size = statSync(path).size;
+    const range = /^bytes=(\d+)-(\d+)?$/.exec(req.headers.range || "");
+    if (range) { // HTTP-Range für fs.async_read (url:)
+      const start = Number(range[1]);
+      const end = Math.min(range[2] !== undefined ? Number(range[2]) : size - 1, size - 1);
+      if (start >= size) {
+        res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+        return;
+      }
+      res.writeHead(206, { "Content-Type": type, "Content-Range": `bytes ${start}-${end}/${size}`,
+                           "Content-Length": end - start + 1 });
+      createReadStream(path, { start: start, end: end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": type, "Content-Length": size });
     createReadStream(path).pipe(res);
   });
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));

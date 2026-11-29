@@ -17,7 +17,11 @@
  *
  * Plattformabhängig:
  *   - macOS: render() läuft auf einem Echtzeit-Thread von CoreAudio.
- *   - Web: render() läuft im Hauptthread des Browsers (ScriptProcessorNode).
+ *   - Web: render() läuft im Hauptthread des Browsers; ein AudioWorklet
+ *     spielt die Blöcke ab und fordert neue an (etwa zwei Blöcke Vorlauf).
+ *     Ohne sicheren Kontext (https oder localhost) gibt es kein AudioWorklet:
+ *     open() liefert dann NHAL_ERR_UNAVAILABLE. Lädt der Worklet nicht, wird
+ *     state() wieder NHAL_AUDIO_STOPPED.
  *     Browser starten Audio erst nach einer Nutzeraktion. Bis dahin ist state()
  *     NHAL_AUDIO_SUSPENDED, und NHAL setzt beim ersten Klick bzw. Tastendruck
  *     automatisch fort.

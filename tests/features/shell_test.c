@@ -8,13 +8,27 @@
 #include "nhal/features/sys/shell.h"
 #include "check.h"
 
+#include <ctype.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#define rmdir _rmdir
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#else
+#ifndef _WIN32
 #include <unistd.h>
+#endif
+#endif
 
 static bool is_dir(const char* p) {
     struct stat st;
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* Absolut: "/…" bzw. unter Windows "C:\…". */
+static bool absolute(const char* p) {
+    return p[0] == '/' || (isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/'));
 }
 
 int main(void) {
@@ -28,9 +42,9 @@ int main(void) {
 
     char dir[1024];
     CHECK_OK(Sh->program_dir(dir, sizeof dir));
-    CHECK(dir[0] == '/' && is_dir(dir));
+    CHECK(absolute(dir) && is_dir(dir));
     const size_t n = strlen(dir);
-    CHECK(n == 1 || dir[n - 1] != '/');
+    CHECK(n == 1 || (dir[n - 1] != '/' && dir[n - 1] != '\\'));
     printf("shell_test: program_dir = %s\n", dir);
     char small[2];
     CHECK(Sh->program_dir(small, sizeof small).code == NHAL_ERR_INVALID_ARGUMENT || n == 1);

@@ -1,0 +1,581 @@
+/*
+ * window.basic – Linux (X11 über Xlib; unter Wayland-Desktops über XWayland).
+ *
+ * Tasten: X-Keycode − 8 = evdev-Code (physische Position), daraus nhal_key –
+ * WASD bleibt WASD auch auf AZERTY. Text getrennt davon über XIM bzw.
+ * XLookupString. Wiederholungen kommen dank XkbSetDetectableAutoRepeat als
+ * KeyPress ohne KeyRelease dazwischen.
+ * inject_key schickt ein KeyPress/KeyRelease mit XSendEvent an das Fenster;
+ * es läuft also durch den X-Server und dieselbe Übersetzung.
+ * Noch nicht: Datei-Drops (XDND), Touch und Stift (XInput2), HiDPI (scale 1).
+ * Threads: alle Aufrufe aus einem Thread.
+ */
+#define _GNU_SOURCE
+
+#include "nhal/features/window/basic.h"
+#include "common/window/queue.h"
+
+#include <X11/XKBlib.h>
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <linux/input-event-codes.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#define MAX_WINDOWS 16u
+
+typedef struct x_window {
+    uint32_t id;
+    Window xid;
+    XIC xic;
+    uint32_t width, height;
+    bool focused, text_input, cursor_hidden;
+    float mx, my;
+    uint32_t buttons;
+    uint32_t last_button, clicks;
+    double last_click;
+    float last_cx, last_cy;
+    nhal_window_xlib native;
+} x_window;
+
+static struct {
+    Display* dpy;
+    XIM xim;
+    Atom wm_delete, wm_protocols, net_wm_name, utf8, motif_hints;
+    Cursor blank;
+    x_window win[MAX_WINDOWS];
+    uint32_t next_id;
+    bool down[256]; /* gedrückte X-Keycodes für repeat */
+    nhal_evq q;
+} X;
+
+/* evdev-Code → nhal_key */
+static nhal_key key_from_evdev(unsigned code) {
+    switch (code) {
+    case KEY_A: return NHAL_KEY_A; case KEY_B: return NHAL_KEY_B; case KEY_C: return NHAL_KEY_C;
+    case KEY_D: return NHAL_KEY_D; case KEY_E: return NHAL_KEY_E; case KEY_F: return NHAL_KEY_F;
+    case KEY_G: return NHAL_KEY_G; case KEY_H: return NHAL_KEY_H; case KEY_I: return NHAL_KEY_I;
+    case KEY_J: return NHAL_KEY_J; case KEY_K: return NHAL_KEY_K; case KEY_L: return NHAL_KEY_L;
+    case KEY_M: return NHAL_KEY_M; case KEY_N: return NHAL_KEY_N; case KEY_O: return NHAL_KEY_O;
+    case KEY_P: return NHAL_KEY_P; case KEY_Q: return NHAL_KEY_Q; case KEY_R: return NHAL_KEY_R;
+    case KEY_S: return NHAL_KEY_S; case KEY_T: return NHAL_KEY_T; case KEY_U: return NHAL_KEY_U;
+    case KEY_V: return NHAL_KEY_V; case KEY_W: return NHAL_KEY_W; case KEY_X: return NHAL_KEY_X;
+    case KEY_Y: return NHAL_KEY_Y; case KEY_Z: return NHAL_KEY_Z;
+    case KEY_1: return NHAL_KEY_1; case KEY_2: return NHAL_KEY_2; case KEY_3: return NHAL_KEY_3;
+    case KEY_4: return NHAL_KEY_4; case KEY_5: return NHAL_KEY_5; case KEY_6: return NHAL_KEY_6;
+    case KEY_7: return NHAL_KEY_7; case KEY_8: return NHAL_KEY_8; case KEY_9: return NHAL_KEY_9;
+    case KEY_0: return NHAL_KEY_0;
+    case KEY_F1: return NHAL_KEY_F1; case KEY_F2: return NHAL_KEY_F2; case KEY_F3: return NHAL_KEY_F3;
+    case KEY_F4: return NHAL_KEY_F4; case KEY_F5: return NHAL_KEY_F5; case KEY_F6: return NHAL_KEY_F6;
+    case KEY_F7: return NHAL_KEY_F7; case KEY_F8: return NHAL_KEY_F8; case KEY_F9: return NHAL_KEY_F9;
+    case KEY_F10: return NHAL_KEY_F10; case KEY_F11: return NHAL_KEY_F11; case KEY_F12: return NHAL_KEY_F12;
+    case KEY_F13: return NHAL_KEY_F13; case KEY_F14: return NHAL_KEY_F14; case KEY_F15: return NHAL_KEY_F15;
+    case KEY_F16: return NHAL_KEY_F16; case KEY_F17: return NHAL_KEY_F17; case KEY_F18: return NHAL_KEY_F18;
+    case KEY_F19: return NHAL_KEY_F19; case KEY_F20: return NHAL_KEY_F20;
+    case KEY_ENTER: return NHAL_KEY_ENTER; case KEY_ESC: return NHAL_KEY_ESCAPE;
+    case KEY_BACKSPACE: return NHAL_KEY_BACKSPACE; case KEY_TAB: return NHAL_KEY_TAB;
+    case KEY_SPACE: return NHAL_KEY_SPACE; case KEY_MINUS: return NHAL_KEY_MINUS;
+    case KEY_EQUAL: return NHAL_KEY_EQUAL; case KEY_LEFTBRACE: return NHAL_KEY_LEFT_BRACKET;
+    case KEY_RIGHTBRACE: return NHAL_KEY_RIGHT_BRACKET; case KEY_BACKSLASH: return NHAL_KEY_BACKSLASH;
+    case KEY_SEMICOLON: return NHAL_KEY_SEMICOLON; case KEY_APOSTROPHE: return NHAL_KEY_APOSTROPHE;
+    case KEY_GRAVE: return NHAL_KEY_GRAVE; case KEY_COMMA: return NHAL_KEY_COMMA;
+    case KEY_DOT: return NHAL_KEY_PERIOD; case KEY_SLASH: return NHAL_KEY_SLASH;
+    case KEY_102ND: return NHAL_KEY_INTL_BACKSLASH; case KEY_CAPSLOCK: return NHAL_KEY_CAPS_LOCK;
+    case KEY_LEFTSHIFT: return NHAL_KEY_LEFT_SHIFT; case KEY_RIGHTSHIFT: return NHAL_KEY_RIGHT_SHIFT;
+    case KEY_LEFTCTRL: return NHAL_KEY_LEFT_CTRL; case KEY_RIGHTCTRL: return NHAL_KEY_RIGHT_CTRL;
+    case KEY_LEFTALT: return NHAL_KEY_LEFT_ALT; case KEY_RIGHTALT: return NHAL_KEY_RIGHT_ALT;
+    case KEY_LEFTMETA: return NHAL_KEY_LEFT_SUPER; case KEY_RIGHTMETA: return NHAL_KEY_RIGHT_SUPER;
+    case KEY_UP: return NHAL_KEY_UP; case KEY_DOWN: return NHAL_KEY_DOWN;
+    case KEY_LEFT: return NHAL_KEY_LEFT; case KEY_RIGHT: return NHAL_KEY_RIGHT;
+    case KEY_HOME: return NHAL_KEY_HOME; case KEY_END: return NHAL_KEY_END;
+    case KEY_PAGEUP: return NHAL_KEY_PAGE_UP; case KEY_PAGEDOWN: return NHAL_KEY_PAGE_DOWN;
+    case KEY_INSERT: return NHAL_KEY_INSERT; case KEY_DELETE: return NHAL_KEY_DELETE;
+    case KEY_SYSRQ: return NHAL_KEY_PRINT_SCREEN; case KEY_SCROLLLOCK: return NHAL_KEY_SCROLL_LOCK;
+    case KEY_PAUSE: return NHAL_KEY_PAUSE; case KEY_COMPOSE: return NHAL_KEY_MENU;
+    case KEY_NUMLOCK: return NHAL_KEY_NUM_LOCK;
+    case KEY_KP0: return NHAL_KEY_KP_0; case KEY_KP1: return NHAL_KEY_KP_1; case KEY_KP2: return NHAL_KEY_KP_2;
+    case KEY_KP3: return NHAL_KEY_KP_3; case KEY_KP4: return NHAL_KEY_KP_4; case KEY_KP5: return NHAL_KEY_KP_5;
+    case KEY_KP6: return NHAL_KEY_KP_6; case KEY_KP7: return NHAL_KEY_KP_7; case KEY_KP8: return NHAL_KEY_KP_8;
+    case KEY_KP9: return NHAL_KEY_KP_9; case KEY_KPDOT: return NHAL_KEY_KP_DECIMAL;
+    case KEY_KPSLASH: return NHAL_KEY_KP_DIVIDE; case KEY_KPASTERISK: return NHAL_KEY_KP_MULTIPLY;
+    case KEY_KPMINUS: return NHAL_KEY_KP_SUBTRACT; case KEY_KPPLUS: return NHAL_KEY_KP_ADD;
+    case KEY_KPENTER: return NHAL_KEY_KP_ENTER; case KEY_KPEQUAL: return NHAL_KEY_KP_EQUAL;
+    default: return NHAL_KEY_UNKNOWN;
+    }
+}
+
+static unsigned evdev_from_key(nhal_key k) {
+    for (unsigned c = 1; c < 248u; ++c) {
+        if (key_from_evdev(c) == k) return c;
+    }
+    return 0;
+}
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static uint32_t mods_from_state(unsigned state) {
+    uint32_t m = 0;
+    if (state & ShiftMask) m |= NHAL_MOD_SHIFT;
+    if (state & ControlMask) m |= NHAL_MOD_CTRL;
+    if (state & Mod1Mask) m |= NHAL_MOD_ALT;
+    if (state & Mod4Mask) m |= NHAL_MOD_SUPER;
+    if (state & LockMask) m |= NHAL_MOD_CAPS_LOCK;
+    return m;
+}
+
+/* X meldet den Zustand vor dem Ereignis; die Schnittstelle will den danach. */
+static uint32_t mods_after(unsigned state, nhal_key k, bool down) {
+    uint32_t m = mods_from_state(state), bit = 0;
+    switch (k) {
+    case NHAL_KEY_LEFT_SHIFT: case NHAL_KEY_RIGHT_SHIFT: bit = NHAL_MOD_SHIFT; break;
+    case NHAL_KEY_LEFT_CTRL: case NHAL_KEY_RIGHT_CTRL: bit = NHAL_MOD_CTRL; break;
+    case NHAL_KEY_LEFT_ALT: case NHAL_KEY_RIGHT_ALT: bit = NHAL_MOD_ALT; break;
+    case NHAL_KEY_LEFT_SUPER: case NHAL_KEY_RIGHT_SUPER: bit = NHAL_MOD_SUPER; break;
+    case NHAL_KEY_CAPS_LOCK: m ^= NHAL_MOD_CAPS_LOCK; return m;
+    default: return m;
+    }
+    return down ? (m | bit) : (m & ~bit);
+}
+
+static x_window* find(uint32_t id) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (id && X.win[i].id == id) return &X.win[i];
+    }
+    return NULL;
+}
+
+static x_window* find_x(Window w) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (X.win[i].id && X.win[i].xid == w) return &X.win[i];
+    }
+    return NULL;
+}
+
+static nhal_status no_window(void) { return nhal_status_error(NHAL_ERR_NOT_FOUND, "Unbekanntes Fenster"); }
+
+static nhal_status ensure_display(void) {
+    if (X.dpy) return nhal_status_ok();
+    X.dpy = XOpenDisplay(NULL);
+    if (!X.dpy) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein X-Server (DISPLAY nicht gesetzt oder nicht erreichbar)");
+    Bool supported = False;
+    XkbSetDetectableAutoRepeat(X.dpy, True, &supported);
+    X.wm_delete = XInternAtom(X.dpy, "WM_DELETE_WINDOW", False);
+    X.wm_protocols = XInternAtom(X.dpy, "WM_PROTOCOLS", False);
+    X.net_wm_name = XInternAtom(X.dpy, "_NET_WM_NAME", False);
+    X.utf8 = XInternAtom(X.dpy, "UTF8_STRING", False);
+    X.motif_hints = XInternAtom(X.dpy, "_MOTIF_WM_HINTS", False);
+    X.xim = XOpenIM(X.dpy, NULL, NULL, NULL); /* ohne Eingabemethode: XLookupString */
+    static const char empty[8] = { 0 };
+    const Pixmap pm = XCreateBitmapFromData(X.dpy, DefaultRootWindow(X.dpy), empty, 8, 8);
+    XColor black;
+    memset(&black, 0, sizeof black);
+    X.blank = XCreatePixmapCursor(X.dpy, pm, pm, &black, &black, 0, 0);
+    XFreePixmap(X.dpy, pm);
+    return nhal_status_ok();
+}
+
+static void set_title(x_window* w, const char* title) {
+    const char* t = title ? title : "";
+    XStoreName(X.dpy, w->xid, t);
+    XChangeProperty(X.dpy, w->xid, X.net_wm_name, X.utf8, 8, PropModeReplace, (const unsigned char*)t, (int)strlen(t));
+}
+
+static void fixed_size(x_window* w, bool resizable) {
+    XSizeHints* h = XAllocSizeHints();
+    if (!h) return;
+    if (!resizable) {
+        h->flags = PMinSize | PMaxSize;
+        h->min_width = h->max_width = (int)w->width;
+        h->min_height = h->max_height = (int)w->height;
+    }
+    XSetWMNormalHints(X.dpy, w->xid, h);
+    XFree(h);
+}
+
+static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_id ist NULL");
+    *out = 0;
+    nhal_status s = ensure_display();
+    if (s.code) return s;
+    x_window* w = NULL;
+    for (uint32_t i = 0; i < MAX_WINDOWS && !w; ++i) {
+        if (!X.win[i].id) w = &X.win[i];
+    }
+    if (!w) return nhal_status_error(NHAL_ERR_BUSY, "Zu viele Fenster (höchstens 16)");
+    memset(w, 0, sizeof *w);
+    w->width = d && d->width ? d->width : 1280u;
+    w->height = d && d->height ? d->height : 720u;
+    const uint32_t flags = d ? d->flags : 0;
+    const int screen = DefaultScreen(X.dpy);
+    XSetWindowAttributes a;
+    memset(&a, 0, sizeof a);
+    a.background_pixel = BlackPixel(X.dpy, screen);
+    a.event_mask = KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                   EnterWindowMask | LeaveWindowMask | FocusChangeMask | StructureNotifyMask | ExposureMask;
+    w->xid = XCreateWindow(X.dpy, RootWindow(X.dpy, screen), 0, 0, w->width, w->height, 0, CopyFromParent,
+                           InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &a);
+    if (!w->xid) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "XCreateWindow fehlgeschlagen");
+    XSetWMProtocols(X.dpy, w->xid, &X.wm_delete, 1);
+    set_title(w, d ? d->title : NULL);
+    fixed_size(w, (flags & NHAL_WINDOW_RESIZABLE) != 0);
+    if (flags & NHAL_WINDOW_BORDERLESS) {
+        const long hints[5] = { 2, 0, 0, 0, 0 }; /* MWM_HINTS_DECORATIONS, keine Dekoration */
+        XChangeProperty(X.dpy, w->xid, X.motif_hints, X.motif_hints, 32, PropModeReplace, (const unsigned char*)hints, 5);
+    }
+    if (X.xim) {
+        w->xic = XCreateIC(X.xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, w->xid,
+                           XNFocusWindow, w->xid, (char*)NULL);
+    }
+    if (!(flags & NHAL_WINDOW_HIDDEN)) XMapWindow(X.dpy, w->xid);
+    XFlush(X.dpy);
+    uint32_t id = ++X.next_id;
+    if (!id) id = X.next_id = 1;
+    w->id = id;
+    w->text_input = true;
+    w->native = (nhal_window_xlib){ X.dpy, (unsigned long)w->xid };
+    *out = id;
+    return nhal_status_ok();
+}
+
+static void win_destroy(uint32_t id) {
+    x_window* w = find(id);
+    if (!w) return;
+    if (w->xic) XDestroyIC(w->xic);
+    XDestroyWindow(X.dpy, w->xid);
+    XFlush(X.dpy);
+    memset(w, 0, sizeof *w);
+}
+
+static nhal_status win_show(uint32_t id, bool visible) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if (visible) {
+        XMapWindow(X.dpy, w->xid);
+    } else {
+        XUnmapWindow(X.dpy, w->xid);
+    }
+    XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_title(uint32_t id, const char* title) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    set_title(w, title);
+    XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_size(uint32_t id, uint32_t width, uint32_t height) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
+    XResizeWindow(X.dpy, w->xid, width, height);
+    XFlush(X.dpy);
+    return nhal_status_ok(); /* die neue Größe meldet RESIZE */
+}
+
+static nhal_status win_size(uint32_t id, nhal_window_size* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    x_window* w = find(id);
+    if (!w) return no_window();
+    *out = (nhal_window_size){ w->width, w->height, w->width, w->height, 1.0f };
+    return nhal_status_ok();
+}
+
+static nhal_status win_native(uint32_t id, nhal_window_native* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    x_window* w = find(id);
+    if (!w) return no_window();
+    out->kind = NHAL_WINDOW_NATIVE_XLIB;
+    out->handle = &w->native;
+    return nhal_status_ok();
+}
+
+static bool win_focused(uint32_t id) {
+    const x_window* w = find(id);
+    return w && w->focused;
+}
+
+/* Latin-1 aus XLookupString nach UTF-8. */
+static void latin1_to_utf8(const char* in, int n, char* out, size_t cap) {
+    size_t o = 0;
+    for (int i = 0; i < n && o + 3 < cap; ++i) {
+        const unsigned char c = (unsigned char)in[i];
+        if (c < 0x80) {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = (char)(0xC0 | (c >> 6));
+            out[o++] = (char)(0x80 | (c & 0x3F));
+        }
+    }
+    out[o] = '\0';
+}
+
+static void key_event(x_window* w, XKeyEvent* k, bool down) {
+    const unsigned code = k->keycode >= 8 ? k->keycode - 8 : 0;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = down ? NHAL_EVENT_KEY_DOWN : NHAL_EVENT_KEY_UP;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.key.key = key_from_evdev(code);
+    e.key.mods = mods_after(k->state, e.key.key, down);
+    e.key.native = code;
+    const unsigned kc = k->keycode & 0xFFu;
+    e.key.repeat = down && X.down[kc];
+    X.down[kc] = down;
+    nhal_evq_push(&X.q, &e);
+    if (!down || !w->text_input || (k->state & (ControlMask | Mod4Mask))) return;
+    char buf[64], utf8[200];
+    KeySym sym;
+    int n;
+    if (w->xic) {
+        Status st;
+        n = Xutf8LookupString(w->xic, k, buf, (int)sizeof buf - 1, &sym, &st);
+        if (st != XLookupChars && st != XLookupBoth) n = 0;
+        buf[n > 0 ? n : 0] = '\0';
+        snprintf(utf8, sizeof utf8, "%s", buf);
+    } else {
+        n = XLookupString(k, buf, (int)sizeof buf - 1, &sym, NULL);
+        latin1_to_utf8(buf, n, utf8, sizeof utf8);
+    }
+    if (n <= 0 || (unsigned char)utf8[0] < 0x20 || utf8[0] == 0x7F) return; /* Steuerzeichen sind keine Texteingabe */
+    nhal_input_event t;
+    memset(&t, 0, sizeof t);
+    t.type = NHAL_EVENT_TEXT_INPUT;
+    t.window = w->id;
+    t.time = e.time;
+    t.text.cursor = -1;
+    nhal_evq_push_text(&X.q, t, utf8);
+}
+
+static void mouse_event(x_window* w, nhal_event_type type, float x, float y, int button, unsigned state) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.mouse.x = x;
+    e.mouse.y = y;
+    e.mouse.dx = x - w->mx;
+    e.mouse.dy = y - w->my;
+    e.mouse.mods = mods_from_state(state);
+    if (button >= 0) {
+        e.mouse.button = (nhal_mouse_button)button;
+        if (type == NHAL_EVENT_MOUSE_DOWN) {
+            w->buttons |= 1u << button;
+            const bool again = w->last_button == (uint32_t)button && e.time - w->last_click < 0.4 &&
+                               (x - w->last_cx) * (x - w->last_cx) + (y - w->last_cy) * (y - w->last_cy) < 25.0f;
+            w->clicks = again ? w->clicks + 1u : 1u;
+            w->last_button = (uint32_t)button;
+            w->last_click = e.time;
+            w->last_cx = x;
+            w->last_cy = y;
+            e.mouse.clicks = w->clicks;
+        } else {
+            w->buttons &= ~(1u << button);
+        }
+    }
+    e.mouse.buttons = w->buttons;
+    w->mx = x;
+    w->my = y;
+    nhal_evq_push(&X.q, &e);
+}
+
+static void handle(XEvent* ev) {
+    if (XFilterEvent(ev, None)) return; /* Eingabemethode hat es verbraucht */
+    x_window* w = find_x(ev->xany.window);
+    if (!w) return;
+    switch (ev->type) {
+    case KeyPress: key_event(w, &ev->xkey, true); break;
+    case KeyRelease: key_event(w, &ev->xkey, false); break;
+    case ButtonPress:
+    case ButtonRelease: {
+        const XButtonEvent* b = &ev->xbutton;
+        const bool down = ev->type == ButtonPress;
+        if (b->button >= 4 && b->button <= 7) { /* Rad: 4/5 senkrecht, 6/7 waagrecht */
+            if (!down) break;
+            nhal_input_event e;
+            memset(&e, 0, sizeof e);
+            e.type = NHAL_EVENT_MOUSE_WHEEL;
+            e.window = w->id;
+            e.time = now_seconds();
+            e.wheel.dy = b->button == 4 ? 1.0f : b->button == 5 ? -1.0f : 0.0f;
+            e.wheel.dx = b->button == 6 ? -1.0f : b->button == 7 ? 1.0f : 0.0f;
+            e.wheel.x = (float)b->x;
+            e.wheel.y = (float)b->y;
+            e.wheel.mods = mods_from_state(b->state);
+            nhal_evq_push(&X.q, &e);
+            break;
+        }
+        const int button = b->button == 1 ? NHAL_MOUSE_LEFT : b->button == 2 ? NHAL_MOUSE_MIDDLE
+                         : b->button == 3 ? NHAL_MOUSE_RIGHT : b->button == 8 ? NHAL_MOUSE_X1
+                         : b->button == 9 ? NHAL_MOUSE_X2 : -1;
+        if (button >= 0)
+            mouse_event(w, down ? NHAL_EVENT_MOUSE_DOWN : NHAL_EVENT_MOUSE_UP, (float)b->x, (float)b->y, button, b->state);
+        break;
+    }
+    case MotionNotify:
+        mouse_event(w, NHAL_EVENT_MOUSE_MOVE, (float)ev->xmotion.x, (float)ev->xmotion.y, -1, ev->xmotion.state);
+        break;
+    case EnterNotify:
+        mouse_event(w, NHAL_EVENT_MOUSE_ENTER, (float)ev->xcrossing.x, (float)ev->xcrossing.y, -1, ev->xcrossing.state);
+        break;
+    case LeaveNotify:
+        mouse_event(w, NHAL_EVENT_MOUSE_LEAVE, (float)ev->xcrossing.x, (float)ev->xcrossing.y, -1, ev->xcrossing.state);
+        break;
+    case FocusIn:
+    case FocusOut: {
+        const bool in = ev->type == FocusIn;
+        if (w->focused == in) break;
+        w->focused = in;
+        if (w->xic) {
+            if (in) XSetICFocus(w->xic); else XUnsetICFocus(w->xic);
+        }
+        nhal_input_event e;
+        memset(&e, 0, sizeof e);
+        e.type = in ? NHAL_EVENT_WINDOW_FOCUS : NHAL_EVENT_WINDOW_BLUR;
+        e.window = w->id;
+        e.time = now_seconds();
+        nhal_evq_push(&X.q, &e);
+        if (!in) memset(X.down, 0, sizeof X.down);
+        break;
+    }
+    case ConfigureNotify: {
+        const uint32_t nw = (uint32_t)ev->xconfigure.width, nh = (uint32_t)ev->xconfigure.height;
+        if (nw == w->width && nh == w->height) break;
+        w->width = nw;
+        w->height = nh;
+        nhal_input_event e;
+        memset(&e, 0, sizeof e);
+        e.type = NHAL_EVENT_WINDOW_RESIZE;
+        e.window = w->id;
+        e.time = now_seconds();
+        e.resize = (nhal_resize_event){ nw, nh, nw, nh, 1.0f };
+        nhal_evq_push(&X.q, &e);
+        break;
+    }
+    case ClientMessage:
+        if (ev->xclient.message_type == X.wm_protocols && (Atom)ev->xclient.data.l[0] == X.wm_delete) {
+            nhal_input_event e;
+            memset(&e, 0, sizeof e);
+            e.type = NHAL_EVENT_WINDOW_CLOSE;
+            e.window = w->id;
+            e.time = now_seconds();
+            nhal_evq_push(&X.q, &e);
+        }
+        break;
+    default: break;
+    }
+}
+
+static void win_poll(void) {
+    if (!X.dpy) return;
+    while (XPending(X.dpy)) {
+        XEvent ev;
+        XNextEvent(X.dpy, &ev);
+        handle(&ev);
+    }
+}
+
+static bool win_wait(uint32_t timeout_ms) {
+    const uint32_t before = X.q.count;
+    win_poll();
+    if (X.q.count > before || !X.dpy) return X.q.count > before;
+    struct pollfd p = { ConnectionNumber(X.dpy), POLLIN, 0 };
+    if (poll(&p, 1, (int)timeout_ms) > 0) win_poll();
+    return X.q.count > before;
+}
+
+static bool win_next(nhal_input_event* out) { return nhal_evq_pop(&X.q, out); }
+static uint64_t win_dropped(void) { return X.q.dropped; }
+
+static nhal_status win_text_input(uint32_t id, bool enabled) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    w->text_input = enabled;
+    return nhal_status_ok();
+}
+
+static nhal_status win_cursor(uint32_t id, bool visible) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if (visible) {
+        XUndefineCursor(X.dpy, w->xid);
+    } else {
+        XDefineCursor(X.dpy, w->xid, X.blank);
+    }
+    XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_push(const nhal_input_event* ev) {
+    nhal_status s = nhal_evq_check_synthetic(ev);
+    if (s.code) return s;
+    nhal_input_event e = *ev;
+    e.synthetic = true;
+    if (e.time == 0.0) e.time = now_seconds();
+    if (!nhal_evq_push(&X.q, &e)) return nhal_status_error(NHAL_ERR_BUSY, "Warteschlange voll oder String zu lang");
+    return nhal_status_ok();
+}
+
+static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t mods) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if (key <= NHAL_KEY_UNKNOWN || key >= NHAL_KEY_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Taste");
+    const unsigned code = evdev_from_key(key);
+    if (!code) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Taste hat unter X11 keinen evdev-Code");
+    XKeyEvent k;
+    memset(&k, 0, sizeof k);
+    k.type = down ? KeyPress : KeyRelease;
+    k.display = X.dpy;
+    k.window = w->xid;
+    k.root = DefaultRootWindow(X.dpy);
+    k.time = CurrentTime;
+    k.same_screen = True;
+    k.keycode = code + 8u;
+    k.state = ((mods & NHAL_MOD_SHIFT) ? ShiftMask : 0u) | ((mods & NHAL_MOD_CTRL) ? ControlMask : 0u) |
+              ((mods & NHAL_MOD_ALT) ? Mod1Mask : 0u) | ((mods & NHAL_MOD_SUPER) ? Mod4Mask : 0u) |
+              ((mods & NHAL_MOD_CAPS_LOCK) ? LockMask : 0u);
+    if (!XSendEvent(X.dpy, w->xid, True, down ? KeyPressMask : KeyReleaseMask, (XEvent*)&k))
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "XSendEvent fehlgeschlagen");
+    XSync(X.dpy, False); /* Ereignis ist jetzt beim Client: sofort übersetzen, mit dem aktuellen text_input */
+    win_poll();
+    return nhal_status_ok();
+}
+
+static nhal_status feature_init(const nhal_allocator* allocator) {
+    memset(&X, 0, sizeof X);
+    return nhal_evq_init(&X.q, allocator); /* der X-Server wird erst beim ersten Fenster geöffnet */
+}
+
+static void feature_shutdown(void) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (X.win[i].id) win_destroy(X.win[i].id);
+    }
+    if (X.dpy) {
+        if (X.blank) XFreeCursor(X.dpy, X.blank);
+        if (X.xim) XCloseIM(X.xim);
+        XCloseDisplay(X.dpy);
+    }
+    nhal_evq_free(&X.q);
+    memset(&X, 0, sizeof X);
+}
+
+static const nhal_window_basic_v1 table = {
+    sizeof(nhal_window_basic_v1),
+    win_create, win_destroy, win_show, win_set_title, win_set_size, win_size, win_native, win_focused,
+    win_poll, win_wait, win_next, win_dropped,
+    win_text_input, win_cursor,
+    win_push, win_inject_key,
+};
+
+const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

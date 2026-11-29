@@ -1,9 +1,10 @@
 /*
- * audio.output – Web (Web Audio, ScriptProcessorNode).
+ * audio.output – Web (Web Audio, AudioWorklet).
  *
- * Jeder Stream hat einen eigenen AudioContext. Der Browser ruft
- * onaudioprocess im Hauptthread; NHAL ruft dort render() der App in einen
- * Puffer im Wasm-Speicher und verteilt die Samples auf die Kanäle.
+ * Jeder Stream hat einen eigenen AudioContext und einen AudioWorkletNode
+ * (output.js). Der Worklet bittet den Hauptthread um Blöcke; NHAL ruft dort
+ * render() der App in einen Puffer im Wasm-Speicher und schickt den Block an
+ * den Worklet. Kein SharedArrayBuffer nötig, also keine COOP/COEP-Header.
  * Ohne Web Audio (z. B. node) liefert open() NHAL_ERR_UNAVAILABLE.
  */
 #include "nhal/features/audio/output.h"
@@ -33,68 +34,45 @@ EMSCRIPTEN_KEEPALIVE void nhal_web_audio_render(nhal_audio_stream* s, uint32_t f
     s->frames += frames;
 }
 
-/* clang-format off */
-EM_JS(int, nhal_js_audio_open, (int stream, int rate, int channels, int frames, int buffer), {
-    const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!AC) return -1;
-    let ctx;
-    try { ctx = rate > 0 ? new AC({ sampleRate: rate }) : new AC(); } catch (e) { return -2; }
-    const node = ctx.createScriptProcessor(frames, 0, channels);
-    node.onaudioprocess = (ev) => {
-        const out = ev.outputBuffer;
-        const n = out.length;
-        _nhal_web_audio_render(stream, n);
-        const base = buffer >> 2;
-        for (let c = 0; c < channels; ++c) {
-            const dst = out.getChannelData(c);
-            for (let i = 0; i < n; ++i) dst[i] = HEAPF32[base + i * channels + c];
-        }
-    };
-    const t = (globalThis.nhalAudio = globalThis.nhalAudio || { next: 1, streams: {} });
-    const id = t.next++;
-    t.streams[id] = { ctx: ctx, node: node, started: false };
-    if (typeof document !== "undefined") {
-        const resume = () => { const s = t.streams[id]; if (s && s.started) s.ctx.resume(); };
-        document.addEventListener("pointerdown", resume, { passive: true });
-        document.addEventListener("keydown", resume, { passive: true });
-    }
-    return id;
-})
+/* output.js: AudioContext und AudioWorklet anlegen. */
+extern int nhal_web_audio_open(int stream, int rate, int channels, int frames, int buffer);
 
+/* clang-format off */
 EM_JS(int, nhal_js_audio_rate, (int id), { return globalThis.nhalAudio.streams[id].ctx.sampleRate | 0; })
 
 EM_JS(void, nhal_js_audio_start, (int id), {
     const s = globalThis.nhalAudio.streams[id];
     s.started = true;
-    s.node.connect(s.ctx.destination);
+    if (s.node) s.node.connect(s.ctx.destination); /* sonst verbindet output.js nach dem Laden */
     s.ctx.resume();
 })
 
 EM_JS(void, nhal_js_audio_stop, (int id), {
     const s = globalThis.nhalAudio.streams[id];
     s.started = false;
-    try { s.node.disconnect(); } catch (e) {}
+    if (s.node) { try { s.node.disconnect(); } catch (e) {} }
     s.ctx.suspend();
 })
 
+/* 0 läuft, 1 angehalten oder Worklet lädt noch, 2 Worklet ließ sich nicht laden */
 EM_JS(int, nhal_js_audio_suspended, (int id), {
-    return globalThis.nhalAudio.streams[id].ctx.state !== "running" ? 1 : 0;
+    const s = globalThis.nhalAudio.streams[id];
+    if (s.failed) return 2;
+    return s.ctx.state !== "running" || !s.node ? 1 : 0;
 })
 
 EM_JS(void, nhal_js_audio_close, (int id), {
     const s = globalThis.nhalAudio.streams[id];
     s.started = false;
-    s.node.onaudioprocess = null;
-    try { s.node.disconnect(); } catch (e) {}
+    if (s.node) { s.node.port.onmessage = null; try { s.node.disconnect(); } catch (e) {} }
     s.ctx.close();
     delete globalThis.nhalAudio.streams[id];
 })
 /* clang-format on */
 
-static uint32_t round_frames(uint32_t want) { /* ScriptProcessor: Zweierpotenz 256..16384 */
-    uint32_t f = 256;
-    while (f < want && f < 16384) f <<= 1;
-    return f;
+static uint32_t round_frames(uint32_t want) { /* Vielfaches der 128 Frames des Worklets, 128..16384 */
+    uint32_t f = (want + 127u) / 128u * 128u;
+    return f < 128u ? 128u : f > 16384u ? 16384u : f;
 }
 
 static nhal_status audio_open(const nhal_audio_config* cfg, nhal_audio_stream** out, nhal_audio_format* actual) {
@@ -118,11 +96,12 @@ static nhal_status audio_open(const nhal_audio_config* cfg, nhal_audio_stream** 
         g_alloc->free(g_alloc->user, s, sizeof *s);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Audio-Puffer");
     }
-    s->id = nhal_js_audio_open((int)(intptr_t)s, (int)cfg->sample_rate, (int)channels, (int)frames,
+    s->id = nhal_web_audio_open((int)(intptr_t)s, (int)cfg->sample_rate, (int)channels, (int)frames,
                                (int)(intptr_t)s->buffer);
     if (s->id <= 0) {
-        const char* why = s->id == -1 ? "Dieser Browser bzw. diese Umgebung hat kein Web Audio"
-                                      : "AudioContext ließ sich mit diesem Format nicht anlegen";
+        const char* why = s->id == -1   ? "Dieser Browser bzw. diese Umgebung hat kein Web Audio"
+                          : s->id == -3 ? "Kein AudioWorklet (nur in sicheren Kontexten: https oder localhost)"
+                                        : "AudioContext ließ sich mit diesem Format nicht anlegen";
         g_alloc->free(g_alloc->user, s->buffer, s->buffer_bytes);
         g_alloc->free(g_alloc->user, s, sizeof *s);
         return nhal_status_error(NHAL_ERR_UNAVAILABLE, why);
@@ -157,7 +136,8 @@ static void audio_close(nhal_audio_stream* s) {
 
 static nhal_audio_state audio_state(const nhal_audio_stream* s) {
     if (!s->running) return NHAL_AUDIO_STOPPED;
-    return nhal_js_audio_suspended(s->id) ? NHAL_AUDIO_SUSPENDED : NHAL_AUDIO_RUNNING;
+    const int st = nhal_js_audio_suspended(s->id);
+    return st == 2 ? NHAL_AUDIO_STOPPED : st ? NHAL_AUDIO_SUSPENDED : NHAL_AUDIO_RUNNING;
 }
 
 static uint64_t audio_frames(const nhal_audio_stream* s) { return s->frames; }

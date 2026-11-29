@@ -1,0 +1,30 @@
+id = "net.socket_tcp"
+version = 1
+status = "experimental"
+summary = "TCP-Verbindungen, nicht blockierend"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/net/socket_tcp.c"]
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/net/socket_tcp.c"]
+link = ["ws2_32"]
+note = "Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/net/socket_tcp.c"]
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht Sockets in xlibc (Netzstack-Server von Xernel)"
+
+[platforms.web]
+policy = "reject"
+note = "Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)"
+
+[platforms.console]
+policy = "external"

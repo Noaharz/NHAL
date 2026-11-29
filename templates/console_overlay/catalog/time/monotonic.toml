@@ -1,0 +1,6 @@
+id = "time.monotonic"
+
+[platforms.console]
+policy = "native"
+sources = ["backends/time/monotonic.c"]
+note = "Platzhalter über C11 timespec_get; durch die Uhr des SDKs ersetzen"

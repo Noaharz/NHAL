@@ -1,0 +1,5 @@
+# Plattformdaten für die externe Plattform "console".
+[platforms.console]
+allocator = ["backends/allocator.c"]
+toolchain = "toolchain.cmake"
+note = "Vorlage mit C11-Platzhaltern (templates/console_overlay)"

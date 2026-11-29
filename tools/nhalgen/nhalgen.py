@@ -60,6 +60,7 @@ class Support:
     link: list[str] = field(default_factory=list)
     js_libraries: list[str] = field(default_factory=list)  # nur Web: --js-library
     note: str = ""
+    base: str = "${NHAL_ROOT}"  # Wurzel der Quellen; ein Overlay setzt seinen absoluten Pfad
 
 
 @dataclass
@@ -72,6 +73,7 @@ class Platform:
     toolchain: str = ""      # CMake-Toolchain-Datei (relativ zur Wurzel)
     wrapper: str = ""        # z. B. "emcmake"
     note: str = ""
+    base: str = "${NHAL_ROOT}"  # Wurzel von allocator/toolchain
 
 
 @dataclass
@@ -106,6 +108,7 @@ class Catalog:
     root: Path
     platforms: dict[str, Platform]
     features: dict[str, Feature]
+    overlays: list[Path] = field(default_factory=list)  # angewandte Overlays (absolut)
 
 
 # ── Laden und Prüfen ────────────────────────────────────────────────────────
@@ -259,6 +262,89 @@ def load_catalog(root: Path) -> Catalog:
     return Catalog(root=root, platforms=platforms, features=features)
 
 
+def apply_overlay(cat: Catalog, overlay: Path) -> None:
+    """Füllt external-Einträge mit Backends aus einem Ordner außerhalb dieses Repos.
+
+    overlay/overlay.toml (optional): [platforms.<id>] mit allocator, toolchain,
+    note – macht eine externe Plattform baubar. overlay/catalog/**.toml: id
+    und [platforms.<id>] mit policy native/emulated, sources, link, note.
+    Erlaubt nur dort, wo der Katalog policy = "external" sagt.
+    """
+    overlay = overlay.resolve()
+    errors: list[str] = []
+    if not overlay.is_dir():
+        raise CatalogError([f"Overlay {overlay}: Ordner fehlt"])
+    base = overlay.as_posix()
+    ofile = overlay / "overlay.toml"
+    if ofile.is_file():
+        with ofile.open("rb") as fh:
+            data = tomllib.load(fh)
+        for pid, pdata in (data.get("platforms") or {}).items():
+            where = f"Overlay overlay.toml [platforms.{pid}]"
+            plat = cat.platforms.get(pid)
+            if plat is None:
+                errors.append(f"{where}: unbekannte Plattform")
+                continue
+            if not plat.external:
+                errors.append(f"{where}: Plattform ist nicht extern, ein Overlay darf sie nicht ersetzen")
+                continue
+            allocator = _str_list(pdata.get("allocator"), where + " allocator", errors)
+            if not allocator:
+                errors.append(f"{where}: 'allocator' fehlt (Quellen des Standard-Allocators)")
+            for src in allocator:
+                if not (overlay / src).is_file():
+                    errors.append(f"{where}: Allocator-Quelle {src} fehlt")
+            toolchain = str(pdata.get("toolchain", ""))
+            if toolchain and not (overlay / toolchain).is_file():
+                errors.append(f"{where}: Toolchain {toolchain} fehlt")
+            plat.external = False
+            plat.allocator = allocator
+            plat.base = base
+            plat.toolchain = (overlay / toolchain).as_posix() if toolchain else ""
+            if pdata.get("note"):
+                plat.note = str(pdata["note"])
+    cat_dir = overlay / "catalog"
+    for path in sorted(cat_dir.rglob("*.toml")) if cat_dir.is_dir() else []:
+        rel = f"Overlay {path.relative_to(overlay)}"
+        try:
+            with path.open("rb") as fh:
+                data = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as exc:
+            errors.append(f"{rel}: kein gültiges TOML ({exc})")
+            continue
+        fid = data.get("id")
+        feature = cat.features.get(fid) if isinstance(fid, str) else None
+        if feature is None:
+            errors.append(f"{rel}: Feature '{fid}' gibt es im Katalog nicht")
+            continue
+        for pid, sdata in (data.get("platforms") or {}).items():
+            where = f"{rel} [platforms.{pid}]"
+            current = feature.platforms.get(pid)
+            if current is None or current.policy != "external":
+                errors.append(f"{where}: nur Einträge mit policy = \"external\" lassen sich füllen")
+                continue
+            policy = sdata.get("policy") if isinstance(sdata, dict) else None
+            if policy not in ("native", "emulated"):
+                errors.append(f"{where}: 'policy' muss native oder emulated sein")
+                continue
+            sources = _str_list(sdata.get("sources"), where + " sources", errors)
+            if not sources:
+                errors.append(f"{where}: 'sources' fehlt")
+            for src in sources:
+                if not (overlay / src).is_file():
+                    errors.append(f"{where}: Quelle {src} fehlt")
+            feature.platforms[pid] = Support(
+                policy=policy,
+                sources=sources,
+                link=_str_list(sdata.get("link"), where + " link", errors),
+                note=str(sdata.get("note", current.note)),
+                base=base,
+            )
+    if errors:
+        raise CatalogError(errors)
+    cat.overlays.append(overlay)
+
+
 def _find_cycle(features: dict[str, Feature]) -> list[str] | None:
     state: dict[str, int] = {}
     stack: list[str] = []
@@ -404,7 +490,7 @@ def analyse(cat: Catalog, platform_id: str, required: list[str], optional: list[
         if sup.policy == "planned":
             return "ist auf dieser Plattform geplant, das Backend fehlt noch" + (f": {sup.note}" if sup.note else "")
         if sup.policy == "external" and not platform.external:
-            return "braucht ein externes Backend (noch nicht unterstützt)"
+            return "braucht ein externes Backend (Overlay über NHAL_EXTERNAL_BACKEND_DIR)"
         return None
 
     selected = set(need)
@@ -583,17 +669,19 @@ def render_sources_cmake(cat: Catalog, sel: Selection) -> str:
     for f in sel.order:
         sup = f.platforms[sel.platform.id]
         for src in sup.sources:
-            entry = "${NHAL_ROOT}/" + src
+            entry = sup.base + "/" + src
             if entry not in sources:
                 sources.append(entry)
         for lib in sup.link:
             if lib not in links:
                 links.append(lib)
         for js in sup.js_libraries:
-            entry = "${NHAL_ROOT}/" + js
+            entry = sup.base + "/" + js
             if entry not in js_libs:
                 js_libs.append(entry)
     inputs = ["${NHAL_ROOT}/" + str(p.relative_to(cat.root)) for p in sorted((cat.root / "catalog").rglob("*.toml"))]
+    for o in cat.overlays:
+        inputs += [p.as_posix() for p in sorted(o.rglob("*.toml"))]
     return "\n".join([
         f"# {HEADER_NOTE}",
         f'set(NHAL_PLATFORM_ID "{sel.platform.id}")',
@@ -601,7 +689,8 @@ def render_sources_cmake(cat: Catalog, sel: Selection) -> str:
         f"set(NHAL_FEATURE_SOURCES {_cmake_list(sources)})",
         f"set(NHAL_FEATURE_LINK_LIBS {_cmake_list(links)})",
         f"set(NHAL_FEATURE_JS_LIBRARIES {_cmake_list(js_libs)})",
-        f"set(NHAL_ALLOCATOR_SOURCES {_cmake_list(['${NHAL_ROOT}/' + a for a in sel.platform.allocator])})",
+        f"set(NHAL_ALLOCATOR_SOURCES {_cmake_list([sel.platform.base + '/' + a for a in sel.platform.allocator])})",
+        f"set(NHAL_OVERLAY_DIRS {_cmake_list([o.as_posix() for o in cat.overlays])})",
         f"set(NHAL_SELECTED_FEATURES {_cmake_list([f.id for f in sel.order])})",
         f"set(NHAL_CATALOG_FILES {_cmake_list(inputs)})",
         "",
@@ -673,6 +762,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--features", action="append", help="Pflicht-Features, kommagetrennt")
     g.add_argument("--optional", action="append", help="optionale Features, kommagetrennt")
     g.add_argument("--out", type=Path, required=True)
+    g.add_argument("--overlay", type=Path, action="append", default=[],
+                   help="Ordner mit externen Backends (füllt external-Einträge)")
     m = sub.add_parser("matrix", help="docs/platform-matrix.md erzeugen")
     m.add_argument("--check", action="store_true", help="nur prüfen, ob die Datei aktuell ist")
     args = ap.parse_args(argv)
@@ -682,6 +773,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check":
             print(f"nhalgen: Katalog in Ordnung ({len(cat.features)} Features, {len(cat.platforms)} Plattformen)")
         elif args.cmd == "generate":
+            for o in args.overlay:
+                apply_overlay(cat, o)
             m = load_manifest(args.manifest) if args.manifest else Manifest()
             required = m.required + split_list(args.features)
             optional = m.optional + split_list(args.optional)

@@ -4,6 +4,19 @@
 
 #include <stdio.h>
 
+#if defined(_WIN32)
+/* Windows: usleep wie unter POSIX (auf Millisekunden gerundet). */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+static inline void nhal_test_usleep(unsigned us) { Sleep(us / 1000u ? us / 1000u : 1u); }
+#define usleep nhal_test_usleep
+#endif
+
 static int g_failures = 0;
 
 #define CHECK(cond)                                                                          \

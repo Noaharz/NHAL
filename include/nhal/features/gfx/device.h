@@ -18,15 +18,35 @@
  *   Vor der Bereitschaft liefern alle create-Funktionen NHAL_ERR_BUSY.
  *
  * Shader:
- *   Ein Shader-Modul trägt Quelltexte für mehrere Sprachen (MSL, WGSL). Das
- *   Backend nimmt seine; fehlt sie, kommt NHAL_ERR_UNSUPPORTED mit Grund.
+ *   Ein Shader-Modul trägt Quelltexte für mehrere Sprachen (MSL, WGSL, GLSL).
+ *   Das Backend nimmt seine; fehlt sie, kommt NHAL_ERR_UNSUPPORTED mit Grund.
  *   info().shader_language sagt, welche Sprache das Backend braucht.
+ *   GLSL (Vulkan) ist ein Modul mit mehreren Einstiegspunkten wie MSL/WGSL:
+ *   ohne #version; NHAL stellt "#version 460" und je Stufe
+ *   "#define NHAL_STAGE_VERTEX" (FRAGMENT, COMPUTE) voran und hängt
+ *   "void main() { <entry>(); }" an, außerdem "#define NHAL_ENTRY_<entry>".
+ *   Ein- und Ausgaben einer Stufe bzw. eines Einstiegspunkts stehen in
+ *   #ifdef NHAL_STAGE_… / NHAL_ENTRY_…. Compute: local_size setzt NHAL aus
+ *   workgroup_size.
+ *   Fehler fallen erst beim Anlegen der Pipeline auf (glslang).
+ *   Statt GLSL geht auch fertiges SPIR-V (spirv, Einstiegspunkte nach Namen).
+ *   HLSL (D3D12, Shader-Modell 5.1) ist ebenfalls ein Modul mit mehreren
+ *   Einstiegspunkten: NHAL setzt dieselben Makros NHAL_STAGE_… und
+ *   NHAL_ENTRY_<entry>, für Compute zusätzlich NHAL_WORKGROUP_SIZE für
+ *   [numthreads(NHAL_WORKGROUP_SIZE)]. Vertex-Attribut location n hat die
+ *   Semantik TEXCOORD<n>. Unterschied: SV_InstanceID zählt ab 0, auch mit
+ *   first_instance.
  *
  * Bindungen (gleich auf allen Plattformen):
  *   Jede Ressource hat eine Slot-Nummer 0..NHAL_GFX_MAX_BINDINGS-1, die in
  *   einer Pipeline nur einmal vorkommt – über alle Gruppen hinweg.
  *     WGSL: @group(G) @binding(SLOT)
  *     MSL:  [[buffer(SLOT)]], [[texture(SLOT)]], [[sampler(SLOT)]]
+ *     GLSL: layout(set = G, binding = SLOT); Texturen als texture2D, Sampler
+ *           getrennt als sampler, Storage-Texturen als image2D mit Format
+ *     HLSL: register(b|t|u|s SLOT, spaceG) – b Uniform, t Lesen/Textur,
+ *           u Schreiben, s Sampler; Puffer als (RW)StructuredBuffer oder
+ *           (RW)ByteAddressBuffer, nicht als typisierter Buffer<…>
  *   Zwei Wege, die sich kombinieren lassen:
  *   - Slot-Bindungen (bindings in der Pipeline, pass_set_buffer/_texture/
  *     _sampler) bilden Gruppe 0. Bequem für wenige, oft wechselnde Ressourcen.
@@ -40,6 +60,8 @@
  *   Bis NHAL_GFX_MAX_CONSTANTS Bytes pro Draw, gesetzt mit pass_set_constants.
  *     WGSL: @group(3) @binding(0) var<uniform> c: Constants;
  *     MSL:  constant Constants& c [[buffer(30)]]
+ *     GLSL: layout(push_constant) uniform Constants { … } c;  (Vulkan: echte Push-Konstanten)
+ *     HLSL: cbuffer Constants : register(b0, space3) { … };
  *   Metal überträgt sie direkt (setBytes). WebGPU hat keine Push-Konstanten:
  *   NHAL schreibt sie in einen Uniform-Ring und bindet sie mit dynamischem
  *   Offset in Gruppe 3. Deshalb gilt überall: höchstens drei eigene Gruppen,
@@ -156,11 +178,13 @@ typedef struct nhal_gfx_surface nhal_gfx_surface;
 
 typedef enum nhal_gfx_shader_language {
     NHAL_GFX_SHADER_MSL = 1,
-    NHAL_GFX_SHADER_WGSL = 2
+    NHAL_GFX_SHADER_WGSL = 2,
+    NHAL_GFX_SHADER_GLSL = 3, /* Vulkan-GLSL, siehe oben */
+    NHAL_GFX_SHADER_HLSL = 4  /* D3D12, Shader-Modell 5.1, siehe oben */
 } nhal_gfx_shader_language;
 
 typedef struct nhal_gfx_info {
-    const char* backend; /* "metal", "webgpu" */
+    const char* backend; /* "metal", "webgpu", "vulkan", "d3d12" */
     char device_name[128];
     nhal_gfx_shader_language shader_language;
     bool unified_memory;
@@ -250,10 +274,10 @@ typedef struct nhal_gfx_sampler_desc {
 typedef struct nhal_gfx_shader_desc {
     const char* msl; /* NULL, wenn nicht vorhanden */
     const char* wgsl;
-    /* Für künftige Backends (D3D12, Vulkan); heute ungenutzt. */
-    const char* hlsl;
-    const void* spirv;
-    size_t spirv_size;
+    const char* hlsl;   /* D3D12 */
+    const void* spirv;  /* Vulkan: fertiges SPIR-V statt GLSL */
+    size_t spirv_size;  /* Bytes */
+    const char* glsl;   /* Vulkan */
 } nhal_gfx_shader_desc;
 
 typedef enum nhal_gfx_binding_kind {
@@ -262,7 +286,8 @@ typedef enum nhal_gfx_binding_kind {
     NHAL_GFX_BIND_READ_STORAGE_BUFFER, /* nur lesen */
     NHAL_GFX_BIND_SAMPLED_TEXTURE,     /* float, 2D */
     NHAL_GFX_BIND_STORAGE_TEXTURE,     /* nur schreiben, 2D */
-    NHAL_GFX_BIND_SAMPLER
+    NHAL_GFX_BIND_SAMPLER,
+    NHAL_GFX_BIND_ACCELERATION_STRUCTURE /* TLAS, nur Slot-Bindung und nur mit gfx.raytracing */
 } nhal_gfx_binding_kind;
 
 enum {
@@ -444,8 +469,16 @@ typedef enum nhal_gfx_index_format { NHAL_GFX_INDEX_UINT16 = 0, NHAL_GFX_INDEX_U
 typedef enum nhal_gfx_surface_kind {
     NHAL_GFX_SURFACE_METAL_LAYER = 1, /* handle: CAMetalLayer* */
     NHAL_GFX_SURFACE_NSVIEW,          /* handle: NSView*; NHAL hängt einen CAMetalLayer an */
-    NHAL_GFX_SURFACE_CANVAS           /* handle: const char* CSS-Selektor, z. B. "#canvas" */
+    NHAL_GFX_SURFACE_CANVAS,          /* handle: const char* CSS-Selektor, z. B. "#canvas" */
+    NHAL_GFX_SURFACE_XLIB,            /* handle: const nhal_gfx_xlib* */
+    NHAL_GFX_SURFACE_HWND             /* handle: HWND (Windows) */
 } nhal_gfx_surface_kind;
+
+/* X11: Display* und Window (gleiches Layout wie nhal_window_xlib). */
+typedef struct nhal_gfx_xlib {
+    void* display;
+    unsigned long window;
+} nhal_gfx_xlib;
 
 typedef struct nhal_gfx_surface_desc {
     nhal_gfx_surface_kind kind;

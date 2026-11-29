@@ -633,6 +633,15 @@ static void shader_destroy(nhal_gfx_shader* s) {
     zfree(s, sizeof *s);
 }
 
+/* WebGPU kennt kein Raytracing: TLAS-Bindungen gibt es hier nicht. */
+static nhal_status no_accel(const nhal_gfx_layout* l) {
+    for (uint32_t i = 0; i < l->count; ++i) {
+        if (l->bindings[i].kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE)
+            return nhal_status_error(NHAL_ERR_UNSUPPORTED, "WebGPU kennt kein Raytracing (keine TLAS-Bindung)");
+    }
+    return nhal_status_ok();
+}
+
 /* ── Gruppen ───────────────────────────────────────────────────────────── */
 
 static uint32_t put_bindings(uint32_t* w, uint32_t n, const nhal_gfx_layout* l) {
@@ -652,6 +661,7 @@ static nhal_status group_layout_create(const nhal_gfx_group_layout_desc* d, nhal
     if (s.code) return s;
     nhal_gfx_layout layout;
     if ((s = nhal_gfx_copy_layout(d->bindings, d->binding_count, &layout)).code) return s;
+    if ((s = no_accel(&layout)).code) return s;
     nhal_gfx_group_layout* l = (nhal_gfx_group_layout*)zalloc(sizeof *l);
     if (!l) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für das Layout");
     uint32_t w[4u * NHAL_GFX_MAX_BINDINGS];
@@ -756,6 +766,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                            "Render-Bindungen nur für VERTEX und FRAGMENT", &layout))
             .code)
         return s;
+    if ((s = no_accel(&layout.slots)).code) return s;
     if ((s = nhal_gfx_check_vertex_layouts(d->vertex_buffers, d->vertex_buffer_count)).code) return s;
     nhal_gfx_pass_shape shape;
     if ((s = nhal_gfx_check_targets(d->color_count, d->colors, d->depth_format, d->fragment_entry, d->depth_test,
@@ -819,6 +830,7 @@ static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc*
                                            &layout))
             .code)
         return s;
+    if ((s = no_accel(&layout.slots)).code) return s;
     const uint32_t* wg = d->workgroup_size;
     if (!wg[0] || !wg[1] || !wg[2] || (uint64_t)wg[0] * wg[1] * wg[2] > 256u)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "workgroup_size: jede Achse > 0, zusammen höchstens 256");

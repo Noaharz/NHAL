@@ -9,68 +9,120 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 
 | Feature | Version | Status | macOS (Apple Silicon) | Windows | Linux | Xernel | Web (WebAssembly) | Konsolen |
 |---|---|---|---|---|---|---|---|---|
-| `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | geplant | geplant | geplant | nativ | extern |
-| `fs.async_read` – Dateibereiche asynchron lesen, Abholen per poll() | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
+| `audio.decode` – Audiodateien im Speicher zu float-PCM (WAV) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
+| `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
+| `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
+| `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | abgelehnt | nativ | extern |
-| `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | geplant | geplant | geplant | nativ | extern |
-| `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | geplant | geplant | geplant | abgelehnt | extern |
-| `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | geplant | geplant | geplant | abgelehnt | extern |
+| `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
+| `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
+| `gfx2d.batch` – 2D auf gfx.device: Sprites, Rechtecke, Tilemaps, Text (eingebaute Bitmap-Schrift) und Dreiecke für Immediate-Mode-UIs | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.actions` – Aktionen mit Bindungen an Tasten, Maus und Gamepad, Standard-Belegung | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
-| `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll() | 1 | experimental | nativ | geplant | geplant | geplant | nativ | extern |
+| `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll() | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.state` – Zustand von Tastatur, Maus und Touch mit Flanken (pressed/released je Frame) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
+| `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `mem.frame` – Linearer Frame-Allocator mit Marken und Reset | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
-| `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
-| `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | geplant | geplant | geplant | nativ | extern |
+| `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
 | `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | abgelehnt | nativ | extern |
-| `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | geplant | geplant | geplant | nativ | extern |
+| `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 
 ## Anmerkungen
 
+- `audio.decode` auf Konsolen: plattformunabhängig, läuft überall mit
+- `audio.mixer` auf Konsolen: plattformunabhängig, läuft überall mit
 - `audio.output` auf macOS (Apple Silicon): CoreAudio (Default-Output-Unit), render() auf dem Echtzeit-Thread
-- `audio.output` auf Windows: WASAPI-Backend folgt
-- `audio.output` auf Linux: PipeWire/ALSA-Backend folgt
+- `audio.output` auf Windows: WASAPI Shared Mode, ereignisgesteuert, float32 mit Umrechnung durch Windows; Periode des Geräts (meist 10 ms)
+- `audio.output` auf Linux: ALSA (Gerät default, meist PipeWire/PulseAudio dahinter), render() auf einem eigenen Thread
 - `audio.output` auf Xernel: braucht einen Audio-Treiber in Xernel
-- `audio.output` auf Web (WebAssembly): Web Audio (ScriptProcessorNode), render() im Hauptthread; startet erst nach einer Nutzeraktion
-- `fs.async_read` auf macOS (Apple Silicon): zwei Lese-Threads, pread
-- `fs.async_read` auf Windows: zwei Lese-Threads, ReadFile mit Offset
-- `fs.async_read` auf Linux: zwei Lese-Threads, pread
+- `audio.output` auf Web (WebAssembly): Web Audio (AudioWorklet, ohne SharedArrayBuffer), render() im Hauptthread mit zwei Blöcken Vorlauf; startet erst nach einer Nutzeraktion
+- `fs.async_read` auf macOS (Apple Silicon): genau zwei Lese-Threads, pread
+- `fs.async_read` auf Windows: genau zwei Lese-Threads, ReadFile mit Offset
+- `fs.async_read` auf Linux: genau zwei Lese-Threads, pread
 - `fs.async_read` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
-- `fs.async_read` auf Web (WebAssembly): ohne pthreads wird erst in poll() gelesen, synchron aus dem virtuellen Dateisystem
+- `fs.async_read` auf Web (WebAssembly): ohne pthreads wird in poll()/wait() gelesen, synchron aus dem virtuellen Dateisystem; URLs per fetch mit HTTP-Range
+- `fs.async_write` auf macOS (Apple Silicon): ein Schreib-Thread, pwrite/write, fsync bei SYNC
+- `fs.async_write` auf Windows: ein Schreib-Thread, WriteFile mit Offset, FlushFileBuffers bei SYNC
+- `fs.async_write` auf Linux: ein Schreib-Thread, pwrite/write, fsync bei SYNC
+- `fs.async_write` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
+- `fs.async_write` auf Web (WebAssembly): ohne pthreads wird in poll()/wait() geschrieben, ins virtuelle Dateisystem (nicht dauerhaft)
 - `fs.file` auf Windows: Win32 mit UTF-16-Pfaden
 - `fs.file` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
 - `fs.file` auf Web (WebAssembly): virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners
+- `gfx.allocator` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
+- `gfx.allocator` auf Windows: plattformunabhängig über gfx.device (D3D12)
+- `gfx.allocator` auf Linux: plattformunabhängig über gfx.device (Vulkan)
+- `gfx.allocator` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `gfx.allocator` auf Web (WebAssembly): plattformunabhängig über gfx.device (WebGPU)
+- `gfx.allocator` auf Konsolen: über das externe gfx.device-Backend
 - `gfx.device` auf macOS (Apple Silicon): Metal; Shader in MSL; Unified Memory, HOST_VISIBLE-Puffer dauerhaft gemappt; wait() blockiert (MTLSharedEvent)
-- `gfx.device` auf Windows: D3D12-Backend folgt
-- `gfx.device` auf Linux: Vulkan-Backend folgt
+- `gfx.device` auf Windows: Direct3D 12 (GPU, sonst WARP); HLSL mit Shader-Modell 5.1 über d3dcompiler_47 zur Laufzeit. SV_InstanceID zählt ab 0, auch mit first_instance
+- `gfx.device` auf Linux: Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufzeit) oder SPIR-V; Oberflächen über Xlib
 - `gfx.device` auf Xernel: braucht einen GPU-Treiber in Xernel
 - `gfx.device` auf Web (WebAssembly): WebGPU; Shader in WGSL; Gerät kommt asynchron (ready()), kein dauerhaftes Mapping, wait() blockiert nicht, Push-Konstanten über Uniform-Ring
 - `gfx.mesh_shader` auf macOS (Apple Silicon): Metal 3 (Object- und Mesh-Funktionen); nhal_init meldet UNAVAILABLE ohne passende GPU
-- `gfx.mesh_shader` auf Windows: D3D12 Mesh Shader (Amplification/Mesh) folgen mit dem D3D12-Backend
-- `gfx.mesh_shader` auf Linux: VK_EXT_mesh_shader folgt mit dem Vulkan-Backend
+- `gfx.mesh_shader` auf Windows: Mesh-Shader brauchen Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)
+- `gfx.mesh_shader` auf Linux: Vulkan VK_EXT_mesh_shader (Task- und Mesh-Shader in GLSL); nhal_init meldet UNAVAILABLE ohne passende GPU
 - `gfx.mesh_shader` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.mesh_shader` auf Web (WebAssembly): WebGPU kennt keine Mesh-Shader
 - `gfx.raytracing` auf macOS (Apple Silicon): Metal (MTLAccelerationStructure, Ray Queries in MSL); nhal_init meldet UNAVAILABLE ohne passende GPU
-- `gfx.raytracing` auf Windows: DXR (Inline-Raytracing) folgt mit dem D3D12-Backend
-- `gfx.raytracing` auf Linux: VK_KHR_acceleration_structure und VK_KHR_ray_query folgen mit dem Vulkan-Backend
+- `gfx.raytracing` auf Windows: Inline-Raytracing braucht Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)
+- `gfx.raytracing` auf Linux: Vulkan VK_KHR_acceleration_structure und VK_KHR_ray_query; nhal_init meldet UNAVAILABLE ohne passende GPU. Noch nicht auf echter GPU geprüft: lavapipe stürzt beim BLAS-Bau ab (Treiberfehler, auch ohne NHAL)
 - `gfx.raytracing` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.raytracing` auf Web (WebAssembly): WebGPU kennt kein Raytracing
+- `gfx2d.batch` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
+- `gfx2d.batch` auf Windows: plattformunabhängig über gfx.device (D3D12)
+- `gfx2d.batch` auf Linux: plattformunabhängig über gfx.device (Vulkan)
+- `gfx2d.batch` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `gfx2d.batch` auf Web (WebAssembly): plattformunabhängig über gfx.device (WebGPU)
+- `gfx2d.batch` auf Konsolen: über das externe gfx.device-Backend
 - `input.actions` auf Konsolen: plattformunabhängig, läuft überall mit
 - `input.gamepad` auf macOS (Apple Silicon): GameController-Framework; auch ohne Fokus
-- `input.gamepad` auf Windows: XInput/GameInput-Backend folgt
-- `input.gamepad` auf Linux: evdev-Backend folgt
+- `input.gamepad` auf Windows: XInput (bis zu vier Geräte, xinput1_4.dll zur Laufzeit geladen)
+- `input.gamepad` auf Linux: evdev (/dev/input/event*, Gamepad-Belegung des Kernels); braucht Leserechte (Gruppe input)
 - `input.gamepad` auf Xernel: braucht einen HID-Treiber in Xernel
 - `input.gamepad` auf Web (WebAssembly): Gamepad API; Browser melden ein Pad erst nach dem ersten Tastendruck darauf
 - `input.state` auf Konsolen: plattformunabhängig, läuft überall mit
-- `net.socket_udp` auf Windows: Winsock-Backend folgt
+- `ipc.local_socket` auf macOS (Apple Silicon): Unix-Domain-Socket in $TMPDIR, Rechte 0600
+- `ipc.local_socket` auf Windows: Named Pipes (nhal-<name> unter \\.\pipe\) im Modus PIPE_NOWAIT; wait() prüft im Millisekundentakt
+- `ipc.local_socket` auf Linux: Unix-Domain-Socket in $XDG_RUNTIME_DIR (sonst /tmp), Rechte 0600
+- `ipc.local_socket` auf Xernel: Xernel hat eigene Kanäle zwischen Prozessen; die Anbindung folgt
+- `ipc.local_socket` auf Web (WebAssembly): Ein Browser kann keine lokalen Sockets öffnen
+- `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
+- `net.socket_tcp` auf Xernel: braucht Sockets in xlibc (Netzstack-Server von Xernel)
+- `net.socket_tcp` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)
+- `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
 - `net.socket_udp` auf Xernel: braucht Sockets in xlibc (Netzstack-Server von Xernel)
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
+- `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
+- `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
+- `sys.crash_report` auf Linux: Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)
+- `sys.crash_report` auf Xernel: braucht Signale oder Fehlerkanäle in Xernel
+- `sys.crash_report` auf Web (WebAssembly): window error/unhandledrejection; Bericht im virtuellen FS und im localStorage (für previous nach dem Neuladen)
+- `sys.info` auf macOS (Apple Silicon): sysctl
+- `sys.info` auf Windows: RtlGetVersion, GetNativeSystemInfo, GlobalMemoryStatusEx, GetLogicalProcessorInformationEx
+- `sys.info` auf Linux: uname, sysconf, /proc/cpuinfo; physische Kerne bleiben 0
+- `sys.info` auf Xernel: braucht eine Systemabfrage in Xernel
+- `sys.info` auf Web (WebAssembly): navigator (hardwareConcurrency, deviceMemory geschätzt, userAgent)
 - `sys.shell` auf macOS (Apple Silicon): NSBundle, Application Support, NSWorkspace
-- `sys.shell` auf Windows: ShellExecuteW und Known Folders folgen
-- `sys.shell` auf Linux: xdg-open und XDG-Verzeichnisse folgen
+- `sys.shell` auf Windows: GetModuleFileNameW, %APPDATA%, ShellExecuteW
+- `sys.shell` auf Linux: /proc/self/exe, $XDG_DATA_HOME (sonst ~/.local/share), xdg-open
 - `sys.shell` auf Xernel: braucht Dateien und Prozessstart in Xernel
 - `sys.shell` auf Web (WebAssembly): Ordner im virtuellen FS (flüchtig); open() nur für URLs, neuer Tab
+- `thread.basic` auf macOS (Apple Silicon): pthreads; Zeitlimit relativ (pthread_cond_timedwait_relative_np)
+- `thread.basic` auf Windows: Win32-Threads, SRWLOCK, CONDITION_VARIABLE; Namen über SetThreadDescription
+- `thread.basic` auf Linux: pthreads; Zeitlimit über CLOCK_MONOTONIC
+- `thread.basic` auf Xernel: braucht Threads im xlibc von Xernel
+- `thread.basic` auf Web (WebAssembly): ohne pthreads gibt es keine Threads (Worker bräuchten SharedArrayBuffer und COOP/COEP)
 - `thread.scheduler` auf macOS (Apple Silicon): Worker-Threads: Kerne - 1
 - `thread.scheduler` auf Windows: Worker-Threads: Kerne - 1
 - `thread.scheduler` auf Linux: Worker-Threads: Kerne - 1
@@ -82,8 +134,8 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `time.monotonic` auf Xernel: Der Xernel-Timer ist nicht kalibriert: SYS_GET_TICKS zählt Ticks unbekannter Dauer
 - `time.monotonic` auf Web (WebAssembly): performance.now(); der Browser vergröbert die Auflösung, NHAL misst sie beim Start
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
-- `window.basic` auf Windows: Win32-Backend folgt
-- `window.basic` auf Linux: Wayland-Backend (mit X11 als Rückfall) folgt
+- `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau
+- `window.basic` auf Linux: X11/Xlib (unter Wayland über XWayland); noch ohne Drops, Touch, Stift und HiDPI
 - `window.basic` auf Xernel: braucht einen Fenster-Server in Xernel
 - `window.basic` auf Web (WebAssembly): Canvas und DOM-Ereignisse (Pointer Events, IME über ein verstecktes Textfeld); kein QUIT, wait_events blockiert nicht
 

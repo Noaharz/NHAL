@@ -11,12 +11,14 @@ link = ["-Wl,-framework,GameController", "-Wl,-framework,Foundation", "-Wl,-fram
 note = "GameController-Framework; auch ohne Fokus"
 
 [platforms.windows]
-policy = "planned"
-note = "XInput/GameInput-Backend folgt"
+policy = "native"
+sources = ["backends/windows/input/gamepad.c"]
+note = "XInput (bis zu vier Geräte, xinput1_4.dll zur Laufzeit geladen)"
 
 [platforms.linux]
-policy = "planned"
-note = "evdev-Backend folgt"
+policy = "native"
+sources = ["backends/linux/input/gamepad.c"]
+note = "evdev (/dev/input/event*, Gamepad-Belegung des Kernels); braucht Leserechte (Gruppe input)"
 
 [platforms.xernel]
 policy = "planned"

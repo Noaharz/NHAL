@@ -4,12 +4,12 @@
 |---|---|---|
 | **0 – Fundament** ✅ | Lizenz, CMake, Katalog-Schema, `nhalgen`, `./nhal` (Plattform- und Feature-Auswahl), Kern, `time.monotonic`, Tests, CI, Guard | baubares Gerüst, erstes Feature auf macOS/Linux/Windows/Web |
 | **1 – System** ✅ | `fs.file`, `fs.async_read`, `mem.pool`, `mem.frame`, `thread.scheduler`; Xernel mit xlibc: echte Toolchain, Allocator, Tests in QEMU | ein Werkzeug ohne Fenster läuft nur mit NHAL (`examples/files_minimal`) |
-| **2 – Spiele-Pfad** (macOS ✅) | `gfx.device` v2 (Metal ✅, WebGPU ✅, Vulkan), `gfx.mesh_shader` (Metal ✅), `window.basic` ✅, `input.state` ✅, `input.actions` ✅, `input.gamepad` ✅, `audio.output` ✅, `net.socket_udp` ✅, `sys.shell` ✅ | ein kleines Spiel läuft auf macOS und Linux (`examples/game_input` läuft auf macOS und im Web) |
-| **3 – Windows** | D3D12, IOCP, XInput | alle drei Desktop-Plattformen |
+| **2 – Spiele-Pfad** ✅ (macOS, Linux) | `gfx.device` v2 (Metal ✅, WebGPU ✅, Vulkan ✅), `gfx.mesh_shader` (Metal ✅, Vulkan ✅), `gfx.raytracing` (Metal ✅, Vulkan – lavapipe-Fehler, siehe backends/linux), `window.basic` (Cocoa ✅, Web ✅, X11 ✅), `input.state` ✅, `input.actions` ✅, `input.gamepad` ✅, `audio.output` ✅, `net.socket_udp` ✅, `sys.shell` ✅ | ein kleines Spiel läuft auf macOS und Linux (`examples/game_input` läuft auf macOS, Linux und im Web) |
+| **3 – Windows** (geschrieben, ungeprüft) | `gfx.device` (D3D12 ✎), `window.basic` (Win32 ✎), `audio.output` (WASAPI ✎), `input.gamepad` (XInput ✎), `net.socket_udp` (Winsock ✎), `ipc.local_socket` (Named Pipes ✎), `thread.basic` ✎, `sys.*` ✎; ✎ = noch nie auf Windows kompiliert, die CI (`windows-latest`) prüft beim ersten Push. `fs.async_*` nutzt wie unter POSIX feste I/O-Threads (ReadFile/WriteFile mit Offset); IOCP wäre nur eine Optimierung und ist zurückgestellt. Offen: Mesh-Shader und Raytracing (brauchen DXC) | alle drei Desktop-Plattformen |
 | **3b – Web** ✅ | `fs.*` (virtuelles FS), `gfx.device` (WebGPU), `audio.output` (Web Audio), `input.gamepad`; Tests in headless Chrome (`--browser`) | Spiele-Pfad im Browser |
 | **4 – Xernel** | `time.monotonic` (sobald der Timer kalibriert ist), `fs.*` (sobald es einen Datei-Server gibt), Threads | alle System-Features auf Xernel |
 | **5 – v0.1** | Doku, Beispiele, Plattform-Matrix vollständig | erste öffentliche Version |
-| **später** | externe Backends (Katalog-Overlay), Konsolen-Vorlage, `net.*`, `compute.tensor_*`, statische Bindung ohne Tabellen, Bindings (Rust, C#) | |
+| **später** | ✅ externe Backends (Katalog-Overlay), ✅ Konsolen-Vorlage (`templates/console_overlay`), `net.*` (✅ `net.socket_tcp`; offen: Namensauflösung, TLS, WebSocket), `compute.tensor_*`, statische Bindung ohne Tabellen, Bindings (✅ Rust und C# für Kern, `time.monotonic`, `sys.info`, siehe `bindings/`; offen: weitere Features) | |
 
 ## Als Nächstes (vereinbarte Reihenfolge)
 
@@ -18,29 +18,49 @@
    Indirect-Draws und -Dispatches, Occlusion- und Zeitstempel-Abfragen,
    Push-Konstanten, Tiefenvergleich, Blend-Arten, Schreibmasken, Drehsinn.
    Offen: Stencil, Mip-Stufen und Textur-Arrays, Depth-Bias.
-   Als Nächstes `gfx.raytracing` (BLAS/TLAS auf Metal; Web: abgelehnt,
-   WebGPU kennt kein Raytracing).
-2. **Audio:** AudioWorklet statt ScriptProcessorNode im Web; darüber
-   `audio.mixer` (Sounds, Busse, Filter) und Decoder (WAV zuerst).
-3. **Dateien:** `fs.async_write`, Ergebnis-Handles zum Warten, HTTP-Range im
-   Browser, festgelegter I/O-Thread.
-4. **2D und UI:** `gfx2d.batch` (Sprites, Tilemaps), Text-Rendering, ein
-   Gerät für Immediate-Mode-UIs – alles plattformunabhängig auf `gfx.device`.
-5. **System:** `sys.info`, `sys.crash_report`, `thread.basic`,
-   `ipc.local_socket`, ein GPU-Allocator über `gfx.device`.
+   ✅ `gfx.raytracing`: BLAS/TLAS und Ray Queries auf Metal; im Web
+   abgelehnt (WebGPU kennt kein Raytracing). Offen: Updates/Refit,
+   Intersection-Funktionen, eigene Instanz-IDs.
+2. ✅ **Audio:** AudioWorklet statt ScriptProcessorNode im Web (ohne
+   SharedArrayBuffer); `audio.mixer` (Stimmen, Busse, Biquad-Filter,
+   Steuerung ohne Sperren) und `audio.decode` (WAV; Ogg/MP3/FLAC werden
+   erkannt und mit Grund abgelehnt). Offen: Decoder für Ogg Vorbis und MP3,
+   Streaming langer Dateien, Effekte wie Hall.
+3. ✅ **Dateien:** `fs.async_write` (ein Schreib-Thread, Reihenfolge wie
+   eingereicht, CREATE/TRUNCATE/APPEND/SYNC), `fs.async_read` v2 mit Handles
+   (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web
+   `url:`/`http(s)://` über fetch mit HTTP-Range. Offen: Abbrechen von
+   Aufträgen, `.nworld`-Streaming mit Index und Prüfsummen (gehört in eine
+   Schicht über `fs.*`).
+4. ✅ **2D und UI:** `gfx2d.batch` – Sprites (Drehung, Drehpunkt),
+   Rechtecke, Tilemaps mit Culling, Text mit eingebauter 5×8-Schrift (ASCII,
+   Umlaute, ß, °, €) und eigenen Bitmap-Schriften, freie Dreiecke mit Textur
+   und Clip-Rechteck als Gerät für Immediate-Mode-UIs; plattformunabhängig auf
+   `gfx.device`. `examples/game_input` zeigt damit ein HUD. Offen:
+   TrueType-Rasterung, ein Widget-Toolkit über dem Gerät.
+5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
+   `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
+   Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
+   Fehlerereignisse und localStorage), `thread.basic` (Threads mit Namen,
+   Mutex, Bedingung mit Zeitlimit), `ipc.local_socket` (Unix-Domain-Sockets,
+   nicht blockierend, `wait`) und `gfx.allocator` (Heap mit verzögertem
+   Freigeben, Ring pro Frame) über `gfx.device`. Auf macOS und Linux
+   (POSIX) bzw. im Web, wo es geht. Offen: die Windows-Backends dieser
+   Features, Minidumps.
+
+Damit ist die vereinbarte Reihenfolge abgearbeitet. Linux ist seither
+nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Für
+Windows sind alle Backends geschrieben, aber noch nie kompiliert: eine
+Windows-VM auf ARM ließ sich nicht zum Laufen bringen, deshalb prüft erst die
+CI (siehe `backends/windows/README.md`). Es fehlen außerdem die Features, die
+auf Xernel neue Systemfunktionen brauchen (Phase 4).
 
 ## Offene Designfragen
 
-- **`fs.*` über HTTP im Web:** heute nur das virtuelle Dateisystem von
-  Emscripten. Ein Backend mit `fetch` und Range-Anfragen fehlt noch.
-- **Fenster:** `gfx.device` nimmt eine fertige Oberfläche (CAMetalLayer,
-  NSView, Canvas). Ein eigenes Feature `window.*` (Fenster, Ereignisse,
-  Tastatur, Maus) gehört in Phase 2 für Linux und Windows.
-
+- **Wayland ohne XWayland:** `window.basic` nutzt unter Linux X11. Ein
+  eigenes Wayland-Backend (xdg-shell, Text über text-input) fehlt noch.
 - **Statische Bindung:** Bei genau einem Backend pro Build könnten die
   Feature-Header die Funktionen auch direkt deklarieren (ohne Zeiger), etwa per
   `NHAL_STATIC_DISPATCH`.
-- **Externe Backends:** ein Katalog-Overlay (`NHAL_EXTERNAL_BACKEND_DIR`), das
-  `external`-Einträge mit eigenen Quellen füllt.
 - **Mehrere Versionen gleichzeitig:** Ein Backend bietet `_v1` und `_v2` an,
   damit Apps schrittweise umsteigen können.

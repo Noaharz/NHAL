@@ -5,3 +5,9 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Bindings
+bindings/rust/target/
+bindings/rust/Cargo.lock
+bindings/csharp/**/bin/
+bindings/csharp/**/obj/

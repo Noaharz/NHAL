@@ -1,0 +1,31 @@
+id = "ipc.local_socket"
+version = 1
+status = "experimental"
+summary = "Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/ipc/local_socket.c"]
+note = "Unix-Domain-Socket in $TMPDIR, Rechte 0600"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/ipc/local_socket.c"]
+note = "Named Pipes (nhal-<name> unter \\\\.\\pipe\\) im Modus PIPE_NOWAIT; wait() prüft im Millisekundentakt"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/ipc/local_socket.c"]
+note = "Unix-Domain-Socket in $XDG_RUNTIME_DIR (sonst /tmp), Rechte 0600"
+
+[platforms.xernel]
+policy = "planned"
+note = "Xernel hat eigene Kanäle zwischen Prozessen; die Anbindung folgt"
+
+[platforms.web]
+policy = "reject"
+note = "Ein Browser kann keine lokalen Sockets öffnen"
+
+[platforms.console]
+policy = "external"

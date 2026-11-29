@@ -12,11 +12,12 @@ note = "Metal 3 (Object- und Mesh-Funktionen); nhal_init meldet UNAVAILABLE ohne
 
 [platforms.windows]
 policy = "planned"
-note = "D3D12 Mesh Shader (Amplification/Mesh) folgen mit dem D3D12-Backend"
+note = "Mesh-Shader brauchen Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)"
 
 [platforms.linux]
-policy = "planned"
-note = "VK_EXT_mesh_shader folgt mit dem Vulkan-Backend"
+policy = "native"
+sources = ["backends/vulkan/gfx/mesh_shader.c"]
+note = "Vulkan VK_EXT_mesh_shader (Task- und Mesh-Shader in GLSL); nhal_init meldet UNAVAILABLE ohne passende GPU"
 
 [platforms.xernel]
 policy = "planned"

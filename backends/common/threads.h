@@ -45,6 +45,11 @@ static inline void nhal_mutex_unlock(nhal_mutex* m) { LeaveCriticalSection(m); }
 static inline void nhal_cond_init(nhal_cond* c) { InitializeConditionVariable(c); }
 static inline void nhal_cond_destroy(nhal_cond* c) { (void)c; }
 static inline void nhal_cond_wait(nhal_cond* c, nhal_mutex* m) { SleepConditionVariableCS(c, m, INFINITE); }
+/* Wartet höchstens timeout_ns; Aufwachen ohne Grund ist möglich (Bedingung neu prüfen). */
+static inline void nhal_cond_wait_ns(nhal_cond* c, nhal_mutex* m, unsigned long long timeout_ns) {
+    const unsigned long long ms = (timeout_ns + 999999ull) / 1000000ull;
+    SleepConditionVariableCS(c, m, ms >= 0xFFFFFFFEull ? 0xFFFFFFFEu : (DWORD)ms);
+}
 static inline void nhal_cond_signal(nhal_cond* c) { WakeConditionVariable(c); }
 static inline void nhal_cond_broadcast(nhal_cond* c) { WakeAllConditionVariable(c); }
 static inline int nhal_thread_start(nhal_thread* t, LPTHREAD_START_ROUTINE fn, void* arg) {
@@ -64,6 +69,7 @@ static inline unsigned nhal_cpu_count(void) {
 #else
 
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef pthread_mutex_t nhal_mutex;
@@ -79,6 +85,16 @@ static inline void nhal_mutex_unlock(nhal_mutex* m) { pthread_mutex_unlock(m); }
 static inline void nhal_cond_init(nhal_cond* c) { pthread_cond_init(c, NULL); }
 static inline void nhal_cond_destroy(nhal_cond* c) { pthread_cond_destroy(c); }
 static inline void nhal_cond_wait(nhal_cond* c, nhal_mutex* m) { pthread_cond_wait(c, m); }
+/* Wartet höchstens timeout_ns; Aufwachen ohne Grund ist möglich (Bedingung neu prüfen). */
+static inline void nhal_cond_wait_ns(nhal_cond* c, nhal_mutex* m, unsigned long long timeout_ns) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC); /* C11, auch mit -std=c11 ohne POSIX-Makros */
+    if (timeout_ns > 86400ull * 1000000000ull) timeout_ns = 86400ull * 1000000000ull; /* höchstens ein Tag am Stück */
+    const unsigned long long ns = (unsigned long long)ts.tv_nsec + timeout_ns % 1000000000ull;
+    ts.tv_sec += (time_t)(timeout_ns / 1000000000ull + ns / 1000000000ull);
+    ts.tv_nsec = (long)(ns % 1000000000ull);
+    pthread_cond_timedwait(c, m, &ts);
+}
 static inline void nhal_cond_signal(nhal_cond* c) { pthread_cond_signal(c); }
 static inline void nhal_cond_broadcast(nhal_cond* c) { pthread_cond_broadcast(c); }
 static inline int nhal_thread_start(nhal_thread* t, void* (*fn)(void*), void* arg) {

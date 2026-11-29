@@ -1,0 +1,33 @@
+id = "sys.info"
+version = 1
+status = "experimental"
+summary = "Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/sys/info.c"]
+note = "sysctl"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/sys/info.c"]
+link = ["advapi32"]
+note = "RtlGetVersion, GetNativeSystemInfo, GlobalMemoryStatusEx, GetLogicalProcessorInformationEx"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/sys/info.c"]
+note = "uname, sysconf, /proc/cpuinfo; physische Kerne bleiben 0"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht eine Systemabfrage in Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/web/sys/info.c"]
+note = "navigator (hardwareConcurrency, deviceMemory geschätzt, userAgent)"
+
+[platforms.console]
+policy = "external"

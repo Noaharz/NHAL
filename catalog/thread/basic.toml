@@ -1,0 +1,31 @@
+id = "thread.basic"
+version = 1
+status = "experimental"
+summary = "Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/thread/basic.c"]
+note = "pthreads; Zeitlimit relativ (pthread_cond_timedwait_relative_np)"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/thread/basic.c"]
+note = "Win32-Threads, SRWLOCK, CONDITION_VARIABLE; Namen über SetThreadDescription"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/thread/basic.c"]
+note = "pthreads; Zeitlimit über CLOCK_MONOTONIC"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht Threads im xlibc von Xernel"
+
+[platforms.web]
+policy = "reject"
+note = "ohne pthreads gibt es keine Threads (Worker bräuchten SharedArrayBuffer und COOP/COEP)"
+
+[platforms.console]
+policy = "external"

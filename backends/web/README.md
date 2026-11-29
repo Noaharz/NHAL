@@ -26,8 +26,10 @@ Besonderheiten des Browsers, die NHAL beschreibt, statt sie zu verstecken:
 - `time.monotonic`: Der Browser vergröbert `performance.now()`. NHAL misst die
   tatsächliche Schrittweite beim Start.
 - Kein direkter Zugriff auf das Dateisystem oder die Sockets des
-  Betriebssystems. `fs.*` läuft über das virtuelle Dateisystem von Emscripten
-  (ein Backend mit HTTP-Range-Anfragen ist geplant). Was gar nicht geht (z. B. `net.socket_udp`), steht im Katalog mit
+  Betriebssystems. `fs.*` läuft über das virtuelle Dateisystem von Emscripten.
+  `fs.async_read` liest außerdem URLs (`url:pfad` relativ zur Seite,
+  `http://`, `https://`) mit fetch und einer HTTP-Range-Anfrage; solche
+  Aufträge werden erst in der Ereignisschleife fertig. Was gar nicht geht (z. B. `net.socket_udp`), steht im Katalog mit
   `reject` und einer Begründung.
 - `gfx.device`: WebGPU, direkt über `EM_JS` angebunden (ohne fremde
   Bibliothek). Das Gerät kommt asynchron: Die App ruft pro Frame `poll()` und
@@ -44,7 +46,18 @@ Besonderheiten des Browsers, die NHAL beschreibt, statt sie zu verstecken:
   Zeitstempel und `first_instance` in Indirect-Draws gibt es, wenn der Adapter
   `timestamp-query` bzw. `indirect-first-instance` anbietet.
 - `gfx.mesh_shader`: abgelehnt, WebGPU kennt keine Mesh-Shader.
-- `audio.output`: Web Audio. Browser starten Audio erst nach einer
+- `gfx.raytracing`: abgelehnt, WebGPU kennt kein Raytracing.
+- `sys.info`: nur, was `navigator` preisgibt; RAM nur in Chromium und
+  geschätzt.
+- `sys.crash_report`: `error`/`unhandledrejection`-Ereignisse; der Bericht
+  liegt im virtuellen FS und im localStorage (für `previous()` nach dem
+  Neuladen).
+- `thread.basic`, `ipc.local_socket`: abgelehnt (keine Threads ohne
+  SharedArrayBuffer, keine lokalen Sockets im Browser).
+- `audio.output`: Web Audio mit AudioWorklet (`audio/output.js`). Ohne
+  SharedArrayBuffer: Der Worklet fordert Blöcke über seinen MessagePort an,
+  `render()` läuft im Hauptthread mit etwa zwei Blöcken Vorlauf. AudioWorklet
+  gibt es nur in sicheren Kontexten (https, localhost). Browser starten Audio erst nach einer
   Nutzeraktion; bis dahin meldet `state()` `SUSPENDED`.
 - `input.gamepad`: Gamepad API. Ein Pad erscheint erst nach dem ersten
   Tastendruck darauf.

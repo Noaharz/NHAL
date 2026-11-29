@@ -6,6 +6,10 @@
  *
  * Ohne Fensteroberfläche (node) laufen nur die Prüfungen der Warteschlange.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
 #include "nhal/features/window/basic.h"
 #include "check.h"
 
@@ -16,7 +20,16 @@
 #elif defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
+#else
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#endif
+#if defined(__linux__)
+#include <X11/Xlib.h>
 #endif
 
 static nhal_context* g_ctx;
@@ -146,6 +159,32 @@ static void raw_key(uint32_t native_or_index, const char* code) {
                                     10ul /* NSEventTypeKeyDown */, (point){ 0, 0 }, 0ul, 0.0, number, (id)0, empty,
                                     empty, (signed char)0, (unsigned short)native_or_index);
     ((void (*)(id, SEL, id))objc_msgSend)(window, sel_registerName("sendEvent:"), ev);
+#elif defined(__linux__)
+    (void)native_or_index;
+    /* evdev-Codes (physische Position) wie im X-Server: Keycode = evdev + 8 */
+    const unsigned evdev = !strcmp(code, "KeyW") ? 17u : !strcmp(code, "ArrowLeft") ? 105u : !strcmp(code, "Escape") ? 1u : 0u;
+    nhal_window_native n;
+    if (!evdev || W->native(g_win, &n).code != NHAL_OK) return;
+    const nhal_window_xlib* x = (const nhal_window_xlib*)n.handle;
+    Display* dpy = (Display*)x->display;
+    XKeyEvent k;
+    memset(&k, 0, sizeof k);
+    k.type = KeyPress;
+    k.display = dpy;
+    k.window = (Window)x->window;
+    k.root = DefaultRootWindow(dpy);
+    k.same_screen = True;
+    k.keycode = evdev + 8u;
+    XSendEvent(dpy, k.window, True, KeyPressMask, (XEvent*)&k);
+    XFlush(dpy);
+#elif defined(_WIN32)
+    (void)native_or_index;
+    /* Scancode (Set 1) im lParam wie von der Tastatur; 0x100 = erweitert */
+    const unsigned scan = !strcmp(code, "KeyW") ? 0x11u : !strcmp(code, "ArrowLeft") ? 0x14Bu : !strcmp(code, "Escape") ? 0x01u : 0u;
+    const WPARAM vk = !strcmp(code, "KeyW") ? 'W' : !strcmp(code, "ArrowLeft") ? VK_LEFT : VK_ESCAPE;
+    nhal_window_native n;
+    if (!scan || W->native(g_win, &n).code != NHAL_OK) return;
+    PostMessageW((HWND)n.handle, WM_KEYDOWN, vk, (LPARAM)(1u | ((scan & 0xFFu) << 16) | ((scan & 0x100u) ? (1u << 24) : 0u)));
 #else
     (void)native_or_index;
     (void)code;
@@ -175,6 +214,10 @@ static void step_setup(void) {
     CHECK(n.handle != NULL);
 #ifdef __EMSCRIPTEN__
     CHECK(n.kind == NHAL_WINDOW_NATIVE_CANVAS);
+#elif defined(__linux__)
+    CHECK(n.kind == NHAL_WINDOW_NATIVE_XLIB);
+#elif defined(_WIN32)
+    CHECK(n.kind == NHAL_WINDOW_NATIVE_HWND);
 #else
     CHECK(n.kind == NHAL_WINDOW_NATIVE_NSVIEW);
 #endif
@@ -201,6 +244,8 @@ static void step_setup(void) {
 
 static void step_check_keys(void) {
     collect();
+    /* Rohe Ereignisse können über den Fenster-Server laufen (X11): kurz auf das letzte warten. */
+    if (find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_ESCAPE, 0) < 0 && ++g_frames < 100) return;
     const int wd = find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_W, 0);
     const int wu = find_key(NHAL_EVENT_KEY_UP, NHAL_KEY_W, 0);
     CHECK(wd >= 0 && wu > wd);

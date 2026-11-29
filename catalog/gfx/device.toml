@@ -11,12 +11,16 @@ link = ["-Wl,-framework,Metal", "-Wl,-framework,QuartzCore", "-Wl,-framework,App
 note = "Metal; Shader in MSL; Unified Memory, HOST_VISIBLE-Puffer dauerhaft gemappt; wait() blockiert (MTLSharedEvent)"
 
 [platforms.windows]
-policy = "planned"
-note = "D3D12-Backend folgt"
+policy = "native"
+sources = ["backends/windows/gfx/device.c"]
+link = ["d3d12", "dxgi", "dxguid"]
+note = "Direct3D 12 (GPU, sonst WARP); HLSL mit Shader-Modell 5.1 über d3dcompiler_47 zur Laufzeit. SV_InstanceID zählt ab 0, auch mit first_instance"
 
 [platforms.linux]
-policy = "planned"
-note = "Vulkan-Backend folgt"
+policy = "native"
+sources = ["backends/vulkan/gfx/device.c"]
+link = ["-lvulkan", "-lglslang", "-lglslang-default-resource-limits", "-lSPIRV-Tools-opt", "-lSPIRV-Tools", "-lstdc++", "-lm"]
+note = "Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufzeit) oder SPIR-V; Oberflächen über Xlib"
 
 [platforms.xernel]
 policy = "planned"

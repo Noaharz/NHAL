@@ -1,0 +1,30 @@
+id = "audio.mixer"
+version = 1
+status = "experimental"
+summary = "Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+
+[platforms.console]
+policy = "native"
+sources = ["backends/common/audio/mixer.c"]
+note = "plattformunabhängig, läuft überall mit"

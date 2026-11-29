@@ -12,15 +12,20 @@ Auswahl auf die jeweilige Plattform.
 - Ein **Cloud-Dienst** nimmt Netzwerk, Storage und Compute und lässt
   Gamepad-Haptik und Fenster weg.
 
-> Status: **Phase 2 für macOS und Web** – Kern, Katalog, Werkzeug und 15 Features:
-> System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`, `fs.async_read`,
-> `thread.scheduler`, `net.socket_udp`, `sys.shell`), Fenster und Eingabe
-> (`window.basic`, `input.state`, `input.actions`, `input.gamepad`), Grafik
-> (`gfx.device` v2 mit Metal und WebGPU – Gruppen, Push-Konstanten, Frames in
-> Flight, MRT, MSAA, Indirect, Abfragen –, `gfx.mesh_shader` mit Metal) und
-> `audio.output`. Auf macOS und im Web ist jedes Feature gebaut und getestet
-> oder mit Grund abgelehnt. [examples/game_input](examples/game_input/main.c)
-> zeigt Fenster, Grafik und Eingabe zusammen. Alles Weitere steht in
+> Status: **Phase 2 für macOS, Linux und Web** – Kern, Katalog, Werkzeug und 26 Features:
+> System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
+> `fs.async_read`, `fs.async_write`, `thread.scheduler`, `thread.basic`,
+> `net.socket_udp`, `net.socket_tcp`, `ipc.local_socket`, `sys.shell`, `sys.info`,
+> `sys.crash_report`), Fenster und Eingabe (`window.basic`, `input.state`,
+> `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan
+> und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
+> Indirect, Abfragen –, `gfx.mesh_shader` und `gfx.raytracing` mit Metal und
+> Vulkan, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
+> UI-Dreiecke) und Audio (`audio.output`, `audio.mixer`, `audio.decode`). Auf
+> macOS, Linux und im Web ist jedes Feature gebaut und getestet oder mit Grund
+> abgelehnt (Linux: [backends/linux/README.md](backends/linux/README.md)).
+> [examples/game_input](examples/game_input/main.c) zeigt Fenster, Grafik,
+> 2D-HUD und Eingabe zusammen. Alles Weitere steht in
 > [docs/roadmap.md](docs/roadmap.md).
 
 ## Grundsätze

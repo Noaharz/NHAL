@@ -1,23 +1,23 @@
 id = "fs.async_read"
-version = 1
+version = 2
 status = "experimental"
-summary = "Dateibereiche asynchron lesen, Abholen per poll()"
+summary = "Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range"
 requires = []
 
 [platforms.macos]
 policy = "native"
-sources = ["backends/common/fs/async_read.c", "backends/posix/fs/read_range.c"]
-note = "zwei Lese-Threads, pread"
+sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", "backends/posix/fs/read_range.c"]
+note = "genau zwei Lese-Threads, pread"
 
 [platforms.windows]
 policy = "native"
-sources = ["backends/common/fs/async_read.c", "backends/windows/fs/read_range.c"]
-note = "zwei Lese-Threads, ReadFile mit Offset"
+sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", "backends/windows/fs/read_range.c"]
+note = "genau zwei Lese-Threads, ReadFile mit Offset"
 
 [platforms.linux]
 policy = "native"
-sources = ["backends/common/fs/async_read.c", "backends/posix/fs/read_range.c"]
-note = "zwei Lese-Threads, pread"
+sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", "backends/posix/fs/read_range.c"]
+note = "genau zwei Lese-Threads, pread"
 
 [platforms.xernel]
 policy = "reject"
@@ -25,8 +25,8 @@ note = "Der VFS-Server von Xernel ist noch ein Platzhalter"
 
 [platforms.web]
 policy = "emulated"
-sources = ["backends/common/fs/async_read.c", "backends/posix/fs/read_range.c"]
-note = "ohne pthreads wird erst in poll() gelesen, synchron aus dem virtuellen Dateisystem"
+sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", "backends/posix/fs/read_range.c"]
+note = "ohne pthreads wird in poll()/wait() gelesen, synchron aus dem virtuellen Dateisystem; URLs per fetch mit HTTP-Range"
 
 [platforms.console]
 policy = "external"

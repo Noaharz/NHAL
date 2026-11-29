@@ -1,0 +1,10 @@
+[package]
+name = "nhal"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust-Bindings für NHAL (Kern, time.monotonic, sys.info)"
+links = "nhal"
+build = "build.rs"
+
+[dependencies]

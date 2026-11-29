@@ -1,0 +1,32 @@
+id = "fs.async_write"
+version = 1
+status = "experimental"
+summary = "Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c", "backends/posix/fs/write_range.c"]
+note = "ein Schreib-Thread, pwrite/write, fsync bei SYNC"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c", "backends/windows/fs/write_range.c"]
+note = "ein Schreib-Thread, WriteFile mit Offset, FlushFileBuffers bei SYNC"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c", "backends/posix/fs/write_range.c"]
+note = "ein Schreib-Thread, pwrite/write, fsync bei SYNC"
+
+[platforms.xernel]
+policy = "reject"
+note = "Der VFS-Server von Xernel ist noch ein Platzhalter"
+
+[platforms.web]
+policy = "emulated"
+sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c", "backends/posix/fs/write_range.c"]
+note = "ohne pthreads wird in poll()/wait() geschrieben, ins virtuelle Dateisystem (nicht dauerhaft)"
+
+[platforms.console]
+policy = "external"
