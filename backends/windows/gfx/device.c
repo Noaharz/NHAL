@@ -1367,6 +1367,27 @@ static void blend_state(const nhal_gfx_color_target* t, D3D12_RENDER_TARGET_BLEN
     }
 }
 
+void nhal_d3d_fill_gfx_state(nhal_d3d_gfx_state* g, uint32_t color_count, const nhal_gfx_color_target* colors,
+                             nhal_gfx_format depth, bool test, bool write, nhal_gfx_compare cmp, nhal_gfx_cull cull,
+                             nhal_gfx_front_face front) {
+    memset(g, 0, sizeof *g);
+    g->blend.IndependentBlendEnable = TRUE;
+    for (uint32_t i = 0; i < color_count; ++i) {
+        blend_state(&colors[i], &g->blend.RenderTarget[i]);
+        g->formats.RTFormats[i] = dxgi_format(colors[i].format);
+    }
+    g->formats.NumRenderTargets = color_count;
+    g->raster.FillMode = D3D12_FILL_MODE_SOLID;
+    g->raster.CullMode = cull == NHAL_GFX_CULL_BACK ? D3D12_CULL_MODE_BACK : cull == NHAL_GFX_CULL_FRONT ? D3D12_CULL_MODE_FRONT
+                                                                                                     : D3D12_CULL_MODE_NONE;
+    g->raster.FrontCounterClockwise = front != NHAL_GFX_FRONT_CW; /* y zeigt wie bei Metal nach oben */
+    g->raster.DepthClipEnable = TRUE;
+    g->depth.DepthEnable = depth != NHAL_GFX_FORMAT_NONE;
+    g->depth.DepthWriteMask = write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    g->depth.DepthFunc = test ? compare_func(cmp) : D3D12_COMPARISON_FUNC_ALWAYS;
+    g->dsv = depth != NHAL_GFX_FORMAT_NONE ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_UNKNOWN;
+}
+
 static D3D12_SHADER_BYTECODE bytecode(ID3DBlob* b) {
     D3D12_SHADER_BYTECODE c = { NULL, 0 };
     if (b) {
@@ -1429,21 +1450,14 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
         g.pRootSignature = p->root;
         g.VS = bytecode(vs);
         g.PS = bytecode(ps);
-        g.BlendState.IndependentBlendEnable = TRUE;
-        for (uint32_t i = 0; i < d->color_count; ++i) {
-            blend_state(&d->colors[i], &g.BlendState.RenderTarget[i]);
-            g.RTVFormats[i] = dxgi_format(d->colors[i].format);
-        }
+        nhal_d3d_gfx_state st;
+        nhal_d3d_fill_gfx_state(&st, d->color_count, d->colors, d->depth_format, d->depth_test, d->depth_write,
+                                d->depth_compare, d->cull, d->front_face);
+        g.BlendState = st.blend;
+        memcpy(g.RTVFormats, st.formats.RTFormats, sizeof g.RTVFormats);
         g.SampleMask = UINT_MAX;
-        g.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-        g.RasterizerState.CullMode = d->cull == NHAL_GFX_CULL_BACK ? D3D12_CULL_MODE_BACK
-                                   : d->cull == NHAL_GFX_CULL_FRONT ? D3D12_CULL_MODE_FRONT
-                                                                    : D3D12_CULL_MODE_NONE;
-        g.RasterizerState.FrontCounterClockwise = d->front_face != NHAL_GFX_FRONT_CW; /* y zeigt wie bei Metal nach oben */
-        g.RasterizerState.DepthClipEnable = TRUE;
-        g.DepthStencilState.DepthEnable = d->depth_format != NHAL_GFX_FORMAT_NONE;
-        g.DepthStencilState.DepthWriteMask = d->depth_write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-        g.DepthStencilState.DepthFunc = d->depth_test ? compare_func(d->depth_compare) : D3D12_COMPARISON_FUNC_ALWAYS;
+        g.RasterizerState = st.raster;
+        g.DepthStencilState = st.depth;
         g.InputLayout.pInputElementDescs = elems;
         g.InputLayout.NumElements = ne;
         g.PrimitiveTopologyType = d->topology == NHAL_GFX_LINES    ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE
@@ -1454,7 +1468,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                     : d->topology == NHAL_GFX_POINTS         ? D3D_PRIMITIVE_TOPOLOGY_POINTLIST
                                                              : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
         g.NumRenderTargets = d->color_count;
-        g.DSVFormat = d->depth_format != NHAL_GFX_FORMAT_NONE ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_UNKNOWN;
+        g.DSVFormat = st.dsv;
         g.SampleDesc.Count = shape.samples;
         const HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(V.dev, &g, &IID_ID3D12PipelineState, (void**)&p->pso);
         if (FAILED(hr)) {
@@ -1867,7 +1881,7 @@ static void pass_set_pipeline(nhal_gfx_pass* p, nhal_gfx_pipeline* pl) {
         ID3D12GraphicsCommandList_SetComputeRootSignature(cl, pl->root);
     } else {
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(cl, pl->root);
-        ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, pl->topology);
+        if (pl->kind == D_RENDER) ID3D12GraphicsCommandList_IASetPrimitiveTopology(cl, pl->topology);
     }
     p->pipeline = pl;
     p->dirty = p->vbs_dirty = true;
@@ -2064,7 +2078,7 @@ static bool ready_to_draw(nhal_gfx_pass* p, d_pipeline_kind want) {
     }
     d_list* L = p->owner->L;
     const bool compute = want == D_COMPUTE;
-    if (p->vbs_dirty && !compute) {
+    if (p->vbs_dirty && want == D_RENDER) {
         D3D12_VERTEX_BUFFER_VIEW v[NHAL_GFX_MAX_VERTEX_BUFFERS];
         memset(v, 0, sizeof v);
         for (uint32_t i = 0; i < NHAL_GFX_MAX_VERTEX_BUFFERS; ++i) {
@@ -2419,6 +2433,160 @@ static nhal_status make_heaps(void) {
     return nhal_status_ok();
 }
 
+/* ── Für gfx.mesh_shader: DXC und gemeinsame Teile ─────────────────────── */
+
+/* DXC (dxcompiler.dll, Shader-Modell 6.x) über COM ohne C++-Header: nur die
+ * Methoden, die NHAL braucht, in der Reihenfolge der Vtabellen. */
+typedef struct d_dxc_blob d_dxc_blob;
+typedef struct d_dxc_blob_vtbl {
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(d_dxc_blob*, REFIID, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(d_dxc_blob*);
+    ULONG(STDMETHODCALLTYPE* Release)(d_dxc_blob*);
+    LPVOID(STDMETHODCALLTYPE* GetBufferPointer)(d_dxc_blob*);
+    SIZE_T(STDMETHODCALLTYPE* GetBufferSize)(d_dxc_blob*);
+} d_dxc_blob_vtbl;
+struct d_dxc_blob { const d_dxc_blob_vtbl* v; };
+
+typedef struct d_dxc_result d_dxc_result;
+typedef struct d_dxc_result_vtbl { /* IDxcOperationResult (IDxcResult erbt davon) */
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(d_dxc_result*, REFIID, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(d_dxc_result*);
+    ULONG(STDMETHODCALLTYPE* Release)(d_dxc_result*);
+    HRESULT(STDMETHODCALLTYPE* GetStatus)(d_dxc_result*, HRESULT*);
+    HRESULT(STDMETHODCALLTYPE* GetResult)(d_dxc_result*, d_dxc_blob**);
+    HRESULT(STDMETHODCALLTYPE* GetErrorBuffer)(d_dxc_result*, d_dxc_blob**);
+} d_dxc_result_vtbl;
+struct d_dxc_result { const d_dxc_result_vtbl* v; };
+
+typedef struct d_dxc_buffer { LPCVOID ptr; SIZE_T size; UINT encoding; } d_dxc_buffer;
+typedef struct d_dxc_compiler d_dxc_compiler;
+typedef struct d_dxc_compiler_vtbl { /* IDxcCompiler3 */
+    HRESULT(STDMETHODCALLTYPE* QueryInterface)(d_dxc_compiler*, REFIID, void**);
+    ULONG(STDMETHODCALLTYPE* AddRef)(d_dxc_compiler*);
+    ULONG(STDMETHODCALLTYPE* Release)(d_dxc_compiler*);
+    HRESULT(STDMETHODCALLTYPE* Compile)(d_dxc_compiler*, const d_dxc_buffer*, LPCWSTR*, UINT32, void*, REFIID, void**);
+} d_dxc_compiler_vtbl;
+struct d_dxc_compiler { const d_dxc_compiler_vtbl* v; };
+
+typedef HRESULT(WINAPI* dxc_create_fn)(REFCLSID, REFIID, LPVOID*);
+static const GUID k_clsid_dxc_compiler = { 0x73e22d93, 0xe6ce, 0x47f3, { 0xb5, 0xbf, 0xf0, 0x66, 0x4f, 0x39, 0xc1, 0xb0 } };
+static const GUID k_iid_dxc_compiler3 = { 0x228b4687, 0x5a6a, 0x4730, { 0x90, 0x0c, 0x97, 0x02, 0xb2, 0x20, 0x3f, 0x54 } };
+static const GUID k_iid_dxc_result = { 0x58346cda, 0xdde7, 0x4497, { 0x94, 0x61, 0x6f, 0x87, 0xaf, 0x5e, 0x06, 0x59 } };
+
+static struct {
+    bool tried;
+    HMODULE dxil, dxc;
+    d_dxc_compiler* compiler;
+} D;
+
+static void dxc_unload(void) {
+    if (D.compiler) D.compiler->v->Release(D.compiler);
+    if (D.dxc) FreeLibrary(D.dxc);
+    if (D.dxil) FreeLibrary(D.dxil);
+    memset(&D, 0, sizeof D);
+}
+
+/* dxcompiler.dll (und dxil.dll zum Signieren) über den normalen DLL-Suchpfad. */
+static bool dxc_load(void) {
+    if (D.tried) return D.compiler != NULL;
+    D.tried = true;
+    D.dxil = LoadLibraryW(L"dxil.dll"); /* ohne sie lehnt D3D12 ungesignierte DXIL-Shader ab */
+    D.dxc = LoadLibraryW(L"dxcompiler.dll");
+    const dxc_create_fn create = D.dxc ? (dxc_create_fn)(void*)GetProcAddress(D.dxc, "DxcCreateInstance") : NULL;
+    if (!create || FAILED(create(&k_clsid_dxc_compiler, &k_iid_dxc_compiler3, (void**)&D.compiler))) D.compiler = NULL;
+    return D.compiler != NULL;
+}
+
+nhal_status nhal_d3d_mesh_caps(void) {
+    nhal_status s = not_ready();
+    if (s.code) return s;
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_5 };
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) ||
+        sm.HighestShaderModel < D3D_SHADER_MODEL_6_5)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Das D3D12-Gerät kann kein Shader-Modell 6.5");
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7;
+    memset(&o7, 0, sizeof o7);
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof o7)) ||
+        o7.MeshShaderTier == D3D12_MESH_SHADER_TIER_NOT_SUPPORTED)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Das D3D12-Gerät kann keine Mesh-Shader (MeshShaderTier)");
+    if (!dxc_load())
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt – Mesh-Shader brauchen DXC (mit dxil.dll neben der App)");
+    return nhal_status_ok();
+}
+
+nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, int stage, const uint32_t threads[3],
+                                 void** blob, D3D12_SHADER_BYTECODE* code) {
+    *blob = NULL;
+    memset(code, 0, sizeof *code);
+    if (!sh || !entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder Einstiegspunkt fehlt");
+    if (!valid_identifier(entry)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Einstiegspunkt ist kein gültiger Name");
+    if (!dxc_load()) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt");
+    static const wchar_t* const k_targets[3] = { L"as_6_5", L"ms_6_5", L"ps_6_5" };
+    static const wchar_t* const k_stages[3] = { L"NHAL_STAGE_OBJECT=1", L"NHAL_STAGE_MESH=1", L"NHAL_STAGE_FRAGMENT=1" };
+    wchar_t wentry[80], entry_macro[96], size_macro[80];
+    MultiByteToWideChar(CP_UTF8, 0, entry, -1, wentry, 80);
+    _snwprintf(entry_macro, 96, L"NHAL_ENTRY_%ls=1", wentry);
+    entry_macro[95] = 0;
+    LPCWSTR args[16];
+    UINT32 n = 0;
+    args[n++] = L"-T";
+    args[n++] = k_targets[stage];
+    args[n++] = L"-E";
+    args[n++] = wentry;
+    args[n++] = L"-D";
+    args[n++] = k_stages[stage];
+    args[n++] = L"-D";
+    args[n++] = entry_macro;
+    if (threads) {
+        _snwprintf(size_macro, 80, L"NHAL_WORKGROUP_SIZE=%u,%u,%u", threads[0], threads[1], threads[2]);
+        size_macro[79] = 0;
+        args[n++] = L"-D";
+        args[n++] = size_macro;
+    }
+    args[n++] = L"-O3";
+    const d_dxc_buffer src = { sh->hlsl, sh->bytes - 1u, 65001u /* UTF-8 */ };
+    d_dxc_result* res = NULL;
+    HRESULT hr = D.compiler->v->Compile(D.compiler, &src, args, n, NULL, &k_iid_dxc_result, (void**)&res);
+    HRESULT status = hr;
+    if (SUCCEEDED(hr) && res) res->v->GetStatus(res, &status);
+    if (FAILED(hr) || FAILED(status)) {
+        d_dxc_blob* err = NULL;
+        if (res) res->v->GetErrorBuffer(res, &err);
+        char msg[256];
+        const char* text = err && err->v->GetBufferSize(err) ? (const char*)err->v->GetBufferPointer(err) : "unbekannter Fehler";
+        snprintf(msg, sizeof msg, "HLSL/DXC (%s): %s", entry, text);
+        push_error(msg);
+        if (err) err->v->Release(err);
+        if (res) res->v->Release(res);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "HLSL ließ sich mit DXC nicht übersetzen (Details: take_error)");
+    }
+    d_dxc_blob* out = NULL;
+    res->v->GetResult(res, &out);
+    res->v->Release(res);
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "DXC lieferte keinen Code");
+    *blob = out;
+    code->pShaderBytecode = out->v->GetBufferPointer(out);
+    code->BytecodeLength = out->v->GetBufferSize(out);
+    return nhal_status_ok();
+}
+
+void nhal_d3d_release_blob(void* blob) {
+    if (blob) ((d_dxc_blob*)blob)->v->Release((d_dxc_blob*)blob);
+}
+
+ID3D12Device* nhal_d3d_device(void) { return V.dev; }
+void* nhal_d3d_alloc(size_t size) { return zalloc(size); }
+void nhal_d3d_push_error(const char* msg) { push_error(msg); }
+void nhal_d3d_free_pipeline(nhal_gfx_pipeline* p) { free_pipeline(p); }
+nhal_status nhal_d3d_make_root(nhal_gfx_pipeline* p) { return make_root(p, false); }
+void nhal_d3d_layouts_of(const nhal_gfx_group_layout* const in[NHAL_GFX_MAX_GROUPS], const nhal_gfx_layout* out[NHAL_GFX_MAX_GROUPS]) {
+    layouts_of(in, out);
+}
+void nhal_d3d_record(nhal_gfx_pass* p, nhal_status s) { record(p->owner, s); }
+ID3D12GraphicsCommandList* nhal_d3d_ready_mesh(nhal_gfx_pass* p) {
+    return ready_to_draw(p, D_MESH) ? p->owner->L->cl : NULL;
+}
+
 static void feature_shutdown(void);
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
@@ -2439,6 +2607,7 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 }
 
 static void feature_shutdown(void) {
+    dxc_unload();
     if (V.dev) {
         flush_uploads();
         if (V.fence) wait_idle();

@@ -11,8 +11,9 @@ link = ["-Wl,-framework,Metal", "-Wl,-framework,Foundation"]
 note = "Metal 3 (Object- und Mesh-Funktionen); nhal_init meldet UNAVAILABLE ohne passende GPU"
 
 [platforms.windows]
-policy = "planned"
-note = "Mesh-Shader brauchen Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)"
+policy = "native"
+sources = ["backends/windows/gfx/mesh_shader.c"]
+note = "D3D12 Amplification-/Mesh-Shader (Shader-Modell 6.5); HLSL über DXC: dxcompiler.dll und dxil.dll müssen neben der App liegen. Höchstens 128 Threads je Gruppe"
 
 [platforms.linux]
 policy = "native"

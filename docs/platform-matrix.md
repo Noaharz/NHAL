@@ -18,7 +18,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | abgelehnt | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
-| `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
+| `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | geplant | nativ | geplant | abgelehnt | extern |
 | `gfx2d.batch` – 2D auf gfx.device: Sprites, Rechtecke, Tilemaps, Text (eingebaute Bitmap-Schrift) und Dreiecke für Immediate-Mode-UIs | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.actions` – Aktionen mit Bindungen an Tasten, Maus und Gamepad, Standard-Belegung | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
@@ -71,7 +71,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `gfx.device` auf Xernel: braucht einen GPU-Treiber in Xernel
 - `gfx.device` auf Web (WebAssembly): WebGPU; Shader in WGSL; Gerät kommt asynchron (ready()), kein dauerhaftes Mapping, wait() blockiert nicht, Push-Konstanten über Uniform-Ring
 - `gfx.mesh_shader` auf macOS (Apple Silicon): Metal 3 (Object- und Mesh-Funktionen); nhal_init meldet UNAVAILABLE ohne passende GPU
-- `gfx.mesh_shader` auf Windows: Mesh-Shader brauchen Shader-Modell 6.5 (DXC); das D3D12-Backend übersetzt bisher mit d3dcompiler (5.1)
+- `gfx.mesh_shader` auf Windows: D3D12 Amplification-/Mesh-Shader (Shader-Modell 6.5); HLSL über DXC: dxcompiler.dll und dxil.dll müssen neben der App liegen. Höchstens 128 Threads je Gruppe
 - `gfx.mesh_shader` auf Linux: Vulkan VK_EXT_mesh_shader (Task- und Mesh-Shader in GLSL); nhal_init meldet UNAVAILABLE ohne passende GPU
 - `gfx.mesh_shader` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.mesh_shader` auf Web (WebAssembly): WebGPU kennt keine Mesh-Shader

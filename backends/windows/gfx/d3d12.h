@@ -24,7 +24,7 @@
 
 #include "common/gfx/validate.h"
 
-typedef enum d_pipeline_kind { D_RENDER = 1, D_COMPUTE } d_pipeline_kind;
+typedef enum d_pipeline_kind { D_RENDER = 1, D_COMPUTE, D_MESH } d_pipeline_kind;
 
 /* Zustand einer Ressource innerhalb der Liste mit der Nummer list. */
 typedef struct d_track {
@@ -95,5 +95,33 @@ struct nhal_gfx_query_set {
     ID3D12QueryHeap* heap;
     nhal_gfx_query_set_desc desc;
 };
+
+/* Für gfx.mesh_shader: gemeinsame Teile aus device.c. */
+typedef struct nhal_d3d_gfx_state {
+    D3D12_BLEND_DESC blend;
+    D3D12_RASTERIZER_DESC raster;
+    D3D12_DEPTH_STENCIL_DESC depth;
+    D3D12_RT_FORMAT_ARRAY formats;
+    DXGI_FORMAT dsv;
+} nhal_d3d_gfx_state;
+
+void nhal_d3d_fill_gfx_state(nhal_d3d_gfx_state* g, uint32_t color_count, const nhal_gfx_color_target* colors,
+                             nhal_gfx_format depth, bool test, bool write, nhal_gfx_compare cmp, nhal_gfx_cull cull,
+                             nhal_gfx_front_face front);
+/* NHAL_OK, wenn Gerät, Shader-Modell 6.5, MeshShaderTier und DXC da sind; sonst der Grund. */
+nhal_status nhal_d3d_mesh_caps(void);
+/* stage: 0 = Amplification (Object), 1 = Mesh, 2 = Pixel. blob mit nhal_d3d_release_blob freigeben. */
+nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, int stage, const uint32_t threads[3],
+                                 void** blob, D3D12_SHADER_BYTECODE* code);
+void nhal_d3d_release_blob(void* blob);
+ID3D12Device* nhal_d3d_device(void);
+void* nhal_d3d_alloc(size_t size);
+void nhal_d3d_push_error(const char* msg);
+void nhal_d3d_free_pipeline(nhal_gfx_pipeline* p);
+nhal_status nhal_d3d_make_root(nhal_gfx_pipeline* p);
+void nhal_d3d_layouts_of(const nhal_gfx_group_layout* const in[NHAL_GFX_MAX_GROUPS], const nhal_gfx_layout* out[NHAL_GFX_MAX_GROUPS]);
+void nhal_d3d_record(nhal_gfx_pass* p, nhal_status s);
+/* Prüft und bindet alles für einen Mesh-Draw; NULL bei Fehler (steht in der Liste). */
+ID3D12GraphicsCommandList* nhal_d3d_ready_mesh(nhal_gfx_pass* p);
 
 #endif /* NHAL_BACKEND_WINDOWS_GFX_D3D12_H */

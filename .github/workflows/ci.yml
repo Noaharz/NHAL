@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: DXC aus dem Windows-SDK in den Suchpfad (für gfx.mesh_shader)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\dxcompiler.dll" | Sort-Object FullName | Select-Object -Last 1
+          if ($dxc) { "$($dxc.DirectoryName)" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH; "DXC: $($dxc.FullName)" } else { "kein dxcompiler.dll im SDK" }
       - name: Konfigurieren
         run: cmake -S . -B build -DNHAL_WERROR=ON
       - name: Bauen
@@ -24,7 +30,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx2d|window|game_input|audio|gamepad|sys_info)$"
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx2d|mesh|window|game_input|audio|gamepad|sys_info)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build

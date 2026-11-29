@@ -40,6 +40,33 @@ static const char* k_msl =
     "struct FIn { VOut v; POut p; };\n"
     "fragment float4 frag(FIn in [[stage_in]]) { return in.p.color; }\n";
 
+/* D3D12: Amplification (Object), Mesh und Pixel in einem HLSL-Modul (DXC, SM 6.5). */
+static const char* k_hlsl =
+    "struct Payload { float4 color; };\n"
+    "#ifdef NHAL_ENTRY_obj\n"
+    "cbuffer U : register(b0) { float4 color; };\n"
+    "groupshared Payload payload;\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void obj(uint t : SV_GroupIndex) {\n"
+    "    if (t == 0) payload.color = color;\n"
+    "    DispatchMesh(1, 1, 1, payload);\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_msh\n"
+    "struct VOut { float4 pos : SV_Position; };\n"
+    "struct POut { float4 color : COLOR0; };\n"
+    "static const float2 kPos[4] = { float2(-1, -1), float2(0, -1), float2(0, 1), float2(-1, 1) };\n"
+    "[outputtopology(\"triangle\")] [numthreads(NHAL_WORKGROUP_SIZE)]\n"
+    "void msh(uint t : SV_GroupIndex, in payload Payload p, out vertices VOut v[4], out indices uint3 tri[2],\n"
+    "         out primitives POut prim[2]) {\n"
+    "    SetMeshOutputCounts(4, 2);\n"
+    "    if (t < 4) v[t].pos = float4(kPos[t], 0.0, 1.0);\n"
+    "    if (t < 2) { tri[t] = t == 0 ? uint3(0, 1, 2) : uint3(0, 2, 3); prim[t].color = p.color; }\n"
+    "}\n"
+    "#endif\n"
+    "#ifdef NHAL_ENTRY_frag\n"
+    "float4 frag(float4 pos : SV_Position, float4 color : COLOR0) : SV_Target { return color; }\n"
+    "#endif\n";
+
 /* Vulkan: Task (Object), Mesh und Fragment in einem GLSL-Modul. */
 static const char* k_glsl =
     "#ifdef NHAL_STAGE_FRAGMENT\n"
@@ -113,7 +140,7 @@ int main(void) {
         return check_report("mesh_test");
     }
 
-    const nhal_gfx_shader_desc sd = { k_msl, NULL, NULL, NULL, 0, k_glsl };
+    const nhal_gfx_shader_desc sd = { k_msl, NULL, k_hlsl, NULL, 0, k_glsl };
     nhal_gfx_shader* sh = NULL;
     CHECK_OK(G->shader_create(&sd, &sh));
     const nhal_gfx_binding_desc ub = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_OBJECT, NHAL_GFX_FORMAT_NONE };
