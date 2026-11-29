@@ -1,5 +1,6 @@
 /*
- * sys.info – POSIX (macOS über sysctl, Linux über uname, sysconf, /proc).
+ * sys.info – POSIX (macOS über sysctl, Linux über uname, sysconf, /proc;
+ * Xernel über uname und sysconf aus xlibc, CPU-Name steht dort in uname.version).
  */
 #if defined(__linux__)
 #define _GNU_SOURCE
@@ -95,6 +96,7 @@ static nhal_status info_get(nhal_sys_info_data* out) {
     const long line = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
     out->cache_line = line > 0 ? (uint32_t)line : 0u;
 #endif
+    if (have_uname && !strcmp(u.sysname, "Xernel")) put(out->cpu_name, sizeof out->cpu_name, u.version);
 #if defined(__linux__)
     cpuinfo("model name", out->cpu_name, sizeof out->cpu_name);
     if (!out->cpu_name[0]) cpuinfo("Model", out->cpu_name, sizeof out->cpu_name); /* manche ARM-Boards */

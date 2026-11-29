@@ -21,8 +21,9 @@ sources = ["backends/posix/sys/info.c"]
 note = "uname, sysconf, /proc/cpuinfo; physische Kerne bleiben 0"
 
 [platforms.xernel]
-policy = "planned"
-note = "braucht eine Systemabfrage in Xernel"
+policy = "native"
+sources = ["backends/posix/sys/info.c"]
+note = "uname und sysconf aus xlibc (ab Xernel 0.32.0); logical_cores = CPUs, auf denen Xernel plant (heute 1), physische Kerne und Cache-Zeile unbekannt (0)"
 
 [platforms.web]
 policy = "native"

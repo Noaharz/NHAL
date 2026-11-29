@@ -30,7 +30,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
-| `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
@@ -112,7 +112,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `sys.info` auf macOS (Apple Silicon): sysctl
 - `sys.info` auf Windows: RtlGetVersion, GetNativeSystemInfo, GlobalMemoryStatusEx, GetLogicalProcessorInformationEx
 - `sys.info` auf Linux: uname, sysconf, /proc/cpuinfo; physische Kerne bleiben 0
-- `sys.info` auf Xernel: braucht eine Systemabfrage in Xernel
+- `sys.info` auf Xernel: uname und sysconf aus xlibc (ab Xernel 0.32.0); logical_cores = CPUs, auf denen Xernel plant (heute 1), physische Kerne und Cache-Zeile unbekannt (0)
 - `sys.info` auf Web (WebAssembly): navigator (hardwareConcurrency, deviceMemory geschätzt, userAgent)
 - `sys.shell` auf macOS (Apple Silicon): NSBundle, Application Support, NSWorkspace
 - `sys.shell` auf Windows: GetModuleFileNameW, %APPDATA%, ShellExecuteW
