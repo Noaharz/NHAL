@@ -39,7 +39,9 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `fs.file`, `fs.async_read` | Deskriptoren gibt es nur für 0, 1 und 2; der VFS-Server ist noch ein Platzhalter | Datei-Server mit fd-Protokoll, dann `open`/`read`/`close` in xlibc |
+| `fs.file` | Dateien gibt es seit Xernel 0.33.0, das POSIX-Backend kompiliert dagegen. Tests laufen aber als `init` (`cargo xtask run --init`), und dann startet kein Dateiserver | Ein Startweg wie `cargo xtask run --app <elf>`: das echte init startet `vfs.elf`, spawnt das Programm mit `XERNEL_VFS`, gibt den Exit-Status aus |
+| `fs.async_read`, `fs.async_write` | brauchen I/O-Threads | Threads (Stufe 5) |
+| `sys.crash_report` | Der Fehlerkanal (0.32.0) braucht einen Supervisor; eine App kann sich nicht selbst anmelden. Rohe Syscalls will NHAL nicht nutzen | C-API `<xernel/fault.h>` und eine Selbstanmeldung bzw. ein Dienst für Berichte |
 | `thread.scheduler` | Ein Thread pro Prozess | Threads im selben Adressraum (dann ein Backend auf Basis der Xernel-Threads) |
 
 Sobald xlibc das anbietet, nutzen die Features einfach das POSIX-Backend.
