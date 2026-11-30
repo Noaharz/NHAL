@@ -1,5 +1,6 @@
 /*
- * fs.file – POSIX (macOS, Linux, Web/Emscripten).
+ * fs.file – POSIX (macOS, Linux, Web/Emscripten, Xernel über xlibc).
+ * Nur Grundfunktionen (kein fstatat/dirfd), damit es auch mit kleinen libcs geht.
  */
 #if (defined(__linux__) || defined(__EMSCRIPTEN__)) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -139,13 +140,16 @@ static nhal_status file_list_dir(const char* path, nhal_dir_fn fn, void* user) {
     if (!path || !fn) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "path oder fn ist NULL");
     DIR* d = opendir(path);
     if (!d) return nhal_posix_error(errno);
-    const int dfd = dirfd(d);
+    const size_t plen = strlen(path);
     struct dirent* e;
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         nhal_dir_entry entry = { e->d_name, false, 0 };
+        char full[4096];
+        const bool slash = plen && path[plen - 1u] == '/';
+        const int n = snprintf(full, sizeof full, "%s%s%s", path, slash ? "" : "/", e->d_name);
         struct stat st;
-        if (fstatat(dfd, e->d_name, &st, 0) == 0) {
+        if (n > 0 && (size_t)n < sizeof full && stat(full, &st) == 0) {
             entry.is_dir = S_ISDIR(st.st_mode);
             entry.size = entry.is_dir ? 0 : (uint64_t)st.st_size;
         }
@@ -163,8 +167,10 @@ static nhal_status file_make_dir(const char* path) {
 
 static nhal_status file_remove(const char* path) {
     if (!path || !*path) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad ist leer");
-    if (remove(path) != 0) return nhal_posix_error(errno);
-    return nhal_status_ok();
+    if (remove(path) == 0) return nhal_status_ok();
+    const int err = errno;
+    if ((err == EISDIR || err == EPERM) && rmdir(path) == 0) return nhal_status_ok(); /* libcs, deren remove keine Ordner kann */
+    return nhal_posix_error(err == EISDIR || err == EPERM ? errno : err);
 }
 
 static nhal_status init(const nhal_allocator* allocator) {

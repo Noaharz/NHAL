@@ -15,7 +15,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `compute.tensor_basic` – Grundrechenarten auf float32-Tensoren (CPU) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
 | `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
-| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | abgelehnt | nativ | extern |
+| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -57,7 +57,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `fs.async_write` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
 - `fs.async_write` auf Web (WebAssembly): ohne pthreads wird in poll()/wait() geschrieben, ins virtuelle Dateisystem (nicht dauerhaft)
 - `fs.file` auf Windows: Win32 mit UTF-16-Pfaden
-- `fs.file` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
+- `fs.file` auf Xernel: Xernel hat seit 0.33.0 Dateien (Ramdisk, POSIX-nah in xlibc); das POSIX-Backend kompiliert dagegen. Es fehlt ein Startweg, der NHAL-Tests in QEMU mit Dateiserver ausführt (XERNEL_VFS kommt vom Xernel-init)
 - `fs.file` auf Web (WebAssembly): virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners
 - `gfx.allocator` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
 - `gfx.allocator` auf Windows: plattformunabhängig über gfx.device (D3D12)

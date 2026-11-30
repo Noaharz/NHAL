@@ -18,8 +18,8 @@ policy = "native"
 sources = ["backends/posix/fs/file.c"]
 
 [platforms.xernel]
-policy = "reject"
-note = "Der VFS-Server von Xernel ist noch ein Platzhalter"
+policy = "planned"
+note = "Xernel hat seit 0.33.0 Dateien (Ramdisk, POSIX-nah in xlibc); das POSIX-Backend kompiliert dagegen. Es fehlt ein Startweg, der NHAL-Tests in QEMU mit Dateiserver ausführt (XERNEL_VFS kommt vom Xernel-init)"
 
 [platforms.web]
 policy = "native"
