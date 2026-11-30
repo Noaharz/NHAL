@@ -37,8 +37,7 @@ jobs:
           cmake --build examples/minimal/build --config Release
           cmake -S examples/files_minimal -B examples/files_minimal/build
           cmake --build examples/files_minimal/build --config Release
-      - name: Beispiel game_input (macOS)
-        if: runner.os == 'macOS'
+      - name: Beispiel game_input (macOS, Windows)
         run: |
           cmake -S examples/game_input -B examples/game_input/build
           cmake --build examples/game_input/build --config Release

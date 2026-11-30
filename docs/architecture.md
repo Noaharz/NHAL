@@ -11,6 +11,7 @@
  │   catalog/*.toml + Manifest + Plattform                        │
  │     → nhal_features.h   (IDs, NHAL_HAS_*)                      │
  │     → nhal_registry.c   (gewählte Features, Reihenfolge)       │
+ │     → nhal_static.h     (NHAL_STATIC_*: Tabellen ohne Suche)   │
  │     → nhal_sources.cmake (nur die nötigen Backend-Quellen)     │
  └────────────────────────────────────────────────────────────────┘
    │

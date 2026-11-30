@@ -2,7 +2,7 @@
  * gfx.mesh_shader: Object-Stufe reicht eine Farbe aus einem Uniform-Puffer
  * als Nutzlast weiter, die Mesh-Stufe baut daraus ein Rechteck (linke
  * Bildhälfte). Zurückgelesen und pixelweise geprüft. Läuft nur, wo das
- * Feature gebaut wird (heute macOS); ohne fähige GPU wird der Grund gemeldet.
+ * Feature gebaut wird (macOS, Linux, Windows); ohne fähige GPU wird der Grund gemeldet.
  */
 #if defined(__linux__)
 #define _DEFAULT_SOURCE /* usleep unter -std=c11 */

@@ -3,7 +3,7 @@
  * (links und rechts verschoben). Ein Compute-Shader schießt pro Pixel einen
  * Strahl entlang −z und schreibt den Instanz-Index + 1 (0 = kein Treffer).
  * Geprüft: Treffer links/rechts, Leerraum, Symmetrie und die Regeln vor der
- * GPU. Läuft nur, wo das Feature gebaut wird (heute macOS).
+ * GPU. Läuft nur, wo das Feature gebaut wird (macOS, Linux, Windows).
  */
 #if defined(__linux__)
 #define _DEFAULT_SOURCE /* usleep unter -std=c11 */
