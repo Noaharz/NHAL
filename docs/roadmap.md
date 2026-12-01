@@ -50,8 +50,8 @@
 Damit ist die vereinbarte Reihenfolge abgearbeitet. Linux ist seither
 nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Windows
 ist ebenfalls fertig und läuft in der CI grün (siehe
-`backends/windows/README.md`). Es fehlen die Features, die auf Xernel neue
-Systemfunktionen brauchen (Phase 4).
+`backends/windows/README.md`). Xernel hat alle System-Features (Phase 4);
+dort fehlt nur `net.*`, bis Xernel einen Netzstack-Server mit Socket-API hat.
 
 ## Offene Designfragen
 
