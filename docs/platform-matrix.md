@@ -24,7 +24,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `input.actions` – Aktionen mit Bindungen an Tasten, Maus und Gamepad, Standard-Belegung | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll() | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.state` – Zustand von Tastatur, Maus und Touch mit Flanken (pressed/released je Frame) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
-| `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `mem.frame` – Linearer Frame-Allocator mit Marken und Reset | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -96,7 +96,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `ipc.local_socket` auf macOS (Apple Silicon): Unix-Domain-Socket in $TMPDIR, Rechte 0600
 - `ipc.local_socket` auf Windows: Named Pipes (nhal-<name> unter \\.\pipe\) im Modus PIPE_NOWAIT; wait() prüft im Millisekundentakt
 - `ipc.local_socket` auf Linux: Unix-Domain-Socket in $XDG_RUNTIME_DIR (sonst /tmp), Rechte 0600
-- `ipc.local_socket` auf Xernel: Xernel hat eigene Kanäle zwischen Prozessen; die Anbindung folgt
+- `ipc.local_socket` auf Xernel: Endpunkt, Call/Reply und Namensdienst (nhal.<name>); Empfangs-Thread beim Server, wait() beim Client im Millisekundentakt
 - `ipc.local_socket` auf Web (WebAssembly): Ein Browser kann keine lokalen Sockets öffnen
 - `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
 - `net.socket_tcp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist

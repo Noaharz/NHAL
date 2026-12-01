@@ -36,6 +36,7 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | `uname`, `sysconf(_SC_PAGESIZE, _SC_NPROCESSORS_ONLN, _SC_PHYS_PAGES)` (ab Xernel 0.32.0) | `sys.info` über das POSIX-Backend; CPU-Name aus `uname.version` |
 | Dateien in xlibc (`open`, `pread`, `pwrite`, `stat`, `opendir` …, ab 0.33.0) | `fs.file` über das POSIX-Backend. Flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein `rename` |
 | `pthread.h`, `nanosleep` (ab 0.36.0) | `thread.basic`, `thread.scheduler`, `fs.async_read`, `fs.async_write`. Höchstens 16 Threads je Prozess, alle auf einer CPU; Zeitlimits bis zu einem Timer-Tick (16 ms) länger als verlangt |
+| `<xernel/ipc.h>`: Endpunkte, Call/Reply, Marken, Namensdienst | `ipc.local_socket` (eigenes Backend): Server mit Endpunkt und Empfangs-Thread unter `nhal.<name>`, Client holt und schickt Daten per Call (104 Bytes je Nachricht), Puffer 64 KiB je Richtung. `wait()` beim Client fragt im Millisekundentakt. Ein Endpunkt je Prozess, der bleibt (Xernel gibt Endpunkte nicht frei); Namen abgestürzter Server bleiben belegt; höchstens 16 Server und 64 Verbindungen je Prozess |
 | `<xernel/crashd.h>` (ab 0.35.0) | `sys.crash_report` (eigenes Backend): Berichte von crashd in `/var/crash/<app>-<pid>.txt`, ohne Stack-Abzug; überleben keinen Neustart |
 
 ## Tests in QEMU
@@ -49,12 +50,14 @@ echte init startet Namensdienst, Dateiserver und crashd, dann die App.
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `ipc.local_socket` | Xernels Kanäle sind Nachrichten (bis 104 Bytes, `call` blockiert); NHAL braucht einen Bytestrom mit Warten unter Zeitlimit | NHAL kann das auf Namensdienst + Threads aufsetzen; ein `recv` mit Zeitlimit wäre einfacher |
 | `net.*` | Der TCP/IP-Stack läuft noch in init | Netzstack-Server mit Socket-API in xlibc |
 | Fenster, Grafik, Audio-Ausgabe, Gamepads | keine Treiber bzw. Server | eigene große Kapitel in Xernel |
 
 Alles nur auf x86_64; aarch64 und riscv64 haben in Xernel noch keinen Timer,
 Kontextwechsel und User-Mode.
 
-Hinweis: `printf` in xlibc kennt noch keine Gleitkomma-Formate (`%f`, `%.1f`
-werden wörtlich ausgegeben). In NHAL betrifft das nur Testausgaben.
+Hinweis: `printf` in xlibc kann Gleitkomma erst ab Xernel 0.37.0; davor
+werden `%f`, `%.1f` wörtlich ausgegeben. In NHAL betrifft das nur Testausgaben.
+
+Für `ipc.local_socket` würde eine Frist für CALL helfen: Dann bliebe ein
+Client nicht hängen, wenn sein Server mitten in einer Anfrage stirbt.

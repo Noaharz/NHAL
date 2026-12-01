@@ -20,8 +20,9 @@ sources = ["backends/posix/ipc/local_socket.c"]
 note = "Unix-Domain-Socket in $XDG_RUNTIME_DIR (sonst /tmp), Rechte 0600"
 
 [platforms.xernel]
-policy = "planned"
-note = "Xernel hat eigene Kanäle zwischen Prozessen; die Anbindung folgt"
+policy = "native"
+sources = ["backends/xernel/ipc/local_socket.c"]
+note = "Endpunkt, Call/Reply und Namensdienst (nhal.<name>); Empfangs-Thread beim Server, wait() beim Client im Millisekundentakt"
 
 [platforms.web]
 policy = "reject"
