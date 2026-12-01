@@ -13,9 +13,9 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `compute.tensor_basic` – Grundrechenarten auf float32-Tensoren (CPU) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
-| `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
-| `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
-| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
+| `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
+| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -29,11 +29,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
-| `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
-| `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
-| `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | abgelehnt | emuliert | extern |
+| `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
+| `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | nativ | nativ | extern |
 | `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 
@@ -49,15 +49,15 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `fs.async_read` auf macOS (Apple Silicon): genau zwei Lese-Threads, pread
 - `fs.async_read` auf Windows: genau zwei Lese-Threads, ReadFile mit Offset
 - `fs.async_read` auf Linux: genau zwei Lese-Threads, pread
-- `fs.async_read` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
+- `fs.async_read` auf Xernel: I/O-Threads über pthreads und pread aus xlibc (ab Xernel 0.36.0)
 - `fs.async_read` auf Web (WebAssembly): ohne pthreads wird in poll()/wait() gelesen, synchron aus dem virtuellen Dateisystem; URLs per fetch mit HTTP-Range
 - `fs.async_write` auf macOS (Apple Silicon): ein Schreib-Thread, pwrite/write, fsync bei SYNC
 - `fs.async_write` auf Windows: ein Schreib-Thread, WriteFile mit Offset, FlushFileBuffers bei SYNC
 - `fs.async_write` auf Linux: ein Schreib-Thread, pwrite/write, fsync bei SYNC
-- `fs.async_write` auf Xernel: Der VFS-Server von Xernel ist noch ein Platzhalter
+- `fs.async_write` auf Xernel: Schreib-Thread über pthreads und pwrite aus xlibc (ab Xernel 0.36.0); SYNC ruft fsync
 - `fs.async_write` auf Web (WebAssembly): ohne pthreads wird in poll()/wait() geschrieben, ins virtuelle Dateisystem (nicht dauerhaft)
 - `fs.file` auf Windows: Win32 mit UTF-16-Pfaden
-- `fs.file` auf Xernel: Xernel hat seit 0.33.0 Dateien (Ramdisk, POSIX-nah in xlibc); das POSIX-Backend kompiliert dagegen. Es fehlt ein Startweg, der NHAL-Tests in QEMU mit Dateiserver ausführt (XERNEL_VFS kommt vom Xernel-init)
+- `fs.file` auf Xernel: POSIX-Dateien aus xlibc (ab Xernel 0.33.0): flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein rename
 - `fs.file` auf Web (WebAssembly): virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners
 - `gfx.allocator` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
 - `gfx.allocator` auf Windows: plattformunabhängig über gfx.device (D3D12)
@@ -107,7 +107,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
 - `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
 - `sys.crash_report` auf Linux: Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)
-- `sys.crash_report` auf Xernel: braucht Signale oder Fehlerkanäle in Xernel
+- `sys.crash_report` auf Xernel: Systemdienst crashd (ab Xernel 0.35.0): Berichte in /var/crash/<app>-<pid>.txt mit Art, Adresse, ip, Code und Vektor, ohne Stack-Abzug; Ramdisk, überleben keinen Neustart
 - `sys.crash_report` auf Web (WebAssembly): window error/unhandledrejection; Bericht im virtuellen FS und im localStorage (für previous nach dem Neuladen)
 - `sys.info` auf macOS (Apple Silicon): sysctl
 - `sys.info` auf Windows: RtlGetVersion, GetNativeSystemInfo, GlobalMemoryStatusEx, GetLogicalProcessorInformationEx
@@ -122,12 +122,12 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `thread.basic` auf macOS (Apple Silicon): pthreads; Zeitlimit relativ (pthread_cond_timedwait_relative_np)
 - `thread.basic` auf Windows: Win32-Threads, SRWLOCK, CONDITION_VARIABLE; Namen über SetThreadDescription
 - `thread.basic` auf Linux: pthreads; Zeitlimit über CLOCK_MONOTONIC
-- `thread.basic` auf Xernel: braucht Threads im xlibc von Xernel
+- `thread.basic` auf Xernel: pthreads aus xlibc (ab Xernel 0.36.0): höchstens 16 Threads je Prozess, alle auf einer CPU; Thread-Namen gibt es nicht; Zeitlimits mindestens so lang wie verlangt, bis zu einem Timer-Tick (16 ms) länger
 - `thread.basic` auf Web (WebAssembly): ohne pthreads gibt es keine Threads (Worker bräuchten SharedArrayBuffer und COOP/COEP)
 - `thread.scheduler` auf macOS (Apple Silicon): Worker-Threads: Kerne - 1
 - `thread.scheduler` auf Windows: Worker-Threads: Kerne - 1
 - `thread.scheduler` auf Linux: Worker-Threads: Kerne - 1
-- `thread.scheduler` auf Xernel: Xernel hat noch keine Threads, nur Prozesse
+- `thread.scheduler` auf Xernel: pthreads aus xlibc (ab Xernel 0.36.0); eine CPU, Aufgaben laufen also verzahnt, nicht parallel
 - `thread.scheduler` auf Web (WebAssembly): ohne pthreads laufen Aufgaben sofort im aufrufenden Thread
 - `time.monotonic` auf macOS (Apple Silicon): CLOCK_UPTIME_RAW, pausiert im Ruhezustand
 - `time.monotonic` auf Windows: QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert

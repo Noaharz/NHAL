@@ -1,6 +1,6 @@
 /*
  * Dünne Thread-Schicht für Backends (intern): Mutex, Bedingungsvariable,
- * Thread, Anzahl Kerne. POSIX (pthreads) und Windows.
+ * Thread, Anzahl Kerne. POSIX (pthreads, auch Xernel ab 0.36.0) und Windows.
  *
  * NHAL_THREADS_INLINE ist gesetzt, wenn es keine Threads gibt (Web ohne
  * pthreads). Features laufen dann im aufrufenden Thread und melden das als
@@ -8,6 +8,8 @@
  */
 #ifndef NHAL_COMMON_THREADS_H
 #define NHAL_COMMON_THREADS_H
+
+#include "nhal/nhal_core.h" /* NHAL_PLATFORM_* */
 
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 #define NHAL_THREADS_INLINE 1
@@ -88,7 +90,11 @@ static inline void nhal_cond_wait(nhal_cond* c, nhal_mutex* m) { pthread_cond_wa
 /* Wartet höchstens timeout_ns; Aufwachen ohne Grund ist möglich (Bedingung neu prüfen). */
 static inline void nhal_cond_wait_ns(nhal_cond* c, nhal_mutex* m, unsigned long long timeout_ns) {
     struct timespec ts;
+#if defined(NHAL_PLATFORM_XERNEL)
+    clock_gettime(CLOCK_MONOTONIC, &ts); /* xlibc misst abstime auf der monotonen Uhr (es gibt keine Wanduhr) */
+#else
     timespec_get(&ts, TIME_UTC); /* C11, auch mit -std=c11 ohne POSIX-Makros */
+#endif
     if (timeout_ns > 86400ull * 1000000000ull) timeout_ns = 86400ull * 1000000000ull; /* höchstens ein Tag am Stück */
     const unsigned long long ns = (unsigned long long)ts.tv_nsec + timeout_ns % 1000000000ull;
     ts.tv_sec += (time_t)(timeout_ns / 1000000000ull + ns / 1000000000ull);

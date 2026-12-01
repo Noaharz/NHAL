@@ -18,7 +18,11 @@ static uint64_t g_ids[4];
 
 static uint64_t now_ns(void) {
     struct timespec ts;
+#if defined(NHAL_PLATFORM_XERNEL)
+    clock_gettime(CLOCK_MONOTONIC, &ts); /* xlibc hat keine Wanduhr */
+#else
     timespec_get(&ts, TIME_UTC);
+#endif
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 

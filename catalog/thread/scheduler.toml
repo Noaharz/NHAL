@@ -20,8 +20,9 @@ sources = ["backends/common/thread/scheduler.c"]
 note = "Worker-Threads: Kerne - 1"
 
 [platforms.xernel]
-policy = "reject"
-note = "Xernel hat noch keine Threads, nur Prozesse"
+policy = "native"
+sources = ["backends/common/thread/scheduler.c"]
+note = "pthreads aus xlibc (ab Xernel 0.36.0); eine CPU, Aufgaben laufen also verzahnt, nicht parallel"
 
 [platforms.web]
 policy = "emulated"

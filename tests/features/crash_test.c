@@ -5,6 +5,9 @@
  * Der Elternprozess findet den Bericht über previous().
  * Windows: Der Test startet sich selbst als Kindprozess (--kind), der mit
  * einer Zugriffsverletzung abstürzt; der frühere Filter endet mit Code 42.
+ * Xernel: Das Programm läuft zweimal in derselben Sitzung (die Ramdisk bleibt).
+ * Lauf 1 legt eine Marke an und stürzt ab; crashd schreibt den Bericht. Lauf 2
+ * findet ihn über previous() und prüft ihn.
  * Web: Bericht von Hand und über ein simuliertes Fehlerereignis.
  */
 #include "nhal/features/sys/crash_report.h"
@@ -17,7 +20,9 @@
 #else
 #include <dirent.h>
 #endif
+#if !defined(NHAL_PLATFORM_XERNEL)
 #include <signal.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -27,7 +32,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#elif !defined(_WIN32)
+#elif !defined(_WIN32) && !defined(NHAL_PLATFORM_XERNEL)
 #include <sys/wait.h>
 #endif
 
@@ -91,7 +96,7 @@ static LONG WINAPI earlier_filter(EXCEPTION_POINTERS* ep) {
     (void)ep;
     ExitProcess(42);
 }
-#elif !defined(__EMSCRIPTEN__)
+#elif !defined(__EMSCRIPTEN__) && !defined(NHAL_PLATFORM_XERNEL)
 static void earlier_handler(int sig) {
     (void)sig;
     _exit(42);
@@ -108,7 +113,59 @@ static nhal_context* start(void) {
     return ctx;
 }
 
+#if defined(NHAL_PLATFORM_XERNEL)
+#define MARK DIR_NAME "/lauf1"
+
+static int xernel_main(void) {
+    const nhal_crash_desc desc = { DIR_NAME, "crash-test", "1.2" };
+    struct stat st;
+    if (stat(MARK, &st) != 0) { /* Lauf 1: Marke setzen, anmelden, abstürzen */
+        cleanup();
+        mkdir(DIR_NAME, 0700);
+        FILE* f = fopen(MARK, "w");
+        if (f) fclose(f);
+        start();
+        if (!C || C->install(&desc).code != NHAL_OK) {
+            printf("crash_test: Lauf 1 – install fehlgeschlagen\n");
+            return 3;
+        }
+        printf("crash_test: Lauf 1 stürzt jetzt absichtlich ab\n");
+        *(volatile int*)(uintptr_t)8 = 1;
+        return 4; /* nie erreicht */
+    }
+    nhal_context* ctx = start(); /* Lauf 2 */
+    if (!C) return check_report("crash_test");
+    char path[512], own[512];
+    CHECK(C->previous(path, sizeof path).code == NHAL_ERR_UNAVAILABLE); /* ohne install */
+    CHECK_OK(C->install(&desc));
+    nhal_status s = C->previous(path, sizeof path);
+    for (int i = 0; i < 40 && s.code == NHAL_ERR_NOT_FOUND; ++i) { /* crashd schreibt asynchron */
+        usleep(50000);
+        s = C->previous(path, sizeof path);
+    }
+    CHECK_OK(s);
+    if (!s.code) {
+        CHECK(file_contains(path, "app: crash-test") && file_contains(path, "version: 1.2"));
+        CHECK(file_contains(path, "kind: page_fault"));
+        printf("crash_test: Bericht des abgestürzten Laufs gefunden (%s)\n", path);
+        remove(path);
+    }
+    CHECK_OK(C->write_report("Testgrund", own, sizeof own));
+    CHECK(file_contains(own, "grund: Testgrund"));
+    CHECK(C->previous(path, sizeof path).code == NHAL_ERR_NOT_FOUND); /* eigener Bericht zählt nicht */
+    C->uninstall();
+    nhal_shutdown(ctx);
+    cleanup();
+    return check_report("crash_test");
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(NHAL_PLATFORM_XERNEL)
+    (void)argc;
+    (void)argv;
+    return xernel_main();
+#else
 #if defined(_WIN32)
     if (argc > 1 && !strcmp(argv[1], "--kind")) {
         const nhal_crash_desc kd = { DIR_NAME, "crash-test", "1.2" };
@@ -201,4 +258,5 @@ int main(int argc, char** argv) {
     nhal_shutdown(ctx);
     cleanup();
     return check_report("crash_test");
+#endif
 }

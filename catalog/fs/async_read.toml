@@ -20,8 +20,9 @@ sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", 
 note = "genau zwei Lese-Threads, pread"
 
 [platforms.xernel]
-policy = "reject"
-note = "Der VFS-Server von Xernel ist noch ein Platzhalter"
+policy = "native"
+sources = ["backends/common/fs/async_read.c", "backends/common/fs/io_engine.c", "backends/posix/fs/read_range.c"]
+note = "I/O-Threads über pthreads und pread aus xlibc (ab Xernel 0.36.0)"
 
 [platforms.web]
 policy = "emulated"

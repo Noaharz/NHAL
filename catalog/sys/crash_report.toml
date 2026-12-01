@@ -20,8 +20,9 @@ sources = ["backends/posix/sys/crash_report.c"]
 note = "Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)"
 
 [platforms.xernel]
-policy = "planned"
-note = "braucht Signale oder Fehlerkanäle in Xernel"
+policy = "native"
+sources = ["backends/xernel/sys/crash_report.c"]
+note = "Systemdienst crashd (ab Xernel 0.35.0): Berichte in /var/crash/<app>-<pid>.txt mit Art, Adresse, ip, Code und Vektor, ohne Stack-Abzug; Ramdisk, überleben keinen Neustart"
 
 [platforms.web]
 policy = "native"

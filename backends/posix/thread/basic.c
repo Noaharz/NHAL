@@ -1,5 +1,6 @@
 /*
- * thread.basic – POSIX (pthreads). macOS und Linux.
+ * thread.basic – POSIX (pthreads). macOS, Linux und Xernel (ab 0.36.0; dort
+ * höchstens 16 Threads je Prozess, alle auf einer CPU, keine Thread-Namen).
  */
 #if defined(__linux__)
 #define _GNU_SOURCE
@@ -17,6 +18,10 @@
 
 #if defined(__linux__)
 #include <sys/syscall.h>
+#endif
+
+#ifndef EINTR
+#define EINTR (-4) /* libc ohne Signale (Xernel): kommt nie vor */
 #endif
 
 static const nhal_allocator* g_alloc;
@@ -178,8 +183,8 @@ static nhal_status cv_create(nhal_os_cond** out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
     *out = (nhal_os_cond*)zalloc(sizeof **out);
     if (!*out) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Bedingung");
-#if defined(__APPLE__)
-    pthread_cond_init(&(*out)->c, NULL);
+#if defined(__APPLE__) || defined(NHAL_PLATFORM_XERNEL)
+    pthread_cond_init(&(*out)->c, NULL); /* Xernel: timedwait misst ohnehin auf CLOCK_MONOTONIC */
 #else
     pthread_condattr_t a;
     pthread_condattr_init(&a);

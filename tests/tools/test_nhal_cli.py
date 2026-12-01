@@ -32,25 +32,25 @@ class NhalCliTest(unittest.TestCase):
         self.assertIn("web", r.stdout)
 
     def test_check_all_reports_missing_on_xernel(self):
-        r = run("check", "--all", "--features", "fs.file")  # VFS fehlt auf Xernel noch
+        r = run("check", "--all", "--features", "window.basic")  # Fenster fehlen auf Xernel noch
         self.assertEqual(r.returncode, 1)
         self.assertIn("xernel", r.stderr)
         self.assertIn("FEHLT", r.stdout)
         self.assertIn("extern", r.stdout)   # console
 
     def test_xernel_memory_features(self):
-        r = run("check", "--xernel", "--features", "mem.pool,mem.frame,time.monotonic")
+        r = run("check", "--xernel", "--features", "mem.pool,mem.frame,time.monotonic,fs.file,thread.basic")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("nativ", r.stdout)
 
     def test_xernel_reports_reasons(self):
-        r = run("check", "--xernel", "--features", "fs.file,thread.scheduler")
+        r = run("check", "--xernel", "--features", "window.basic,gfx.device")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("VFS", r.stdout)
-        self.assertIn("Threads", r.stdout)
+        self.assertIn("Fenster-Server", r.stdout)
+        self.assertIn("GPU-Treiber", r.stdout)
 
     def test_optional_is_not_fatal(self):
-        r = run("check", "--xernel", "--optional", "fs.file")
+        r = run("check", "--xernel", "--optional", "window.basic")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("weggelassen", r.stdout)
 

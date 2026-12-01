@@ -34,15 +34,24 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | – | `mem.pool`, `mem.frame`, `audio.mixer`, `audio.decode`, `input.state`, `input.actions`, `compute.tensor_basic` (plattformunabhängig, laufen nativ) |
 | `clock_gettime(CLOCK_MONOTONIC)`, `clock_getres` (ab Xernel 0.31.0, `SYS_CLOCK_NS`) | `time.monotonic` über das POSIX-Backend; in QEMU 17 ns Auflösung. Xernel kennt keinen Ruhezustand, die Uhr läuft durch |
 | `uname`, `sysconf(_SC_PAGESIZE, _SC_NPROCESSORS_ONLN, _SC_PHYS_PAGES)` (ab Xernel 0.32.0) | `sys.info` über das POSIX-Backend; CPU-Name aus `uname.version` |
+| Dateien in xlibc (`open`, `pread`, `pwrite`, `stat`, `opendir` …, ab 0.33.0) | `fs.file` über das POSIX-Backend. Flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein `rename` |
+| `pthread.h`, `nanosleep` (ab 0.36.0) | `thread.basic`, `thread.scheduler`, `fs.async_read`, `fs.async_write`. Höchstens 16 Threads je Prozess, alle auf einer CPU; Zeitlimits bis zu einem Timer-Tick (16 ms) länger als verlangt |
+| `<xernel/crashd.h>` (ab 0.35.0) | `sys.crash_report` (eigenes Backend): Berichte von crashd in `/var/crash/<app>-<pid>.txt`, ohne Stack-Abzug; überleben keinen Neustart |
+
+## Tests in QEMU
+
+`tools/xernel_qemu.py` startet jedes Testprogramm als App unter dem vollen
+System (`cargo run --package xtask --release -- run --test --app <elf>`): das
+echte init startet Namensdienst, Dateiserver und crashd, dann die App.
+`crash_test` läuft zweimal in derselben Sitzung (Lauf 1 stürzt absichtlich ab).
 
 ## Was noch fehlt (und warum)
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `fs.file` | Dateien gibt es seit Xernel 0.33.0, das POSIX-Backend kompiliert dagegen. Tests laufen aber als `init` (`cargo xtask run --init`), und dann startet kein Dateiserver | Ein Startweg wie `cargo xtask run --app <elf>`: das echte init startet `vfs.elf`, spawnt das Programm mit `XERNEL_VFS`, gibt den Exit-Status aus |
-| `fs.async_read`, `fs.async_write` | brauchen I/O-Threads | Threads (Stufe 5) |
-| `sys.crash_report` | Der Fehlerkanal (0.32.0) braucht einen Supervisor; eine App kann sich nicht selbst anmelden. Rohe Syscalls will NHAL nicht nutzen | C-API `<xernel/fault.h>` und eine Selbstanmeldung bzw. ein Dienst für Berichte |
-| `thread.scheduler` | Ein Thread pro Prozess | Threads im selben Adressraum (dann ein Backend auf Basis der Xernel-Threads) |
+| `ipc.local_socket` | Xernels Kanäle sind Nachrichten (bis 104 Bytes, `call` blockiert); NHAL braucht einen Bytestrom mit Warten unter Zeitlimit | NHAL kann das auf Namensdienst + Threads aufsetzen; ein `recv` mit Zeitlimit wäre einfacher |
+| `net.*` | Der TCP/IP-Stack läuft noch in init | Netzstack-Server mit Socket-API in xlibc |
+| Fenster, Grafik, Audio-Ausgabe, Gamepads | keine Treiber bzw. Server | eigene große Kapitel in Xernel |
 
-Sobald xlibc das anbietet, nutzen die Features einfach das POSIX-Backend.
-Im Katalog wird dann aus `reject` ein `native`.
+Alles nur auf x86_64; aarch64 und riscv64 haben in Xernel noch keinen Timer,
+Kontextwechsel und User-Mode.

@@ -18,8 +18,9 @@ policy = "native"
 sources = ["backends/posix/fs/file.c"]
 
 [platforms.xernel]
-policy = "planned"
-note = "Xernel hat seit 0.33.0 Dateien (Ramdisk, POSIX-nah in xlibc); das POSIX-Backend kompiliert dagegen. Es fehlt ein Startweg, der NHAL-Tests in QEMU mit Dateiserver ausführt (XERNEL_VFS kommt vom Xernel-init)"
+policy = "native"
+sources = ["backends/posix/fs/file.c"]
+note = "POSIX-Dateien aus xlibc (ab Xernel 0.33.0): flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein rename"
 
 [platforms.web]
 policy = "native"

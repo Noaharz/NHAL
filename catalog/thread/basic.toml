@@ -20,8 +20,9 @@ sources = ["backends/posix/thread/basic.c"]
 note = "pthreads; Zeitlimit über CLOCK_MONOTONIC"
 
 [platforms.xernel]
-policy = "planned"
-note = "braucht Threads im xlibc von Xernel"
+policy = "native"
+sources = ["backends/posix/thread/basic.c"]
+note = "pthreads aus xlibc (ab Xernel 0.36.0): höchstens 16 Threads je Prozess, alle auf einer CPU; Thread-Namen gibt es nicht; Zeitlimits mindestens so lang wie verlangt, bis zu einem Timer-Tick (16 ms) länger"
 
 [platforms.web]
 policy = "reject"

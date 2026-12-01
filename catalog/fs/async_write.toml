@@ -20,8 +20,9 @@ sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c",
 note = "ein Schreib-Thread, pwrite/write, fsync bei SYNC"
 
 [platforms.xernel]
-policy = "reject"
-note = "Der VFS-Server von Xernel ist noch ein Platzhalter"
+policy = "native"
+sources = ["backends/common/fs/async_write.c", "backends/common/fs/io_engine.c", "backends/posix/fs/write_range.c"]
+note = "Schreib-Thread über pthreads und pwrite aus xlibc (ab Xernel 0.36.0); SYNC ruft fsync"
 
 [platforms.web]
 policy = "emulated"
