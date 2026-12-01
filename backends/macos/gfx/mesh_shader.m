@@ -48,7 +48,10 @@ static nhal_status mesh_pipeline_create(const nhal_gfx_mesh_pipeline_desc* d, nh
             if (!pd.fragmentFunction) return nhal_status_error(NHAL_ERR_NOT_FOUND, "fragment_entry fehlt im Shader");
         }
         for (uint32_t i = 0; i < d->color_count; ++i) nhal_mtl_configure_color(pd.colorAttachments[i], &d->colors[i]);
-        if (d->depth_format != NHAL_GFX_FORMAT_NONE) pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        if (d->depth_format != NHAL_GFX_FORMAT_NONE) {
+            pd.depthAttachmentPixelFormat = nhal_mtl_pixel_format(d->depth_format);
+            if (nhal_gfx_has_stencil(d->depth_format)) pd.stencilAttachmentPixelFormat = pd.depthAttachmentPixelFormat;
+        }
         pd.rasterSampleCount = shape.samples;
 
         NSError* err = nil;

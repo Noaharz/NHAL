@@ -245,7 +245,7 @@ static nhal_status make_builtin_font(nhal_gfx2d_batch* b) {
         b->builtin_glyphs[i] = (nhal_gfx2d_glyph){ nhal_font5x8[i].codepoint, (uint16_t)cx, (uint16_t)cy, 5, 8, 0, 0, 6 };
     }
     const nhal_gfx_texture_desc td = { w, h, NHAL_GFX_FORMAT_RGBA8_UNORM,
-                                       NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST, 1 };
+                                       NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST, 1, 1, 1, NHAL_GFX_DIM_2D };
     nhal_status s = G->texture_create(&td, &b->font_texture);
     if (!s.code) s = G->texture_write(b->font_texture, px, w * 4u);
     zfree(px, bytes);
@@ -298,8 +298,8 @@ static nhal_status batch_create(const nhal_gfx_device_v2* G, const nhal_gfx2d_de
         { { NHAL_GFX_VERTEX_FLOAT32X2, 0, 0 }, { NHAL_GFX_VERTEX_FLOAT32X2, 8, 1 }, { NHAL_GFX_VERTEX_UNORM8X4, 16, 2 } },
     };
     const nhal_gfx_binding_desc bind[2] = {
-        { 0, NHAL_GFX_BIND_SAMPLED_TEXTURE, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE },
-        { 1, NHAL_GFX_BIND_SAMPLER, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE },
+        { 0, NHAL_GFX_BIND_SAMPLED_TEXTURE, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_2D },
+        { 1, NHAL_GFX_BIND_SAMPLER, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT },
     };
     nhal_gfx_render_pipeline_desc pd;
     memset(&pd, 0, sizeof pd);
@@ -313,11 +313,11 @@ static nhal_status batch_create(const nhal_gfx_device_v2* G, const nhal_gfx2d_de
     pd.color_count = 1;
     pd.colors[0] = (nhal_gfx_color_target){ d->color_format, NHAL_GFX_BLEND_ALPHA, 0 };
     pd.sample_count = d->sample_count;
-    const nhal_gfx_sampler_desc smp = { d->filter, NHAL_GFX_ADDRESS_CLAMP };
+    const nhal_gfx_sampler_desc smp = { d->filter, NHAL_GFX_ADDRESS_CLAMP, NHAL_GFX_MIP_NONE, false, NHAL_GFX_COMPARE_LESS };
     const nhal_gfx_buffer_desc vb = { (uint64_t)b->desc.max_vertices * sizeof(nhal_gfx2d_vertex),
                                       NHAL_GFX_BUFFER_VERTEX | NHAL_GFX_BUFFER_COPY_DST };
     const nhal_gfx_buffer_desc ib = { (uint64_t)b->desc.max_indices * 4u, NHAL_GFX_BUFFER_INDEX | NHAL_GFX_BUFFER_COPY_DST };
-    const nhal_gfx_texture_desc wd = { 1, 1, NHAL_GFX_FORMAT_RGBA8_UNORM, NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST, 1 };
+    const nhal_gfx_texture_desc wd = { 1, 1, NHAL_GFX_FORMAT_RGBA8_UNORM, NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST, 1, 1, 1, NHAL_GFX_DIM_2D };
     const uint32_t white = NHAL_GFX2D_WHITE;
     if ((s = G->shader_create(&sd, &b->shader)).code == NHAL_OK) {
         pd.shader = b->shader;

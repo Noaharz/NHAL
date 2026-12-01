@@ -84,9 +84,60 @@
  *   (info().blocking_wait = false); dort completed() pro Frame prüfen.
  *
  * Barrieren:
- *   Gibt es nicht als Funktion. Metal (verfolgte Ressourcen) und WebGPU fügen
- *   sie selbst zwischen Passes und Kopien ein. Innerhalb eines Passes darf eine
- *   Ressource nicht zugleich geschrieben und anderswo gelesen werden.
+ *   NHAL setzt sie selbst: zwischen Passes und Kopien und nach jedem Dispatch.
+ *   Innerhalb eines Passes darf eine Ressource nicht zugleich geschrieben und
+ *   anderswo gelesen werden. Ein Compute-Pass mit manual_barriers lässt die
+ *   Barriere nach jedem Dispatch weg; dann stehen sie dort, wo pass_barrier()
+ *   gerufen wird (Dispatches ohne Barriere dazwischen dürfen gleichzeitig
+ *   laufen). WebGPU ordnet Dispatches immer selbst; dort ist pass_barrier()
+ *   ohne Wirkung.
+ *
+ * Mip-Stufen, Array-Layer, Cubemaps und Views:
+ *   texture_desc.mip_levels (bis 1 + log2 der größten Kante), array_layers
+ *   (bis 256) und dimension (2D, 2D_ARRAY, CUBE mit 6 Layern) legen den
+ *   Aufbau fest. texture_write() schreibt Stufe 0 von Layer 0,
+ *   texture_write_level() eine beliebige Stufe eines Layers. Mip-Stufen
+ *   erzeugt NHAL nicht selbst.
+ *   texture_view_create() zeigt auf einen Ausschnitt (Stufen, Layer), mit
+ *   anderer Dimension (z. B. Cube über 6 Layer) oder als sRGB-/UNORM-
+ *   Gegenstück des Formats. Eine View ist ein nhal_gfx_texture und geht überall,
+ *   wo eine Textur geht: als Bindung, als Render- oder Tiefenziel (dann genau
+ *   eine Stufe und ein Layer) und als Quelle von copy_texture_to_buffer (dann
+ *   ebenso). Views mit texture_destroy() freigeben, bevor die Textur geht.
+ *   Im Shader passt der Typ zur Dimension der Bindung (binding.dimension):
+ *     WGSL texture_2d / texture_2d_array / texture_cube, MSL texture2d /
+ *     texture2d_array / texturecube, GLSL texture2D / texture2DArray /
+ *     textureCube, HLSL Texture2D / Texture2DArray / TextureCube.
+ *
+ * Tiefe und Stencil:
+ *   Formate DEPTH16_UNORM, DEPTH32_FLOAT und DEPTH24_STENCIL8 (mindestens 24
+ *   Bit Tiefe und 8 Bit Stencil; Metal nimmt 32 Bit Tiefe). Stencil-Test und
+ *   Depth-Bias stehen in der Render-Pipeline, der Referenzwert kommt aus
+ *   pass_set_stencil_reference(). Tiefentexturen mit Usage SAMPLED lassen sich
+ *   als DEPTH_TEXTURE binden und mit einem Vergleichs-Sampler
+ *   (sampler_desc.compare_enable, Bindung COMPARISON_SAMPLER) lesen, etwa für
+ *   Schattenkarten:
+ *     WGSL texture_depth_2d + sampler_comparison, MSL depth2d<float> +
+ *     sampler, GLSL texture2D + samplerShadow, HLSL Texture2D +
+ *     SamplerComparisonState.
+ *
+ * Fences:
+ *   Ein Fence wird mit commands_signal_fence() an eine Befehlsliste gehängt
+ *   und gilt als erreicht, sobald die GPU diese Liste fertig hat
+ *   (fence_status, fence_wait). fence_reset() macht ihn wieder unerreicht.
+ *   Fences und Seriennummern messen dasselbe; Fences lassen sich nur bequemer
+ *   weiterreichen.
+ *
+ * Gruppen-Pools:
+ *   Gruppen mit group_desc.pool gehören dem Pool: group_pool_reset() gibt alle
+ *   auf einmal frei (etwa pro Frame), group_destroy() ignoriert sie. Ein Pool
+ *   fasst höchstens max_groups Gruppen. Freigaben warten wie sonst, bis die GPU
+ *   die Gruppen nicht mehr braucht.
+ *
+ * Oberflächen mit Tiefe und sRGB:
+ *   surface_configure_ex() legt zusätzlich fest, ob die Oberfläche sRGB ist
+ *   (surface_format() meldet dann *_SRGB) und welches Tiefenformat NHAL
+ *   passend zur Größe mitführt (surface_depth(); bei jeder Größenänderung neu).
  *
  * Speicher (Unterschied wird beschrieben, nicht versteckt):
  *   info().unified_memory: CPU und GPU teilen sich den Speicher (Apple Silicon).
@@ -160,6 +211,7 @@ extern "C" {
 #define NHAL_GFX_MAX_VERTEX_BUFFERS 4u
 #define NHAL_GFX_MAX_VERTEX_ATTRIBUTES 8u
 #define NHAL_GFX_MAX_QUERIES 4096u
+#define NHAL_GFX_MAX_FENCES 8u          /* je Befehlsliste */
 #define NHAL_GFX_MSL_VERTEX_BUFFER_BASE 16u
 #define NHAL_GFX_MSL_CONSTANTS_BUFFER 30u
 #define NHAL_GFX_WAIT_FOREVER UINT64_MAX
@@ -175,6 +227,8 @@ typedef struct nhal_gfx_query_set nhal_gfx_query_set;
 typedef struct nhal_gfx_commands nhal_gfx_commands;
 typedef struct nhal_gfx_pass nhal_gfx_pass;
 typedef struct nhal_gfx_surface nhal_gfx_surface;
+typedef struct nhal_gfx_fence nhal_gfx_fence;
+typedef struct nhal_gfx_group_pool nhal_gfx_group_pool;
 
 typedef enum nhal_gfx_shader_language {
     NHAL_GFX_SHADER_MSL = 1,
@@ -210,7 +264,9 @@ typedef enum nhal_gfx_format {
     NHAL_GFX_FORMAT_RG32_FLOAT,
     NHAL_GFX_FORMAT_RGBA16_FLOAT,
     NHAL_GFX_FORMAT_RGBA32_FLOAT,
-    NHAL_GFX_FORMAT_DEPTH32_FLOAT
+    NHAL_GFX_FORMAT_DEPTH32_FLOAT,
+    NHAL_GFX_FORMAT_DEPTH16_UNORM,
+    NHAL_GFX_FORMAT_DEPTH24_STENCIL8 /* mindestens 24 Bit Tiefe + 8 Bit Stencil */
 } nhal_gfx_format;
 
 typedef enum nhal_gfx_vertex_format {
@@ -254,19 +310,61 @@ enum {
     NHAL_GFX_TEXTURE_COPY_DST = 1u << 4
 };
 
+/* DEFAULT: bei Texturen 2D; bei Views und Bindungen wie die Textur bzw. 2D. */
+typedef enum nhal_gfx_dimension {
+    NHAL_GFX_DIM_DEFAULT = 0,
+    NHAL_GFX_DIM_2D,
+    NHAL_GFX_DIM_2D_ARRAY,
+    NHAL_GFX_DIM_CUBE /* 6 Layer: +X, −X, +Y, −Y, +Z, −Z */
+} nhal_gfx_dimension;
+
+#define NHAL_GFX_MAX_ARRAY_LAYERS 256u
+
 typedef struct nhal_gfx_texture_desc {
     uint32_t width, height;
     nhal_gfx_format format;
     uint32_t usage;        /* NHAL_GFX_TEXTURE_* */
     uint32_t sample_count; /* 0 oder 1 = ohne MSAA; 4 = MSAA (nur RENDER_TARGET) */
+    uint32_t mip_levels;   /* 0 oder 1 = eine Stufe */
+    uint32_t array_layers; /* 0 oder 1 = ein Layer; CUBE: 0 oder 6 */
+    nhal_gfx_dimension dimension; /* DEFAULT = 2D; 2D_ARRAY; CUBE (quadratisch) */
 } nhal_gfx_texture_desc;
+
+/* Ausschnitt einer Textur; 0 bei den Anzahlen = bis zum Ende. */
+typedef struct nhal_gfx_view_desc {
+    nhal_gfx_format format; /* NONE = wie die Textur; sonst nur das sRGB-/UNORM-Gegenstück */
+    nhal_gfx_dimension dimension; /* DEFAULT: wie die Textur, bei genau einem Layer 2D */
+    uint32_t base_mip, mip_count;
+    uint32_t base_layer, layer_count;
+} nhal_gfx_view_desc;
 
 typedef enum nhal_gfx_filter { NHAL_GFX_FILTER_NEAREST = 0, NHAL_GFX_FILTER_LINEAR = 1 } nhal_gfx_filter;
 typedef enum nhal_gfx_address { NHAL_GFX_ADDRESS_CLAMP = 0, NHAL_GFX_ADDRESS_REPEAT = 1 } nhal_gfx_address;
+/* NONE: nur die erste Stufe (der View); NEAREST/LINEAR: zwischen den Stufen. */
+typedef enum nhal_gfx_mip_filter {
+    NHAL_GFX_MIP_NONE = 0,
+    NHAL_GFX_MIP_NEAREST,
+    NHAL_GFX_MIP_LINEAR
+} nhal_gfx_mip_filter;
+
+/* Vergleich für Tiefe, Stencil und Vergleichs-Sampler; LESS ist der Standard (0). */
+typedef enum nhal_gfx_compare {
+    NHAL_GFX_COMPARE_LESS = 0,
+    NHAL_GFX_COMPARE_LESS_EQUAL,
+    NHAL_GFX_COMPARE_GREATER,
+    NHAL_GFX_COMPARE_GREATER_EQUAL,
+    NHAL_GFX_COMPARE_EQUAL,
+    NHAL_GFX_COMPARE_NOT_EQUAL,
+    NHAL_GFX_COMPARE_ALWAYS,
+    NHAL_GFX_COMPARE_NEVER
+} nhal_gfx_compare;
 
 typedef struct nhal_gfx_sampler_desc {
     nhal_gfx_filter filter;
     nhal_gfx_address address;
+    nhal_gfx_mip_filter mip_filter;
+    bool compare_enable;     /* Vergleichs-Sampler (Bindung COMPARISON_SAMPLER) */
+    nhal_gfx_compare compare; /* nur mit compare_enable: Ergebnis = Referenz <compare> Tiefe */
 } nhal_gfx_sampler_desc;
 
 /* ── Shader und Bindungen ──────────────────────────────────────────────── */
@@ -287,7 +385,9 @@ typedef enum nhal_gfx_binding_kind {
     NHAL_GFX_BIND_SAMPLED_TEXTURE,     /* float, 2D */
     NHAL_GFX_BIND_STORAGE_TEXTURE,     /* nur schreiben, 2D */
     NHAL_GFX_BIND_SAMPLER,
-    NHAL_GFX_BIND_ACCELERATION_STRUCTURE /* TLAS, nur Slot-Bindung und nur mit gfx.raytracing */
+    NHAL_GFX_BIND_ACCELERATION_STRUCTURE, /* TLAS, nur Slot-Bindung und nur mit gfx.raytracing */
+    NHAL_GFX_BIND_DEPTH_TEXTURE,          /* Tiefentextur mit Usage SAMPLED (nur Vertex/Fragment/Compute) */
+    NHAL_GFX_BIND_COMPARISON_SAMPLER      /* Sampler mit compare_enable */
 } nhal_gfx_binding_kind;
 
 enum {
@@ -303,6 +403,7 @@ typedef struct nhal_gfx_binding_desc {
     nhal_gfx_binding_kind kind;
     uint32_t stages;              /* NHAL_GFX_STAGE_* */
     nhal_gfx_format storage_format; /* nur STORAGE_TEXTURE */
+    nhal_gfx_dimension dimension;   /* SAMPLED_/DEPTH_TEXTURE: DEFAULT = 2D, 2D_ARRAY, CUBE */
 } nhal_gfx_binding_desc;
 
 typedef struct nhal_gfx_group_layout_desc {
@@ -324,7 +425,12 @@ typedef struct nhal_gfx_group_desc {
     const nhal_gfx_group_layout* layout;
     uint32_t entry_count;
     const nhal_gfx_group_entry* entries;
+    nhal_gfx_group_pool* pool; /* NULL = einzeln freigeben */
 } nhal_gfx_group_desc;
+
+typedef struct nhal_gfx_group_pool_desc {
+    uint32_t max_groups;
+} nhal_gfx_group_pool_desc;
 
 /* ── Pipelines ─────────────────────────────────────────────────────────── */
 
@@ -373,17 +479,24 @@ typedef struct nhal_gfx_color_target {
     uint32_t write_mask; /* NHAL_GFX_WRITE_*; 0 = alle Kanäle */
 } nhal_gfx_color_target;
 
-/* Vergleich für den Tiefentest; LESS ist der Standard (0). */
-typedef enum nhal_gfx_compare {
-    NHAL_GFX_COMPARE_LESS = 0,
-    NHAL_GFX_COMPARE_LESS_EQUAL,
-    NHAL_GFX_COMPARE_GREATER,
-    NHAL_GFX_COMPARE_GREATER_EQUAL,
-    NHAL_GFX_COMPARE_EQUAL,
-    NHAL_GFX_COMPARE_NOT_EQUAL,
-    NHAL_GFX_COMPARE_ALWAYS,
-    NHAL_GFX_COMPARE_NEVER
-} nhal_gfx_compare;
+typedef enum nhal_gfx_stencil_op {
+    NHAL_GFX_STENCIL_KEEP = 0,
+    NHAL_GFX_STENCIL_ZERO,
+    NHAL_GFX_STENCIL_REPLACE,
+    NHAL_GFX_STENCIL_INVERT,
+    NHAL_GFX_STENCIL_INCREMENT_CLAMP,
+    NHAL_GFX_STENCIL_DECREMENT_CLAMP,
+    NHAL_GFX_STENCIL_INCREMENT_WRAP,
+    NHAL_GFX_STENCIL_DECREMENT_WRAP
+} nhal_gfx_stencil_op;
+
+/* Stencil einer Seite. compare explizit setzen (0 wäre LESS). */
+typedef struct nhal_gfx_stencil_face {
+    nhal_gfx_compare compare;
+    nhal_gfx_stencil_op fail_op;       /* Stencil-Test fällt durch */
+    nhal_gfx_stencil_op depth_fail_op; /* Stencil besteht, Tiefe nicht */
+    nhal_gfx_stencil_op pass_op;       /* beide bestehen */
+} nhal_gfx_stencil_face;
 
 typedef struct nhal_gfx_render_pipeline_desc {
     const nhal_gfx_shader* shader;
@@ -397,7 +510,7 @@ typedef struct nhal_gfx_render_pipeline_desc {
     uint32_t constants_size; /* Push-Konstanten in Bytes, Vielfaches von 4, 0 = keine */
     uint32_t color_count;
     nhal_gfx_color_target colors[NHAL_GFX_MAX_COLOR_TARGETS];
-    nhal_gfx_format depth_format; /* NONE oder DEPTH32_FLOAT */
+    nhal_gfx_format depth_format; /* NONE oder ein Tiefenformat */
     bool depth_test;
     bool depth_write;
     nhal_gfx_compare depth_compare; /* nur mit depth_test */
@@ -405,6 +518,15 @@ typedef struct nhal_gfx_render_pipeline_desc {
     nhal_gfx_cull cull;
     nhal_gfx_front_face front_face; /* Standard: gegen den Uhrzeigersinn */
     uint32_t sample_count;          /* 0 oder 1, 4 = MSAA */
+    /* Stencil (nur mit DEPTH24_STENCIL8). Masken: 0 = 0xFF. */
+    bool stencil_test;
+    nhal_gfx_stencil_face stencil_front, stencil_back;
+    uint32_t stencil_read_mask, stencil_write_mask;
+    /* Depth-Bias (nur Dreiecke): konstant in kleinsten Tiefenschritten, dazu
+     * slope × Steigung, begrenzt auf clamp (0 = ohne Grenze). */
+    int32_t depth_bias;
+    float depth_bias_slope;
+    float depth_bias_clamp;
 } nhal_gfx_render_pipeline_desc;
 
 typedef struct nhal_gfx_compute_pipeline_desc {
@@ -456,10 +578,15 @@ typedef struct nhal_gfx_render_pass_desc {
     float clear_depth;
     nhal_gfx_query_set* occlusion; /* OCCLUSION-Set für pass_begin_occlusion, sonst NULL */
     nhal_gfx_pass_timestamps timestamps;
+    /* Nur mit DEPTH24_STENCIL8. */
+    nhal_gfx_load stencil_load;
+    nhal_gfx_store stencil_store;
+    uint32_t clear_stencil;
 } nhal_gfx_render_pass_desc;
 
 typedef struct nhal_gfx_compute_pass_desc {
     nhal_gfx_pass_timestamps timestamps;
+    bool manual_barriers; /* keine Barriere nach jedem Dispatch, sondern pass_barrier() */
 } nhal_gfx_compute_pass_desc;
 
 typedef enum nhal_gfx_index_format { NHAL_GFX_INDEX_UINT16 = 0, NHAL_GFX_INDEX_UINT32 = 1 } nhal_gfx_index_format;
@@ -484,6 +611,13 @@ typedef struct nhal_gfx_surface_desc {
     nhal_gfx_surface_kind kind;
     void* handle;
 } nhal_gfx_surface_desc;
+
+typedef struct nhal_gfx_surface_config {
+    uint32_t width, height; /* Pixel */
+    bool vsync;             /* Web: immer */
+    bool srgb;              /* Farbtextur als *_SRGB (Schreiben rechnet linear → sRGB) */
+    nhal_gfx_format depth_format; /* NONE oder ein Tiefenformat: surface_depth() */
+} nhal_gfx_surface_config;
 
 /* ── Funktionstabelle ──────────────────────────────────────────────────── */
 
@@ -589,6 +723,35 @@ typedef struct nhal_gfx_device_v2 {
     nhal_status (*surface_acquire)(nhal_gfx_surface* surface, nhal_gfx_texture** out);
     /* Nach dem submit() der Befehlsliste, die in die Textur zeichnet. */
     nhal_status (*surface_present)(nhal_gfx_surface* surface);
+
+    /* ── Erweiterungen von Version 2 (struct_size prüfen) ── */
+
+    /* Ausschnitt oder andere Sicht einer Textur (keine Oberflächen-Textur, kein MSAA). */
+    nhal_status (*texture_view_create)(nhal_gfx_texture* texture, const nhal_gfx_view_desc* desc,
+                                       nhal_gfx_texture** out);
+    /* Ganze Stufe mip eines Layers; Größe der Stufe: max(1, width >> mip). */
+    nhal_status (*texture_write_level)(nhal_gfx_texture* texture, uint32_t mip, uint32_t layer, const void* data,
+                                       uint32_t bytes_per_row);
+    void (*pass_set_stencil_reference)(nhal_gfx_pass* pass, uint32_t reference);
+    /* Nur im Compute-Pass mit manual_barriers: Schreibzugriffe davor sind danach sichtbar. */
+    void (*pass_barrier)(nhal_gfx_pass* pass);
+
+    nhal_status (*fence_create)(nhal_gfx_fence** out);
+    void (*fence_destroy)(nhal_gfx_fence* fence);
+    /* Höchstens NHAL_GFX_MAX_FENCES je Befehlsliste; gilt ab dem submit(). */
+    void (*commands_signal_fence)(nhal_gfx_commands* commands, nhal_gfx_fence* fence);
+    /* NHAL_OK = erreicht, NHAL_ERR_BUSY = noch nicht, NHAL_ERR_INVALID_ARGUMENT = nie abgeschickt. */
+    nhal_status (*fence_status)(const nhal_gfx_fence* fence);
+    nhal_status (*fence_wait)(const nhal_gfx_fence* fence, uint64_t timeout_ns);
+    void (*fence_reset)(nhal_gfx_fence* fence);
+
+    nhal_status (*group_pool_create)(const nhal_gfx_group_pool_desc* desc, nhal_gfx_group_pool** out);
+    void (*group_pool_reset)(nhal_gfx_group_pool* pool);
+    void (*group_pool_destroy)(nhal_gfx_group_pool* pool);
+
+    nhal_status (*surface_configure_ex)(nhal_gfx_surface* surface, const nhal_gfx_surface_config* config);
+    /* Tiefentextur der aktuellen Größe; NULL ohne depth_format. Gilt bis zum nächsten configure. */
+    nhal_gfx_texture* (*surface_depth)(nhal_gfx_surface* surface);
 } nhal_gfx_device_v2;
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {

@@ -44,17 +44,20 @@ struct nhal_gfx_buffer {
 #define D_NO_DESC UINT32_MAX
 
 struct nhal_gfx_texture {
-    d_track t;
-    uint32_t width, height;
+    d_track t;   /* bei Views: res der Textur, sonst ungenutzt */
+    d_track* tr; /* Zustand der Ressource: eigener (&t) oder der der Textur (View) */
+    uint32_t width, height; /* erste Stufe der View */
     nhal_gfx_format format;
-    DXGI_FORMAT dxgi; /* Format der Sichten (RTV/SRV/UAV) */
+    DXGI_FORMAT dxgi; /* Format der Sichten (RTV/SRV/UAV), immer typisiert */
     uint32_t usage, samples;
     uint32_t srv, uav, rtv, dsv; /* Indizes in den CPU-Heaps, D_NO_DESC = keiner */
     bool swapchain;
+    nhal_gfx_sub sub;
 };
 
 struct nhal_gfx_sampler {
     uint32_t cpu;
+    bool compare;
 };
 
 struct nhal_gfx_shader {
@@ -75,6 +78,7 @@ typedef struct d_res {
 } d_res;
 
 struct nhal_gfx_group {
+    nhal_gfx_group_pool* pool;
     nhal_gfx_layout layout;
     d_res res[NHAL_GFX_MAX_BINDINGS];
 };

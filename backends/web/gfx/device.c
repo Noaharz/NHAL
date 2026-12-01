@@ -105,7 +105,7 @@ EM_JS(int, gpu_js_take_done, (void), {
     return g.done.length ? g.done.shift() : -1;
 })
 
-EM_JS(int, gpu_js_texture_create, (int w, int h, int format, int usage, int samples), {
+EM_JS(int, gpu_js_texture_create, (int w, int h, int format, int usage, int samples, int mips, int layers, int view), {
     const g = globalThis.nhalGpu;
     let u = 0;
     if (usage & 1) u |= GPUTextureUsage.TEXTURE_BINDING;
@@ -113,20 +113,34 @@ EM_JS(int, gpu_js_texture_create, (int w, int h, int format, int usage, int samp
     if (usage & 4) u |= GPUTextureUsage.RENDER_ATTACHMENT;
     if (usage & 8) u |= GPUTextureUsage.COPY_SRC;
     if (usage & 16) u |= GPUTextureUsage.COPY_DST;
-    return g.add(g.device.createTexture({ size: [w, h], format: g.formats[format], usage: u, sampleCount: samples }));
+    const d = { size: [w, h, layers], format: g.formats[format], usage: u, sampleCount: samples, mipLevelCount: mips };
+    if (view) d.viewFormats = [g.formats[view]];
+    return g.add(g.device.createTexture(d));
 })
 
-EM_JS(void, gpu_js_texture_write, (int id, const void* data, int bpr, int w, int h), {
+EM_JS(int, gpu_js_texture_view, (int id, int format, int dim, int mip, int mips, int layer, int layers), {
     const g = globalThis.nhalGpu;
-    g.device.queue.writeTexture({ texture: g.objs[id] }, HEAPU8, { offset: data, bytesPerRow: bpr, rowsPerImage: h },
-                                { width: w, height: h });
+    const t = g.objs[id];
+    const desc = { format: g.formats[format], dimension: g.dims[dim], baseMipLevel: mip, mipLevelCount: mips,
+                   baseArrayLayer: layer, arrayLayerCount: layers };
+    return g.add({ nv: true, tex: t, desc: desc, view: t.createView(desc), mip: mip, layer: layer, fmt: desc.format });
 })
 
-EM_JS(int, gpu_js_sampler_create, (int linear, int repeat), {
+EM_JS(void, gpu_js_texture_write, (int id, const void* data, int bpr, int w, int h, int mip, int layer), {
+    const g = globalThis.nhalGpu;
+    g.device.queue.writeTexture({ texture: g.objs[id], mipLevel: mip, origin: { x: 0, y: 0, z: layer } }, HEAPU8,
+                                { offset: data, bytesPerRow: bpr, rowsPerImage: h }, { width: w, height: h });
+})
+
+EM_JS(int, gpu_js_sampler_create, (int linear, int repeat, int mip, int compare), {
     const g = globalThis.nhalGpu;
     const f = linear ? "linear" : "nearest";
     const a = repeat ? "repeat" : "clamp-to-edge";
-    return g.add(g.device.createSampler({ magFilter: f, minFilter: f, addressModeU: a, addressModeV: a }));
+    const d = { magFilter: f, minFilter: f, addressModeU: a, addressModeV: a, addressModeW: a,
+                mipmapFilter: mip === 2 ? "linear" : "nearest" };
+    if (mip === 0) d.lodMaxClamp = 0;
+    if (compare >= 0) d.compare = g.compares[compare];
+    return g.add(g.device.createSampler(d));
 })
 
 EM_JS(int, gpu_js_shader_create, (const char* code), {
@@ -150,7 +164,7 @@ EM_JS(int, gpu_js_group_layout_create, (const uint32_t* words, int count), {
     return g.add({ bgl: g.bgl(HEAPU32, words >> 2, count).bgl });
 })
 
-/* Je Eintrag: slot, kind, id, offset (lo, hi), size (lo, hi). */
+/* Je Eintrag: slot, kind, id, offset (lo, hi), size (lo, hi), dimension. */
 EM_JS(int, gpu_js_group_create, (int layout, const uint32_t* words, int count), {
     const g = globalThis.nhalGpu;
     const u = HEAPU32;
@@ -159,8 +173,8 @@ EM_JS(int, gpu_js_group_create, (int layout, const uint32_t* words, int count), 
     for (let i = 0; i < count; ++i) {
         const slot = u[at], kind = u[at + 1], id = u[at + 2];
         const offset = u[at + 3] + u[at + 4] * 4294967296, size = u[at + 5] + u[at + 6] * 4294967296;
-        entries.push({ binding: slot, resource: g.resource(kind, id, offset, size) });
-        at += 7;
+        entries.push({ binding: slot, resource: g.resource(kind, id, offset, size, u[at + 7]) });
+        at += 8;
     }
     return g.add({ bg: g.device.createBindGroup({ layout: g.objs[layout].bgl, entries: entries }) });
 })
@@ -185,7 +199,7 @@ EM_JS(void, gpu_js_cmd_copy_buffer, (int enc, int src, double so, int dst, doubl
 
 EM_JS(void, gpu_js_cmd_copy_texture, (int enc, int tex, int buf, double offset, int bpr, int w, int h), {
     const g = globalThis.nhalGpu;
-    g.objs[enc].enc.copyTextureToBuffer({ texture: g.objs[tex] },
+    g.objs[enc].enc.copyTextureToBuffer(g.copySource(tex),
                                     { buffer: g.objs[buf], offset: offset, bytesPerRow: bpr, rowsPerImage: h },
                                     { width: w, height: h });
 })
@@ -235,6 +249,8 @@ EM_JS(void, gpu_js_pass_constants, (int pass, const void* data, int size), {
     const g = globalThis.nhalGpu;
     g.constants(g.objs[pass], data, size);
 })
+
+EM_JS(void, gpu_js_pass_stencil_ref, (int pass, int ref), { globalThis.nhalGpu.objs[pass].enc.setStencilReference(ref); })
 
 EM_JS(void, gpu_js_pass_scissor, (int pass, int x, int y, int w, int h), {
     globalThis.nhalGpu.objs[pass].enc.setScissorRect(x, y, w, h);
@@ -306,18 +322,26 @@ EM_JS(int, gpu_js_surface_format, (void), {
     return f === "rgba8unorm" ? 2 : 4;
 })
 
-EM_JS(void, gpu_js_surface_configure, (int id, int w, int h, int format), {
+EM_JS(void, gpu_js_surface_configure, (int id, int w, int h, int format, int view), {
     const g = globalThis.nhalGpu;
     const s = g.objs[id];
     s.canvas.width = w;
     s.canvas.height = h;
-    s.ctx.configure({ device: g.device, format: g.formats[format],
-                      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC, alphaMode: "opaque" });
+    s.view = view;
+    const d = { device: g.device, format: g.formats[format],
+                usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC, alphaMode: "opaque" };
+    if (view) d.viewFormats = [g.formats[view]];
+    s.ctx.configure(d);
 })
 
+/* sRGB: Hülle mit sRGB-View über der Canvas-Textur (die Canvas selbst ist UNORM). */
 EM_JS(int, gpu_js_surface_acquire, (int id), {
     const g = globalThis.nhalGpu;
-    return g.add(g.objs[id].ctx.getCurrentTexture());
+    const s = g.objs[id];
+    const t = s.ctx.getCurrentTexture();
+    if (!s.view) return g.add(t);
+    const desc = { format: g.formats[s.view] };
+    return g.add({ nv: true, tex: t, desc: desc, view: t.createView(desc), mip: 0, layer: 0, fmt: desc.format });
 })
 
 EM_JS(void, gpu_js_surface_destroy, (int id), {
@@ -338,15 +362,17 @@ struct nhal_gfx_buffer {
 
 struct nhal_gfx_texture {
     int id;
-    uint32_t width, height;
+    uint32_t width, height; /* erste Stufe der View */
     nhal_gfx_format format;
     uint32_t usage;
     uint32_t samples;
     bool surface; /* gehört der Oberfläche */
+    nhal_gfx_sub sub;
 };
 
 struct nhal_gfx_sampler {
     int id;
+    bool compare;
 };
 
 struct nhal_gfx_shader {
@@ -361,6 +387,7 @@ struct nhal_gfx_group_layout {
 struct nhal_gfx_group {
     int id;
     nhal_gfx_layout layout;
+    nhal_gfx_group_pool* pool;
 };
 
 struct nhal_gfx_pipeline {
@@ -390,19 +417,23 @@ struct nhal_gfx_pass {
     uint32_t width, height;
     nhal_gfx_query_set* occlusion;
     bool occlusion_open;
+    bool manual_barriers;
 };
 
 struct nhal_gfx_commands {
     int id;
     nhal_status error;
     nhal_gfx_pass pass;
+    nhal_gfx_fence_list fences;
 };
 
 struct nhal_gfx_surface {
     int id;
     uint32_t width, height;
     nhal_gfx_format format;
+    nhal_gfx_format base; /* bevorzugtes UNORM-Format der Canvas */
     nhal_gfx_texture texture;
+    nhal_gfx_texture* depth;
 };
 
 typedef struct read_request {
@@ -569,8 +600,10 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
     if ((s = nhal_gfx_check_texture_desc(d, max_texture())).code) return s;
     nhal_gfx_texture* t = (nhal_gfx_texture*)zalloc(sizeof *t);
     if (!t) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Textur");
+    t->sub = nhal_gfx_sub_of(d);
     t->samples = nhal_gfx_samples(d->sample_count);
-    t->id = gpu_js_texture_create((int)d->width, (int)d->height, (int)d->format, (int)d->usage, (int)t->samples);
+    t->id = gpu_js_texture_create((int)d->width, (int)d->height, (int)d->format, (int)d->usage, (int)t->samples,
+                                  (int)t->sub.mips, (int)t->sub.layers, (int)nhal_gfx_srgb_partner(d->format));
     t->width = d->width;
     t->height = d->height;
     t->format = d->format;
@@ -579,21 +612,48 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
     return nhal_status_ok();
 }
 
+static nhal_status texture_view_create(nhal_gfx_texture* t, const nhal_gfx_view_desc* d, nhal_gfx_texture** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    if (t->surface) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Views von Oberflächen-Texturen");
+    nhal_gfx_sub sub;
+    nhal_gfx_format format;
+    const nhal_status s = nhal_gfx_check_view(&t->sub, t->format, t->samples, d, &format, &sub);
+    if (s.code) return s;
+    nhal_gfx_texture* v = (nhal_gfx_texture*)zalloc(sizeof *v);
+    if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die View");
+    v->id = gpu_js_texture_view(t->id, (int)format, (int)sub.view_dim, (int)sub.base_mip, (int)sub.mip_count,
+                                (int)sub.base_layer, (int)sub.layer_count);
+    v->sub = sub;
+    v->width = nhal_gfx_mip_size(sub.width0, sub.base_mip);
+    v->height = nhal_gfx_mip_size(sub.height0, sub.base_mip);
+    v->format = format;
+    v->usage = t->usage;
+    v->samples = 1;
+    *out = v;
+    return nhal_status_ok();
+}
+
 static void texture_destroy(nhal_gfx_texture* t) {
     if (!t || t->surface) return;
-    gpu_js_destroy(t->id);
+    if (t->sub.view) gpu_js_forget(t->id);
+    else gpu_js_destroy(t->id);
     zfree(t, sizeof *t);
 }
 
-static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
-    if (!t || !data) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur oder Daten fehlen");
-    if (!(t->usage & NHAL_GFX_TEXTURE_COPY_DST))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "texture_write braucht Usage COPY_DST");
-    const uint32_t bpp = nhal_gfx_format_bytes(t->format);
-    if (bpr < t->width * bpp || bpr % bpp)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row zu klein oder nicht durch Pixelgröße teilbar");
-    gpu_js_texture_write(t->id, data, (int)bpr, (int)t->width, (int)t->height);
+static nhal_status texture_write_level(nhal_gfx_texture* t, uint32_t mip, uint32_t layer, const void* data,
+                                       uint32_t bpr) {
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    uint32_t w = 0, h = 0;
+    const nhal_status s = nhal_gfx_check_write_level(&t->sub, t->format, t->usage, mip, layer, data, bpr, &w, &h);
+    if (s.code) return s;
+    gpu_js_texture_write(t->id, data, (int)bpr, (int)w, (int)h, (int)mip, (int)layer);
     return nhal_status_ok();
+}
+
+static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
+    return texture_write_level(t, 0, 0, data, bpr);
 }
 
 static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampler** out) {
@@ -603,7 +663,13 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
     if (s.code) return s;
     nhal_gfx_sampler* sm = (nhal_gfx_sampler*)zalloc(sizeof *sm);
     if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
-    sm->id = gpu_js_sampler_create(d->filter == NHAL_GFX_FILTER_LINEAR, d->address == NHAL_GFX_ADDRESS_REPEAT);
+    if (d->compare_enable && d->compare > NHAL_GFX_COMPARE_NEVER) {
+        zfree(sm, sizeof *sm);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
+    }
+    sm->id = gpu_js_sampler_create(d->filter == NHAL_GFX_FILTER_LINEAR, d->address == NHAL_GFX_ADDRESS_REPEAT,
+                                   (int)d->mip_filter, d->compare_enable ? (int)d->compare : -1);
+    sm->compare = d->compare_enable;
     *out = sm;
     return nhal_status_ok();
 }
@@ -650,6 +716,7 @@ static uint32_t put_bindings(uint32_t* w, uint32_t n, const nhal_gfx_layout* l) 
         w[n++] = (uint32_t)l->bindings[i].kind;
         w[n++] = l->bindings[i].stages;
         w[n++] = (uint32_t)l->bindings[i].storage_format;
+        w[n++] = (uint32_t)l->bindings[i].dimension;
     }
     return n;
 }
@@ -664,7 +731,7 @@ static nhal_status group_layout_create(const nhal_gfx_group_layout_desc* d, nhal
     if ((s = no_accel(&layout)).code) return s;
     nhal_gfx_group_layout* l = (nhal_gfx_group_layout*)zalloc(sizeof *l);
     if (!l) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für das Layout");
-    uint32_t w[4u * NHAL_GFX_MAX_BINDINGS];
+    uint32_t w[5u * NHAL_GFX_MAX_BINDINGS];
     put_bindings(w, 0, &layout);
     l->id = gpu_js_group_layout_create(w, (int)layout.count);
     l->layout = layout;
@@ -683,29 +750,35 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     *out = NULL;
     nhal_status s = not_ready();
     if (s.code) return s;
+    if ((s = nhal_gfx_pool_room(d->pool)).code) return s;
     const nhal_gfx_layout* l = &d->layout->layout;
     nhal_gfx_slot slots[NHAL_GFX_MAX_BINDINGS];
     memset(slots, 0, sizeof slots);
-    uint32_t w[7u * NHAL_GFX_MAX_BINDINGS];
+    uint32_t w[8u * NHAL_GFX_MAX_BINDINGS];
     uint32_t n = 0, count = 0;
     for (uint32_t i = 0; i < d->entry_count && i < NHAL_GFX_MAX_BINDINGS && d->entries; ++i) {
         const nhal_gfx_group_entry* e = &d->entries[i];
         if (e->slot >= NHAL_GFX_MAX_BINDINGS) break; /* meldet nhal_gfx_check_group */
         nhal_gfx_binding_kind kind = (nhal_gfx_binding_kind)0;
+        nhal_gfx_dimension dim = NHAL_GFX_DIM_2D;
         for (uint32_t k = 0; k < l->count; ++k) {
-            if (l->bindings[k].slot == e->slot) kind = l->bindings[k].kind;
+            if (l->bindings[k].slot == e->slot) {
+                kind = l->bindings[k].kind;
+                dim = l->bindings[k].dimension;
+            }
         }
         int id = 0;
         if (kind >= NHAL_GFX_BIND_UNIFORM_BUFFER && kind <= NHAL_GFX_BIND_READ_STORAGE_BUFFER && e->buffer) {
             if (e->offset >= e->buffer->size || (e->size && e->size > e->buffer->size - e->offset))
                 return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers");
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, e->buffer->usage, NHAL_GFX_FORMAT_NONE, e->offset };
+            slots[e->slot] = nhal_gfx_slot_buffer(e->buffer->usage, e->offset);
             id = e->buffer->id;
-        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE) && e->texture) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, e->texture->usage, e->texture->format, 0 };
+        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE ||
+                    kind == NHAL_GFX_BIND_DEPTH_TEXTURE) && e->texture) {
+            slots[e->slot] = nhal_gfx_slot_texture(e->texture->usage, e->texture->format, &e->texture->sub);
             id = e->texture->id;
-        } else if (kind == NHAL_GFX_BIND_SAMPLER && e->sampler) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+        } else if ((kind == NHAL_GFX_BIND_SAMPLER || kind == NHAL_GFX_BIND_COMPARISON_SAMPLER) && e->sampler) {
+            slots[e->slot] = nhal_gfx_slot_sampler(e->sampler->compare);
             id = e->sampler->id;
         }
         w[n++] = e->slot;
@@ -715,6 +788,7 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
         w[n++] = (uint32_t)(e->offset >> 32);
         w[n++] = (uint32_t)e->size;
         w[n++] = (uint32_t)(e->size >> 32);
+        w[n++] = (uint32_t)dim;
         ++count;
     }
     if ((s = nhal_gfx_check_group(l, d->entries, d->entry_count, slots)).code) return s;
@@ -722,21 +796,36 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     if (!g) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Gruppe");
     g->id = gpu_js_group_create(d->layout->id, w, (int)count);
     g->layout = *l;
+    if (d->pool) {
+        g->pool = d->pool;
+        nhal_gfx_pool_add(d->pool, g);
+    }
     *out = g;
     return nhal_status_ok();
 }
 
-static void group_destroy(nhal_gfx_group* g) {
-    if (!g) return;
+static void free_group(nhal_gfx_group* g) {
     gpu_js_forget(g->id);
     zfree(g, sizeof *g);
 }
 
+static void group_destroy(nhal_gfx_group* g) {
+    if (g && !g->pool) free_group(g);
+}
+
+static nhal_status group_pool_create(const nhal_gfx_group_pool_desc* d, nhal_gfx_group_pool** out) {
+    return nhal_gfx_pool_create(g_alloc, d, out);
+}
+static void group_pool_reset(nhal_gfx_group_pool* p) { nhal_gfx_pool_reset(p, free_group); }
+static void group_pool_destroy(nhal_gfx_group_pool* p) { nhal_gfx_pool_destroy(g_alloc, p, free_group); }
+
 /* ── Pipelines ─────────────────────────────────────────────────────────── */
 
+static uint32_t float_word(float f);
+
 /* Platz für die flache Beschreibung, die JS liest. */
-#define LAYOUT_WORDS (5u + 4u * NHAL_GFX_MAX_BINDINGS)
-#define DESC_WORDS (16u + 3u * NHAL_GFX_MAX_COLOR_TARGETS + \
+#define LAYOUT_WORDS (5u + 5u * NHAL_GFX_MAX_BINDINGS)
+#define DESC_WORDS (30u + 3u * NHAL_GFX_MAX_COLOR_TARGETS + \
                     NHAL_GFX_MAX_VERTEX_BUFFERS * (3u + 3u * NHAL_GFX_MAX_VERTEX_ATTRIBUTES) + LAYOUT_WORDS)
 
 static void layouts_of(const nhal_gfx_group_layout* const in[NHAL_GFX_MAX_GROUPS],
@@ -773,6 +862,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
     uint32_t w[DESC_WORDS];
@@ -790,6 +880,19 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
     w[n++] = d->depth_test;
     w[n++] = d->depth_write;
     w[n++] = (uint32_t)d->depth_compare;
+    w[n++] = d->stencil_test;
+    const nhal_gfx_stencil_face* faces[2] = { &d->stencil_front, &d->stencil_back };
+    for (int f = 0; f < 2; ++f) {
+        w[n++] = (uint32_t)faces[f]->compare;
+        w[n++] = (uint32_t)faces[f]->fail_op;
+        w[n++] = (uint32_t)faces[f]->depth_fail_op;
+        w[n++] = (uint32_t)faces[f]->pass_op;
+    }
+    w[n++] = nhal_gfx_stencil_mask(d->stencil_read_mask);
+    w[n++] = nhal_gfx_stencil_mask(d->stencil_write_mask);
+    w[n++] = (uint32_t)d->depth_bias;
+    w[n++] = float_word(d->depth_bias_slope);
+    w[n++] = float_word(d->depth_bias_clamp);
     w[n++] = (uint32_t)d->topology;
     w[n++] = (uint32_t)d->cull;
     w[n++] = d->front_face == NHAL_GFX_FRONT_CW ? 1u : 0u;
@@ -903,8 +1006,10 @@ static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
     if (s.code == NHAL_OK) {
         gpu_js_cmd_submit(c->id, (double)++g_serial);
         if (serial) *serial = g_serial;
+        nhal_gfx_fence_signal(&c->fences, g_serial);
     } else {
         gpu_js_cmd_drop(c->id); /* nie abgeschlossen, verfällt */
+        nhal_gfx_fence_signal(&c->fences, 0);
     }
     zfree(c, sizeof *c);
     return s;
@@ -917,6 +1022,26 @@ static nhal_status gfx_wait(uint64_t serial, uint64_t timeout_ns) {
     if (serial > g_serial) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Seriennummer wurde nie vergeben");
     if (gfx_completed() >= serial) return nhal_status_ok();
     return nhal_status_error(NHAL_ERR_BUSY, "GPU noch nicht so weit (im Browser wartet wait() nicht)");
+}
+
+static nhal_status fence_create(nhal_gfx_fence** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = (nhal_gfx_fence*)zalloc(sizeof **out);
+    return *out ? nhal_status_ok() : nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Fence");
+}
+static void fence_destroy(nhal_gfx_fence* f) { zfree(f, sizeof *f); }
+static void commands_signal_fence(nhal_gfx_commands* c, nhal_gfx_fence* f) {
+    if (!c) return;
+    if (!f || !nhal_gfx_fence_add(&c->fences, f))
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Fence fehlt oder mehr als NHAL_GFX_MAX_FENCES"));
+}
+static nhal_status fence_status(const nhal_gfx_fence* f) { return nhal_gfx_fence_status(f, gfx_completed()); }
+static nhal_status fence_wait(const nhal_gfx_fence* f, uint64_t timeout_ns) {
+    const nhal_status s = fence_status(f);
+    return s.code == NHAL_ERR_BUSY ? gfx_wait(f->serial, timeout_ns) : s;
+}
+static void fence_reset(nhal_gfx_fence* f) {
+    if (f) f->serial = 0;
 }
 
 static bool can_copy(nhal_gfx_commands* c) {
@@ -949,6 +1074,8 @@ static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_textu
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_texture_to_buffer braucht COPY_SRC/COPY_DST"));
     if (nhal_gfx_is_depth(src->format))
         REC(c, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht kopieren"));
+    if (src->sub.mip_count > 1u || src->sub.layer_count > 1u)
+        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle braucht genau eine Stufe und einen Layer (View)"));
     const uint32_t bpp = nhal_gfx_format_bytes(src->format);
     if (bpr % NHAL_GFX_ROW_ALIGN || bpr < src->width * bpp)
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row: Vielfaches von 256 und mindestens eine Zeile"));
@@ -987,12 +1114,14 @@ static nhal_gfx_pass* open_pass(nhal_gfx_commands* c) {
     p->width = p->height = 0;
     p->occlusion = NULL;
     p->occlusion_open = false;
+    p->manual_barriers = false;
     return p;
 }
 
 static nhal_gfx_tex_info tex_info(const nhal_gfx_texture* t) {
-    nhal_gfx_tex_info i = { false, 0, 0, 0, 0, NHAL_GFX_FORMAT_NONE };
-    if (t) i = (nhal_gfx_tex_info){ true, t->width, t->height, t->samples ? t->samples : 1u, t->usage, t->format };
+    nhal_gfx_tex_info i;
+    memset(&i, 0, sizeof i);
+    if (t) i = nhal_gfx_tex_info_of(&t->sub, t->samples ? t->samples : 1u, t->usage, t->format);
     return i;
 }
 
@@ -1025,7 +1154,7 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
         return fail(c, s);
 
-    uint32_t w[2u + 8u * NHAL_GFX_MAX_COLOR_TARGETS + 8u];
+    uint32_t w[2u + 8u * NHAL_GFX_MAX_COLOR_TARGETS + 11u];
     uint32_t k = 0;
     w[k++] = (uint32_t)c->id;
     w[k++] = n;
@@ -1041,6 +1170,9 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     w[k++] = d->depth_load == NHAL_GFX_LOAD_KEEP;
     w[k++] = d->depth_store == NHAL_GFX_STORE_DISCARD;
     w[k++] = float_word(d->clear_depth);
+    w[k++] = d->stencil_load == NHAL_GFX_LOAD_KEEP;
+    w[k++] = d->stencil_store == NHAL_GFX_STORE_DISCARD;
+    w[k++] = d->clear_stencil & 0xFFu;
     w[k++] = d->occlusion ? (uint32_t)d->occlusion->id : 0u;
     w[k++] = d->timestamps.set ? (uint32_t)d->timestamps.set->id : 0u;
     w[k++] = d->timestamps.begin_index;
@@ -1062,6 +1194,7 @@ static nhal_gfx_pass* compute_pass_begin(nhal_gfx_commands* c, const nhal_gfx_co
     p->id = gpu_js_compute_pass_begin(c->id, t && t->set ? t->set->id : 0, t ? (int)t->begin_index : 0,
                                       t ? (int)t->end_index : 0);
     p->kind = PASS_COMPUTE;
+    p->manual_barriers = d && d->manual_barriers;
     return p;
 }
 
@@ -1110,21 +1243,21 @@ static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b,
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, b->usage, NHAL_GFX_FORMAT_NONE, offset };
+    p->slots[slot] = nhal_gfx_slot_buffer(b->usage, offset);
     gpu_js_pass_bind(p->id, (int)slot, b->id, (double)offset, (double)size);
 }
 
 static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* t) {
     if (!check_slot(p, slot)) return;
     if (!t) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, t->usage, t->format, 0 };
+    p->slots[slot] = nhal_gfx_slot_texture(t->usage, t->format, &t->sub);
     gpu_js_pass_bind(p->id, (int)slot, t->id, 0, 0);
 }
 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     gpu_js_pass_bind(p->id, (int)slot, s->id, 0, 0);
 }
 
@@ -1250,6 +1383,18 @@ static void pass_dispatch_indirect(nhal_gfx_pass* p, nhal_gfx_buffer* b, uint64_
     gpu_js_pass_indirect(p->id, 2, b->id, (double)offset);
 }
 
+static void pass_set_stencil_reference(nhal_gfx_pass* p, uint32_t ref) {
+    if (!render_only(p, "Stencil gibt es nur im Render-Pass")) return;
+    gpu_js_pass_stencil_ref(p->id, (int)(ref & 0xFFu));
+}
+
+/* WebGPU ordnet Dispatches selbst; geprüft wird nur, dass der Aufruf passt. */
+static void pass_barrier(nhal_gfx_pass* p) {
+    if (!pass_open(p)) return;
+    if (p->kind != PASS_COMPUTE || !p->manual_barriers)
+        REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_barrier nur im Compute-Pass mit manual_barriers"));
+}
+
 static void pass_begin_occlusion(nhal_gfx_pass* p, uint32_t index) {
     if (!render_only(p, "Occlusion-Abfragen gibt es nur im Render-Pass")) return;
     if (!p->occlusion) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Render-Pass ohne occlusion-Set"));
@@ -1287,6 +1432,7 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     }
     sf->id = id;
     sf->format = gpu_js_surface_format() == 2 ? NHAL_GFX_FORMAT_RGBA8_UNORM : NHAL_GFX_FORMAT_BGRA8_UNORM;
+    sf->base = sf->format;
     *out = sf;
     return nhal_status_ok();
 }
@@ -1294,19 +1440,40 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
 static void surface_destroy(nhal_gfx_surface* sf) {
     if (!sf) return;
     if (sf->texture.id) gpu_js_forget(sf->texture.id);
+    texture_destroy(sf->depth);
     gpu_js_surface_destroy(sf->id);
     zfree(sf, sizeof *sf);
 }
 
-static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    (void)vsync; /* der Browser taktet immer an den Bildschirm */
-    if (!sf || !w || !h || w > max_texture() || h > max_texture())
+static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_surface_config* c) {
+    /* vsync: der Browser taktet immer an den Bildschirm */
+    if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
+    const uint32_t w = c->width, h = c->height;
+    if (!w || !h || w > max_texture() || h > max_texture())
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
-    gpu_js_surface_configure(sf->id, (int)w, (int)h, (int)sf->format);
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
+    texture_destroy(sf->depth);
+    sf->depth = NULL;
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
+        const nhal_gfx_texture_desc td = { w, h, c->depth_format, NHAL_GFX_TEXTURE_RENDER_TARGET, 1, 1, 1, NHAL_GFX_DIM_2D };
+        const nhal_status s = texture_create(&td, &sf->depth);
+        if (s.code) return s;
+    }
+    const nhal_gfx_format view = c->srgb ? nhal_gfx_srgb_partner(sf->base) : NHAL_GFX_FORMAT_NONE;
+    gpu_js_surface_configure(sf->id, (int)w, (int)h, (int)sf->base, (int)view);
+    sf->format = c->srgb ? view : sf->base;
     sf->width = w;
     sf->height = h;
     return nhal_status_ok();
 }
+
+static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
+    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    return surface_configure_ex(sf, &c);
+}
+
+static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
 
 static nhal_gfx_format surface_format(const nhal_gfx_surface* sf) {
     return sf ? sf->format : NHAL_GFX_FORMAT_NONE;
@@ -1324,6 +1491,11 @@ static nhal_status surface_acquire(nhal_gfx_surface* sf, nhal_gfx_texture** out)
     sf->texture.usage = NHAL_GFX_TEXTURE_RENDER_TARGET | NHAL_GFX_TEXTURE_COPY_SRC;
     sf->texture.surface = true;
     sf->texture.samples = 1;
+    memset(&sf->texture.sub, 0, sizeof sf->texture.sub);
+    sf->texture.sub.width0 = sf->width;
+    sf->texture.sub.height0 = sf->height;
+    sf->texture.sub.mip_count = sf->texture.sub.layer_count = sf->texture.sub.layers = 1;
+    sf->texture.sub.dim = sf->texture.sub.view_dim = NHAL_GFX_DIM_2D;
     *out = &sf->texture;
     return nhal_status_ok();
 }
@@ -1375,6 +1547,10 @@ static const nhal_gfx_device_v2 table = {
     pass_draw, pass_draw_indexed, pass_draw_indirect, pass_draw_indexed_indirect,
     pass_dispatch, pass_dispatch_indirect, pass_begin_occlusion, pass_end_occlusion,
     surface_create, surface_destroy, surface_configure, surface_format, surface_acquire, surface_present,
+    texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
+    fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
+    group_pool_create, group_pool_reset, group_pool_destroy,
+    surface_configure_ex, surface_depth,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

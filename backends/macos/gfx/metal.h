@@ -21,14 +21,16 @@ struct nhal_gfx_buffer {
 
 struct nhal_gfx_texture {
     __strong id<MTLTexture> mtl;
-    uint32_t width, height;
+    uint32_t width, height; /* erste Stufe der View */
     nhal_gfx_format format;
     uint32_t usage;
     uint32_t samples;
+    nhal_gfx_sub sub;
 };
 
 struct nhal_gfx_sampler {
     __strong id<MTLSamplerState> mtl;
+    bool compare;
 };
 
 struct nhal_gfx_shader {
@@ -50,6 +52,7 @@ typedef struct nhal_mtl_group_item {
 } nhal_mtl_group_item;
 
 struct nhal_gfx_group {
+    nhal_gfx_group_pool* pool;
     nhal_gfx_layout layout;
     uint32_t count;
     nhal_mtl_group_item items[NHAL_GFX_MAX_BINDINGS];
@@ -67,6 +70,7 @@ struct nhal_gfx_pipeline {
     MTLSize threads;        /* Compute: Workgroup; Mesh: Threads pro Mesh-Gruppe */
     MTLSize object_threads; /* Mesh: Threads pro Object-Gruppe */
     nhal_gfx_pipeline_layout layout;
+    float bias, bias_slope, bias_clamp;
 };
 
 struct nhal_gfx_query_set {
@@ -96,6 +100,7 @@ struct nhal_gfx_pass {
     bool scissor_empty; /* Scissor ohne Fläche: Draws zeichnen nichts */
     nhal_gfx_query_set* occlusion;
     bool occlusion_open;
+    bool manual_barriers;
 };
 
 struct nhal_gfx_commands {
@@ -103,6 +108,7 @@ struct nhal_gfx_commands {
     __strong id<MTLBlitCommandEncoder> blit;
     nhal_status error;
     nhal_gfx_pass pass;
+    nhal_gfx_fence_list fences;
 };
 
 /* Gemeinsamer Zustand, gehört gfx.device. */
@@ -127,6 +133,10 @@ void nhal_mtl_push_error(const char* msg);
 MTLPixelFormat nhal_mtl_pixel_format(nhal_gfx_format f);
 id<MTLFunction> nhal_mtl_function(const nhal_gfx_shader* shader, const char* name);
 id<MTLDepthStencilState> nhal_mtl_depth_state(bool test, bool write, nhal_gfx_compare compare);
+/* Mit Stencil (d darf NULL sein: ohne). */
+id<MTLDepthStencilState> nhal_mtl_depth_stencil_state(const nhal_gfx_render_pipeline_desc* d);
+/* Tiefen- und Stencil-Format einer Pipeline setzen. */
+void nhal_mtl_set_depth_formats(MTLRenderPipelineDescriptor* pd, nhal_gfx_format depth);
 void nhal_mtl_configure_color(MTLRenderPipelineColorAttachmentDescriptor* c, const nhal_gfx_color_target* t);
 MTLCullMode nhal_mtl_cull(nhal_gfx_cull c);
 /* Layouts der Gruppen einer Pipeline-Beschreibung (NULL, wo keine). */

@@ -199,12 +199,14 @@ struct nhal_gfx_pass {
     bool occlusion_open;
     nhal_gfx_query_set* ts_set;
     uint32_t ts_end;
+    bool manual_barriers;
 };
 
 struct nhal_gfx_commands {
     d_list* L;
     nhal_status error;
     nhal_gfx_pass pass;
+    nhal_gfx_fence_list fences;
 };
 
 /* ── Helfer ────────────────────────────────────────────────────────────── */
@@ -271,9 +273,37 @@ static DXGI_FORMAT dxgi_format(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_RGBA16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
     case NHAL_GFX_FORMAT_RGBA32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
+    case NHAL_GFX_FORMAT_DEPTH16_UNORM: return DXGI_FORMAT_D16_UNORM;
+    case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
     default: return DXGI_FORMAT_UNKNOWN;
     }
 }
+
+/* Format der Ressource: typlos, wo Views ein anderes Format brauchen (Tiefe lesen, sRGB). */
+static DXGI_FORMAT resource_format(nhal_gfx_format f) {
+    switch (f) {
+    case NHAL_GFX_FORMAT_RGBA8_UNORM:
+    case NHAL_GFX_FORMAT_RGBA8_SRGB: return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case NHAL_GFX_FORMAT_BGRA8_UNORM:
+    case NHAL_GFX_FORMAT_BGRA8_SRGB: return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return DXGI_FORMAT_R32_TYPELESS;
+    case NHAL_GFX_FORMAT_DEPTH16_UNORM: return DXGI_FORMAT_R16_TYPELESS;
+    case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return DXGI_FORMAT_R24G8_TYPELESS;
+    default: return dxgi_format(f);
+    }
+}
+
+/* Format, unter dem der Shader eine Tiefentextur liest. */
+static DXGI_FORMAT depth_read_format(nhal_gfx_format f) {
+    switch (f) {
+    case NHAL_GFX_FORMAT_DEPTH16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    default: return DXGI_FORMAT_R32_FLOAT;
+    }
+}
+
+/* Index der ersten Stufe der View in der Ressource. */
+static UINT subresource(const nhal_gfx_texture* t) { return t->sub.base_mip + t->sub.base_layer * t->sub.mips; }
 
 static uint64_t completed_value(void) { return V.fence ? ID3D12Fence_GetCompletedValue(V.fence) : 0; }
 
@@ -877,39 +907,76 @@ static void* buffer_mapped(nhal_gfx_buffer* b) {
 
 /* ── Texturen, Sampler ─────────────────────────────────────────────────── */
 
-static void make_views(nhal_gfx_texture* t, DXGI_FORMAT srv_format) {
+/* Sichten für den Ausschnitt t->sub. Eine 2D-View auf einen Layer einer
+ * Array-Textur wird als Texture2DArray mit einem Layer angelegt (D3D12 kennt
+ * für TEXTURE2D keinen Layer). */
+static void make_views(nhal_gfx_texture* t) {
     t->srv = t->uav = t->rtv = t->dsv = D_NO_DESC;
+    const nhal_gfx_sub* s = &t->sub;
     const bool depth = nhal_gfx_is_depth(t->format);
+    const bool arrayed = s->layers > 1u;
+    const bool single = s->mip_count == 1u && s->layer_count == 1u;
     if (t->usage & NHAL_GFX_TEXTURE_SAMPLED) {
         t->srv = cpu_take(&V.views);
         if (t->srv != D_NO_DESC) {
             D3D12_SHADER_RESOURCE_VIEW_DESC d;
             memset(&d, 0, sizeof d);
-            d.Format = srv_format;
-            d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            d.Format = depth ? depth_read_format(t->format) : t->dxgi;
             d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            d.Texture2D.MipLevels = 1;
+            if (s->view_dim == NHAL_GFX_DIM_CUBE) {
+                d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+                d.TextureCube.MostDetailedMip = s->base_mip;
+                d.TextureCube.MipLevels = s->mip_count;
+            } else if (!arrayed) {
+                d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                d.Texture2D.MostDetailedMip = s->base_mip;
+                d.Texture2D.MipLevels = s->mip_count;
+            } else {
+                d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                d.Texture2DArray.MostDetailedMip = s->base_mip;
+                d.Texture2DArray.MipLevels = s->mip_count;
+                d.Texture2DArray.FirstArraySlice = s->base_layer;
+                d.Texture2DArray.ArraySize = s->layer_count;
+            }
             ID3D12Device_CreateShaderResourceView(V.dev, t->t.res, &d, cpu_at(&V.views, t->srv));
         }
     }
-    if (t->usage & NHAL_GFX_TEXTURE_STORAGE) {
+    if ((t->usage & NHAL_GFX_TEXTURE_STORAGE) && s->mip_count == 1u) {
         t->uav = cpu_take(&V.views);
         if (t->uav != D_NO_DESC) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC d;
             memset(&d, 0, sizeof d);
             d.Format = t->dxgi;
-            d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            if (!arrayed) {
+                d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+                d.Texture2D.MipSlice = s->base_mip;
+            } else {
+                d.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+                d.Texture2DArray.MipSlice = s->base_mip;
+                d.Texture2DArray.FirstArraySlice = s->base_layer;
+                d.Texture2DArray.ArraySize = s->layer_count;
+            }
             ID3D12Device_CreateUnorderedAccessView(V.dev, t->t.res, NULL, &d, cpu_at(&V.views, t->uav));
         }
     }
-    if (t->usage & NHAL_GFX_TEXTURE_RENDER_TARGET) {
+    if ((t->usage & NHAL_GFX_TEXTURE_RENDER_TARGET) && single) {
         if (depth) {
             t->dsv = cpu_take(&V.dsvs);
             if (t->dsv != D_NO_DESC) {
                 D3D12_DEPTH_STENCIL_VIEW_DESC d;
                 memset(&d, 0, sizeof d);
-                d.Format = DXGI_FORMAT_D32_FLOAT;
-                d.ViewDimension = t->samples > 1u ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
+                d.Format = dxgi_format(t->format);
+                if (t->samples > 1u) {
+                    d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
+                } else if (!arrayed) {
+                    d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                    d.Texture2D.MipSlice = s->base_mip;
+                } else {
+                    d.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                    d.Texture2DArray.MipSlice = s->base_mip;
+                    d.Texture2DArray.FirstArraySlice = s->base_layer;
+                    d.Texture2DArray.ArraySize = 1;
+                }
                 ID3D12Device_CreateDepthStencilView(V.dev, t->t.res, &d, cpu_at(&V.dsvs, t->dsv));
             }
         } else {
@@ -918,7 +985,17 @@ static void make_views(nhal_gfx_texture* t, DXGI_FORMAT srv_format) {
                 D3D12_RENDER_TARGET_VIEW_DESC d;
                 memset(&d, 0, sizeof d);
                 d.Format = t->dxgi;
-                d.ViewDimension = t->samples > 1u ? D3D12_RTV_DIMENSION_TEXTURE2DMS : D3D12_RTV_DIMENSION_TEXTURE2D;
+                if (t->samples > 1u) {
+                    d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+                } else if (!arrayed) {
+                    d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+                    d.Texture2D.MipSlice = s->base_mip;
+                } else {
+                    d.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+                    d.Texture2DArray.MipSlice = s->base_mip;
+                    d.Texture2DArray.FirstArraySlice = s->base_layer;
+                    d.Texture2DArray.ArraySize = 1;
+                }
                 ID3D12Device_CreateRenderTargetView(V.dev, t->t.res, &d, cpu_at(&V.rtvs, t->rtv));
             }
         }
@@ -933,14 +1010,15 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
     if ((s = nhal_gfx_check_texture_desc(d, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)).code) return s;
     const bool depth = nhal_gfx_is_depth(d->format);
     const uint32_t samples = nhal_gfx_samples(d->sample_count);
+    const nhal_gfx_sub sub = nhal_gfx_sub_of(d);
     D3D12_RESOURCE_DESC rd;
     memset(&rd, 0, sizeof rd);
     rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     rd.Width = d->width;
     rd.Height = d->height;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = depth && (d->usage & NHAL_GFX_TEXTURE_SAMPLED) ? DXGI_FORMAT_R32_TYPELESS : dxgi_format(d->format);
+    rd.DepthOrArraySize = (UINT16)sub.layers;
+    rd.MipLevels = (UINT16)sub.mips;
+    rd.Format = resource_format(d->format);
     rd.SampleDesc.Count = samples;
     rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     if (d->usage & NHAL_GFX_TEXTURE_STORAGE) rd.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -957,21 +1035,48 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
         zfree(t, sizeof *t);
         return nhal_status_error(NHAL_ERR_UNSUPPORTED, "D3D12 lehnt Format oder Usage dieser Textur ab");
     }
+    t->tr = &t->t;
+    t->sub = sub;
     t->width = d->width;
     t->height = d->height;
     t->format = d->format;
     t->dxgi = dxgi_format(d->format);
     t->usage = d->usage;
     t->samples = samples;
-    make_views(t, depth ? DXGI_FORMAT_R32_FLOAT : t->dxgi);
+    make_views(t);
     *out = t;
+    return nhal_status_ok();
+}
+
+static nhal_status texture_view_create(nhal_gfx_texture* t, const nhal_gfx_view_desc* d, nhal_gfx_texture** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    if (t->swapchain) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Views von Oberflächen-Texturen");
+    nhal_gfx_sub sub;
+    nhal_gfx_format format;
+    const nhal_status s = nhal_gfx_check_view(&t->sub, t->format, t->samples, d, &format, &sub);
+    if (s.code) return s;
+    nhal_gfx_texture* v = (nhal_gfx_texture*)zalloc(sizeof *v);
+    if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die View");
+    v->t.res = t->t.res;
+    v->tr = t->tr;
+    v->sub = sub;
+    v->width = nhal_gfx_mip_size(sub.width0, sub.base_mip);
+    v->height = nhal_gfx_mip_size(sub.height0, sub.base_mip);
+    v->format = format;
+    v->dxgi = dxgi_format(format);
+    v->usage = t->usage;
+    v->samples = 1;
+    make_views(v);
+    *out = v;
     return nhal_status_ok();
 }
 
 static void texture_destroy(nhal_gfx_texture* t) {
     if (!t || t->swapchain) return;
     garbage g = empty_garbage();
-    g.object = (IUnknown*)t->t.res;
+    g.object = t->sub.view ? NULL : (IUnknown*)t->t.res;
     g.cpu_view[0] = t->srv;
     g.cpu_view[1] = t->uav;
     g.rtv = t->rtv;
@@ -981,40 +1086,47 @@ static void texture_destroy(nhal_gfx_texture* t) {
     trash(g);
 }
 
-static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
-    if (!t || !data) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur oder Daten fehlen");
-    if (!(t->usage & NHAL_GFX_TEXTURE_COPY_DST)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "texture_write braucht Usage COPY_DST");
+static nhal_status texture_write_level(nhal_gfx_texture* t, uint32_t mip, uint32_t layer, const void* data, uint32_t bpr) {
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    uint32_t w = 0, h = 0;
+    const nhal_status cs = nhal_gfx_check_write_level(&t->sub, t->format, t->usage, mip, layer, data, bpr, &w, &h);
+    if (cs.code) return cs;
     const uint32_t bpp = nhal_gfx_format_bytes(t->format);
-    if (bpr < t->width * bpp || bpr % bpp)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row zu klein oder nicht durch Pixelgröße teilbar");
     if (nhal_gfx_is_depth(t->format)) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht beschreiben");
-    const uint32_t pitch = (t->width * bpp + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
-    nhal_gfx_buffer* st = staging_with(NULL, (uint64_t)pitch * t->height);
+    const uint32_t pitch = (w * bpp + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
+    nhal_gfx_buffer* st = staging_with(NULL, (uint64_t)pitch * h);
     d_list* L = st ? upload_list() : NULL;
     if (!L) {
         if (st) drop_buffer(st);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Upload");
     }
-    for (uint32_t y = 0; y < t->height; ++y)
-        memcpy((uint8_t*)st->mapped + (size_t)y * pitch, (const uint8_t*)data + (size_t)y * bpr, (size_t)t->width * bpp);
+    for (uint32_t y = 0; y < h; ++y)
+        memcpy((uint8_t*)st->mapped + (size_t)y * pitch, (const uint8_t*)data + (size_t)y * bpr, (size_t)w * bpp);
     use(L, &st->t, D3D12_RESOURCE_STATE_GENERIC_READ);
-    use(L, &t->t, D3D12_RESOURCE_STATE_COPY_DEST);
+    use(L, t->tr, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst, src;
     memset(&dst, 0, sizeof dst);
     memset(&src, 0, sizeof src);
     dst.pResource = t->t.res;
     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.SubresourceIndex = mip + layer * t->sub.mips;
     src.pResource = st->t.res;
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src.PlacedFootprint.Footprint.Format = t->dxgi;
-    src.PlacedFootprint.Footprint.Width = t->width;
-    src.PlacedFootprint.Footprint.Height = t->height;
+    src.PlacedFootprint.Footprint.Width = w;
+    src.PlacedFootprint.Footprint.Height = h;
     src.PlacedFootprint.Footprint.Depth = 1;
     src.PlacedFootprint.Footprint.RowPitch = pitch;
     ID3D12GraphicsCommandList_CopyTextureRegion(L->cl, &dst, 0, 0, 0, &src, NULL);
     drop_buffer(st);
     return nhal_status_ok();
 }
+
+static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
+    return texture_write_level(t, 0, 0, data, bpr);
+}
+
+static D3D12_COMPARISON_FUNC compare_func(nhal_gfx_compare c);
 
 static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampler** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
@@ -1028,14 +1140,23 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
         zfree(sm, sizeof *sm);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Zu viele Sampler");
     }
+    if (d->compare_enable && d->compare > NHAL_GFX_COMPARE_NEVER) {
+        cpu_give(&V.samplers, sm->cpu);
+        zfree(sm, sizeof *sm);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
+    }
     D3D12_SAMPLER_DESC sd;
     memset(&sd, 0, sizeof sd);
-    sd.Filter = d->filter == NHAL_GFX_FILTER_LINEAR ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_POINT;
+    /* Filter wie D3D12_ENCODE_BASIC_FILTER: min << 4 | mag << 2 | mip | Vergleich << 7 */
+    const UINT lin = d->filter == NHAL_GFX_FILTER_LINEAR ? 1u : 0u;
+    const UINT mip = d->mip_filter == NHAL_GFX_MIP_LINEAR ? 1u : 0u;
+    sd.Filter = (D3D12_FILTER)((lin << 4) | (lin << 2) | mip | (d->compare_enable ? 0x80u : 0u));
     sd.AddressU = sd.AddressV = sd.AddressW =
         d->address == NHAL_GFX_ADDRESS_REPEAT ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sd.MaxAnisotropy = 1;
-    sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    sd.MaxLOD = 0.25f;
+    sd.ComparisonFunc = d->compare_enable ? compare_func(d->compare) : D3D12_COMPARISON_FUNC_NEVER;
+    sd.MaxLOD = d->mip_filter == NHAL_GFX_MIP_NONE ? 0.25f : D3D12_FLOAT32_MAX;
+    sm->compare = d->compare_enable;
     ID3D12Device_CreateSampler(V.dev, &sd, cpu_at(&V.samplers, sm->cpu));
     *out = sm;
     return nhal_status_ok();
@@ -1147,6 +1268,7 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     *out = NULL;
     nhal_status s = not_ready();
     if (s.code) return s;
+    if ((s = nhal_gfx_pool_room(d->pool)).code) return s;
     const nhal_gfx_layout* l = &d->layout->layout;
     nhal_gfx_slot slots[NHAL_GFX_MAX_BINDINGS];
     d_res res[NHAL_GFX_MAX_BINDINGS];
@@ -1162,14 +1284,15 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
         if (kind >= NHAL_GFX_BIND_UNIFORM_BUFFER && kind <= NHAL_GFX_BIND_READ_STORAGE_BUFFER && e->buffer) {
             if (e->offset >= e->buffer->size || (e->size && e->size > e->buffer->size - e->offset))
                 return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers");
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, e->buffer->usage, NHAL_GFX_FORMAT_NONE, e->offset };
+            slots[e->slot] = nhal_gfx_slot_buffer(e->buffer->usage, e->offset);
             res[e->slot].buffer = e->buffer;
             res[e->slot].offset = e->offset;
-        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE) && e->texture) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, e->texture->usage, e->texture->format, 0 };
+        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE ||
+                    kind == NHAL_GFX_BIND_DEPTH_TEXTURE) && e->texture) {
+            slots[e->slot] = nhal_gfx_slot_texture(e->texture->usage, e->texture->format, &e->texture->sub);
             res[e->slot].texture = e->texture;
-        } else if (kind == NHAL_GFX_BIND_SAMPLER && e->sampler) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+        } else if ((kind == NHAL_GFX_BIND_SAMPLER || kind == NHAL_GFX_BIND_COMPARISON_SAMPLER) && e->sampler) {
+            slots[e->slot] = nhal_gfx_slot_sampler(e->sampler->compare);
             res[e->slot].sampler = e->sampler;
         }
     }
@@ -1178,11 +1301,26 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     if (!g) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Gruppe");
     g->layout = *l;
     memcpy(g->res, res, sizeof res);
+    if (d->pool) {
+        g->pool = d->pool;
+        nhal_gfx_pool_add(d->pool, g);
+    }
     *out = g;
     return nhal_status_ok();
 }
 
-static void group_destroy(nhal_gfx_group* g) { zfree(g, sizeof *g); }
+/* Gruppen halten nur Zeiger; was die GPU braucht, liegt in der Befehlsliste. */
+static void free_group(nhal_gfx_group* g) { zfree(g, sizeof *g); }
+
+static void group_destroy(nhal_gfx_group* g) {
+    if (g && !g->pool) free_group(g);
+}
+
+static nhal_status group_pool_create(const nhal_gfx_group_pool_desc* d, nhal_gfx_group_pool** out) {
+    return nhal_gfx_pool_create(V.alloc, d, out);
+}
+static void group_pool_reset(nhal_gfx_group_pool* p) { nhal_gfx_pool_reset(p, free_group); }
+static void group_pool_destroy(nhal_gfx_group_pool* p) { nhal_gfx_pool_destroy(V.alloc, p, free_group); }
 
 /* ── Pipelines ─────────────────────────────────────────────────────────── */
 
@@ -1191,7 +1329,11 @@ static bool is_buffer_kind(nhal_gfx_binding_kind k) {
 }
 
 static bool is_texture_kind(nhal_gfx_binding_kind k) {
-    return k == NHAL_GFX_BIND_SAMPLED_TEXTURE || k == NHAL_GFX_BIND_STORAGE_TEXTURE;
+    return k == NHAL_GFX_BIND_SAMPLED_TEXTURE || k == NHAL_GFX_BIND_STORAGE_TEXTURE || k == NHAL_GFX_BIND_DEPTH_TEXTURE;
+}
+
+static bool is_sampler_kind(nhal_gfx_binding_kind k) {
+    return k == NHAL_GFX_BIND_SAMPLER || k == NHAL_GFX_BIND_COMPARISON_SAMPLER;
 }
 
 /* Layout eines Registerraums: Slot-Bindungen (Raum 0) oder Gruppe g. */
@@ -1245,7 +1387,7 @@ static nhal_status make_root(nhal_gfx_pipeline* p, bool graphics) {
                 dwords += 2;
             } else if (is_texture_kind(b->kind)) {
                 D3D12_DESCRIPTOR_RANGE* r = &ranges[g * 2u][nt];
-                r->RangeType = b->kind == NHAL_GFX_BIND_SAMPLED_TEXTURE ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+                r->RangeType = b->kind == NHAL_GFX_BIND_STORAGE_TEXTURE ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
                 r->NumDescriptors = 1;
                 r->BaseShaderRegister = b->slot;
                 r->RegisterSpace = g;
@@ -1335,6 +1477,19 @@ static D3D12_COMPARISON_FUNC compare_func(nhal_gfx_compare c) {
     }
 }
 
+static D3D12_STENCIL_OP stencil_op(nhal_gfx_stencil_op o) {
+    switch (o) {
+    case NHAL_GFX_STENCIL_ZERO: return D3D12_STENCIL_OP_ZERO;
+    case NHAL_GFX_STENCIL_REPLACE: return D3D12_STENCIL_OP_REPLACE;
+    case NHAL_GFX_STENCIL_INVERT: return D3D12_STENCIL_OP_INVERT;
+    case NHAL_GFX_STENCIL_INCREMENT_CLAMP: return D3D12_STENCIL_OP_INCR_SAT;
+    case NHAL_GFX_STENCIL_DECREMENT_CLAMP: return D3D12_STENCIL_OP_DECR_SAT;
+    case NHAL_GFX_STENCIL_INCREMENT_WRAP: return D3D12_STENCIL_OP_INCR;
+    case NHAL_GFX_STENCIL_DECREMENT_WRAP: return D3D12_STENCIL_OP_DECR;
+    default: return D3D12_STENCIL_OP_KEEP;
+    }
+}
+
 static void blend_state(const nhal_gfx_color_target* t, D3D12_RENDER_TARGET_BLEND_DESC* b) {
     memset(b, 0, sizeof *b);
     const uint32_t m = t->write_mask ? t->write_mask : NHAL_GFX_WRITE_ALL; /* Bits wie D3D12_COLOR_WRITE_ENABLE */
@@ -1391,7 +1546,7 @@ void nhal_d3d_fill_gfx_state(nhal_d3d_gfx_state* g, uint32_t color_count, const 
     g->depth.DepthEnable = depth != NHAL_GFX_FORMAT_NONE;
     g->depth.DepthWriteMask = write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
     g->depth.DepthFunc = test ? compare_func(cmp) : D3D12_COMPARISON_FUNC_ALWAYS;
-    g->dsv = depth != NHAL_GFX_FORMAT_NONE ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_UNKNOWN;
+    g->dsv = depth != NHAL_GFX_FORMAT_NONE ? dxgi_format(depth) : DXGI_FORMAT_UNKNOWN;
 }
 
 static D3D12_SHADER_BYTECODE bytecode(ID3DBlob* b) {
@@ -1402,6 +1557,8 @@ static D3D12_SHADER_BYTECODE bytecode(ID3DBlob* b) {
     }
     return c;
 }
+
+static D3D12_STENCIL_OP stencil_op(nhal_gfx_stencil_op o);
 
 static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d, nhal_gfx_pipeline** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
@@ -1422,6 +1579,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
     nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)zalloc(sizeof *p);
     if (!p) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Pipeline");
@@ -1459,6 +1617,22 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
         nhal_d3d_gfx_state st;
         nhal_d3d_fill_gfx_state(&st, d->color_count, d->colors, d->depth_format, d->depth_test, d->depth_write,
                                 d->depth_compare, d->cull, d->front_face);
+        if (d->stencil_test) {
+            st.depth.StencilEnable = TRUE;
+            st.depth.StencilReadMask = (UINT8)nhal_gfx_stencil_mask(d->stencil_read_mask);
+            st.depth.StencilWriteMask = (UINT8)nhal_gfx_stencil_mask(d->stencil_write_mask);
+            const nhal_gfx_stencil_face* f[2] = { &d->stencil_front, &d->stencil_back };
+            D3D12_DEPTH_STENCILOP_DESC* o[2] = { &st.depth.FrontFace, &st.depth.BackFace };
+            for (int i = 0; i < 2; ++i) {
+                o[i]->StencilFailOp = stencil_op(f[i]->fail_op);
+                o[i]->StencilDepthFailOp = stencil_op(f[i]->depth_fail_op);
+                o[i]->StencilPassOp = stencil_op(f[i]->pass_op);
+                o[i]->StencilFunc = compare_func(f[i]->compare);
+            }
+        }
+        st.raster.DepthBias = d->depth_bias;
+        st.raster.SlopeScaledDepthBias = d->depth_bias_slope;
+        st.raster.DepthBiasClamp = d->depth_bias_clamp;
         g.BlendState = st.blend;
         memcpy(g.RTVFormats, st.formats.RTFormats, sizeof g.RTVFormats);
         g.SampleMask = UINT_MAX;
@@ -1622,12 +1796,14 @@ static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
                 V.user_done = V.user;
             }
             if (serial) *serial = V.user;
+            nhal_gfx_fence_signal(&c->fences, V.user);
         } else {
             s = nhal_status_error(NHAL_ERR_IO, "Abschicken fehlgeschlagen (Details: take_error)");
         }
     } else {
         list_retire(c->L, V.submitted); /* nie abgeschickt: sofort wieder frei */
     }
+    nhal_gfx_fence_signal(&c->fences, 0); /* nur noch nicht gesetzte (Fehlerfall) */
     stamp_garbage();
     collect_garbage();
     zfree(c, sizeof *c);
@@ -1655,6 +1831,26 @@ static nhal_status gfx_wait(uint64_t serial, uint64_t timeout_ns) {
     WaitForSingleObject(V.fence_event, ms);
     advance_user();
     return V.user_done >= serial ? nhal_status_ok() : nhal_status_error(NHAL_ERR_BUSY, "Zeit abgelaufen, GPU noch nicht so weit");
+}
+
+static nhal_status fence_create(nhal_gfx_fence** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = (nhal_gfx_fence*)zalloc(sizeof **out);
+    return *out ? nhal_status_ok() : nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Fence");
+}
+static void fence_destroy(nhal_gfx_fence* f) { zfree(f, sizeof *f); }
+static void commands_signal_fence(nhal_gfx_commands* c, nhal_gfx_fence* f) {
+    if (!c) return;
+    if (!f || !nhal_gfx_fence_add(&c->fences, f))
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Fence fehlt oder mehr als NHAL_GFX_MAX_FENCES"));
+}
+static nhal_status fence_status(const nhal_gfx_fence* f) { return nhal_gfx_fence_status(f, gfx_completed()); }
+static nhal_status fence_wait(const nhal_gfx_fence* f, uint64_t timeout_ns) {
+    const nhal_status s = fence_status(f);
+    return s.code == NHAL_ERR_BUSY ? gfx_wait(f->serial, timeout_ns) : s;
+}
+static void fence_reset(nhal_gfx_fence* f) {
+    if (f) f->serial = 0;
 }
 
 static bool can_copy(nhal_gfx_commands* c) {
@@ -1688,6 +1884,8 @@ static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_textu
     if (!(src->usage & NHAL_GFX_TEXTURE_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_texture_to_buffer braucht COPY_SRC/COPY_DST"));
     if (nhal_gfx_is_depth(src->format)) REC(c, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht kopieren"));
+    if (src->sub.mip_count > 1u || src->sub.layer_count > 1u)
+        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle braucht genau eine Stufe und einen Layer (View)"));
     const uint32_t bpp = nhal_gfx_format_bytes(src->format);
     if (bpr % NHAL_GFX_ROW_ALIGN || bpr < src->width * bpp)
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row: Vielfaches von 256 und mindestens eine Zeile"));
@@ -1707,13 +1905,14 @@ static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_textu
         }
     }
     nhal_gfx_buffer* target = direct ? dst : tmp;
-    use(L, &src->t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    use(L, src->tr, D3D12_RESOURCE_STATE_COPY_SOURCE);
     use(L, &target->t, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION to, from;
     memset(&to, 0, sizeof to);
     memset(&from, 0, sizeof from);
     from.pResource = src->t.res;
     from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    from.SubresourceIndex = subresource(src);
     to.pResource = target->t.res;
     to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     to.PlacedFootprint.Offset = direct ? offset : 0;
@@ -1760,8 +1959,9 @@ static nhal_gfx_pass* open_pass(nhal_gfx_commands* c) {
 }
 
 static nhal_gfx_tex_info tex_info(const nhal_gfx_texture* t) {
-    nhal_gfx_tex_info i = { false, 0, 0, 0, 0, NHAL_GFX_FORMAT_NONE };
-    if (t) i = (nhal_gfx_tex_info){ true, t->width, t->height, t->samples ? t->samples : 1u, t->usage, t->format };
+    nhal_gfx_tex_info i;
+    memset(&i, 0, sizeof i);
+    if (t) i = nhal_gfx_tex_info_of(&t->sub, t->samples ? t->samples : 1u, t->usage, t->format);
     return i;
 }
 
@@ -1810,7 +2010,7 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     for (uint32_t i = 0; i < n; ++i) {
         nhal_gfx_texture* t = d->colors[i].texture;
         if (t->rtv == D_NO_DESC) return fail(c, nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Farbziel ohne RTV"));
-        use(L, &t->t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        use(L, t->tr, D3D12_RESOURCE_STATE_RENDER_TARGET);
         rtv[i] = cpu_at(&V.rtvs, t->rtv);
         p->colors[i] = t;
         p->resolves[i] = d->colors[i].resolve;
@@ -1818,7 +2018,7 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     p->color_count = n;
     if (d->depth) {
         if (d->depth->dsv == D_NO_DESC) return fail(c, nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Tiefenziel ohne DSV"));
-        use(L, &d->depth->t, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        use(L, d->depth->tr, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         dsv = cpu_at(&V.dsvs, d->depth->dsv);
         p->depth = d->depth;
     }
@@ -1826,8 +2026,15 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     for (uint32_t i = 0; i < n; ++i) {
         if (d->colors[i].load != NHAL_GFX_LOAD_KEEP) ID3D12GraphicsCommandList_ClearRenderTargetView(cl, rtv[i], d->colors[i].clear_color, 0, NULL);
     }
-    if (d->depth && d->depth_load != NHAL_GFX_LOAD_KEEP)
-        ID3D12GraphicsCommandList_ClearDepthStencilView(cl, dsv, D3D12_CLEAR_FLAG_DEPTH, d->clear_depth, 0, 0, NULL);
+    if (d->depth) {
+        const bool stencil = nhal_gfx_has_stencil(d->depth->format);
+        UINT flags = d->depth_load != NHAL_GFX_LOAD_KEEP ? D3D12_CLEAR_FLAG_DEPTH : 0u;
+        if (stencil && d->stencil_load != NHAL_GFX_LOAD_KEEP) flags |= D3D12_CLEAR_FLAG_STENCIL;
+        if (flags)
+            ID3D12GraphicsCommandList_ClearDepthStencilView(cl, dsv, (D3D12_CLEAR_FLAGS)flags, d->clear_depth,
+                                                            (UINT8)(d->clear_stencil & 0xFFu), 0, NULL);
+    }
+    ID3D12GraphicsCommandList_OMSetStencilRef(cl, 0);
     p->occlusion = d->occlusion;
     timestamps_begin(p, &d->timestamps);
     set_viewport(cl, 0, 0, (float)p->width, (float)p->height);
@@ -1846,6 +2053,7 @@ static nhal_gfx_pass* compute_pass_begin(nhal_gfx_commands* c, const nhal_gfx_co
     }
     timestamps_begin(p, t);
     p->kind = D_PASS_COMPUTE;
+    p->manual_barriers = d && d->manual_barriers;
     return p;
 }
 
@@ -1860,9 +2068,10 @@ static void pass_end(nhal_gfx_pass* p) {
     if (p->kind == D_PASS_RENDER) {
         for (uint32_t i = 0; i < p->color_count; ++i) {
             if (!p->resolves[i]) continue;
-            use(L, &p->colors[i]->t, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
-            use(L, &p->resolves[i]->t, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-            ID3D12GraphicsCommandList_ResolveSubresource(cl, p->resolves[i]->t.res, 0, p->colors[i]->t.res, 0, p->colors[i]->dxgi);
+            use(L, p->colors[i]->tr, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+            use(L, p->resolves[i]->tr, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            ID3D12GraphicsCommandList_ResolveSubresource(cl, p->resolves[i]->t.res, subresource(p->resolves[i]),
+                                                         p->colors[i]->t.res, 0, p->colors[i]->dxgi);
         }
     }
     if (p->ts_set) ID3D12GraphicsCommandList_EndQuery(cl, p->ts_set->heap, D3D12_QUERY_TYPE_TIMESTAMP, p->ts_end);
@@ -1913,7 +2122,7 @@ static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b,
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, b->usage, NHAL_GFX_FORMAT_NONE, offset };
+    p->slots[slot] = nhal_gfx_slot_buffer(b->usage, offset);
     memset(&p->res[slot], 0, sizeof p->res[slot]);
     p->res[slot].buffer = b;
     p->res[slot].offset = offset;
@@ -1923,7 +2132,7 @@ static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b,
 static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* t) {
     if (!check_slot(p, slot)) return;
     if (!t) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, t->usage, t->format, 0 };
+    p->slots[slot] = nhal_gfx_slot_texture(t->usage, t->format, &t->sub);
     memset(&p->res[slot], 0, sizeof p->res[slot]);
     p->res[slot].texture = t;
     p->dirty = true;
@@ -1932,7 +2141,7 @@ static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     memset(&p->res[slot], 0, sizeof p->res[slot]);
     p->res[slot].sampler = s;
     p->dirty = true;
@@ -2005,6 +2214,7 @@ static D3D12_RESOURCE_STATES state_for(nhal_gfx_binding_kind k) {
     case NHAL_GFX_BIND_STORAGE_BUFFER:
     case NHAL_GFX_BIND_STORAGE_TEXTURE: return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     case NHAL_GFX_BIND_SAMPLED_TEXTURE:
+    case NHAL_GFX_BIND_DEPTH_TEXTURE:
         return D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     default: return D3D12_RESOURCE_STATE_GENERIC_READ;
     }
@@ -2019,7 +2229,7 @@ static bool bind_space(nhal_gfx_pass* p, uint32_t g, const nhal_gfx_layout* l, c
     for (uint32_t i = 0; i < l->count; ++i) {
         const nhal_gfx_binding_kind k = l->bindings[i].kind;
         nt += is_texture_kind(k);
-        ns += k == NHAL_GFX_BIND_SAMPLER;
+        ns += is_sampler_kind(k);
     }
     D3D12_CPU_DESCRIPTOR_HANDLE tex_cpu = { 0 }, smp_cpu = { 0 };
     D3D12_GPU_DESCRIPTOR_HANDLE tex_gpu = { 0 }, smp_gpu = { 0 };
@@ -2047,12 +2257,12 @@ static bool bind_space(nhal_gfx_pass* p, uint32_t g, const nhal_gfx_layout* l, c
             }
         } else if (is_texture_kind(b->kind)) {
             nhal_gfx_texture* t = r->texture;
-            const uint32_t src = b->kind == NHAL_GFX_BIND_SAMPLED_TEXTURE ? t->srv : t->uav;
+            const uint32_t src = b->kind == NHAL_GFX_BIND_STORAGE_TEXTURE ? t->uav : t->srv;
             if (src == D_NO_DESC) {
                 record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur hat keine passende Sicht (Usage)"));
                 return false;
             }
-            use(L, &t->t, state_for(b->kind));
+            use(L, t->tr, state_for(b->kind));
             D3D12_CPU_DESCRIPTOR_HANDLE dst = tex_cpu;
             dst.ptr += (SIZE_T)it++ * V.view_stride;
             ID3D12Device_CopyDescriptorsSimple(V.dev, 1, dst, cpu_at(&V.views, src), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -2060,7 +2270,7 @@ static bool bind_space(nhal_gfx_pass* p, uint32_t g, const nhal_gfx_layout* l, c
             const UINT param = pl->buffer_param[b->slot];
             if (compute) ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(cl, param, r->accel);
             else ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(cl, param, r->accel);
-        } else if (b->kind == NHAL_GFX_BIND_SAMPLER) {
+        } else if (is_sampler_kind(b->kind)) {
             D3D12_CPU_DESCRIPTOR_HANDLE dst = smp_cpu;
             dst.ptr += (SIZE_T)is++ * V.smp_stride;
             ID3D12Device_CopyDescriptorsSimple(V.dev, 1, dst, cpu_at(&V.samplers, r->sampler->cpu), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
@@ -2172,7 +2382,19 @@ static void pass_dispatch(nhal_gfx_pass* p, uint32_t x, uint32_t y, uint32_t z) 
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Höchstens 65535 Gruppen je Achse"));
     if (!x || !y || !z) return;
     ID3D12GraphicsCommandList_Dispatch(p->owner->L->cl, x, y, z);
-    uav_barrier(p->owner->L); /* wie WebGPU: Ergebnisse sind im nächsten Dispatch sichtbar */
+    if (!p->manual_barriers) uav_barrier(p->owner->L); /* wie WebGPU: Ergebnisse sind im nächsten Dispatch sichtbar */
+}
+
+static void pass_barrier(nhal_gfx_pass* p) {
+    if (!pass_open(p)) return;
+    if (p->kind != D_PASS_COMPUTE || !p->manual_barriers)
+        REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_barrier nur im Compute-Pass mit manual_barriers"));
+    uav_barrier(p->owner->L);
+}
+
+static void pass_set_stencil_reference(nhal_gfx_pass* p, uint32_t ref) {
+    if (!render_only(p, "Stencil gibt es nur im Render-Pass")) return;
+    ID3D12GraphicsCommandList_OMSetStencilRef(p->owner->L->cl, ref & 0xFFu);
 }
 
 static void pass_dispatch_indirect(nhal_gfx_pass* p, nhal_gfx_buffer* b, uint64_t offset) {
@@ -2181,7 +2403,7 @@ static void pass_dispatch_indirect(nhal_gfx_pass* p, nhal_gfx_buffer* b, uint64_
     if (!ready_to_draw(p, D_COMPUTE)) return;
     use(p->owner->L, &b->t, D3D12_RESOURCE_STATE_GENERIC_READ);
     ID3D12GraphicsCommandList_ExecuteIndirect(p->owner->L->cl, V.sig_dispatch, 1, b->t.res, offset, NULL, 0);
-    uav_barrier(p->owner->L);
+    if (!p->manual_barriers) uav_barrier(p->owner->L);
 }
 
 static void pass_begin_occlusion(nhal_gfx_pass* p, uint32_t index) {
@@ -2212,6 +2434,8 @@ struct nhal_gfx_surface {
     uint32_t current; /* UINT32_MAX = keins vergeben */
     uint32_t width, height;
     bool vsync;
+    nhal_gfx_format format; /* BGRA8_UNORM oder BGRA8_SRGB (Sicht auf dieselben Puffer) */
+    nhal_gfx_texture* depth;
 };
 
 static void release_images(nhal_gfx_surface* sf) {
@@ -2241,6 +2465,7 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     if (!sf) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Oberfläche");
     sf->hwnd = (HWND)d->handle;
     sf->current = UINT32_MAX;
+    sf->format = NHAL_GFX_FORMAT_BGRA8_UNORM;
     *out = sf;
     return nhal_status_ok();
 }
@@ -2248,14 +2473,21 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
 static void surface_destroy(nhal_gfx_surface* sf) {
     if (!sf) return;
     release_images(sf);
+    texture_destroy(sf->depth);
     release(sf->swapchain);
     zfree(sf, sizeof *sf);
 }
 
-static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    if (!sf || !w || !h || w > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || h > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_surface_config* c) {
+    if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
+    const uint32_t w = c->width, h = c->height;
+    const bool vsync = c->vsync;
+    if (!w || !h || w > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || h > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
     release_images(sf);
+    sf->format = c->srgb ? NHAL_GFX_FORMAT_BGRA8_SRGB : NHAL_GFX_FORMAT_BGRA8_UNORM;
     const UINT flags = V.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
     HRESULT hr;
     if (!sf->swapchain) {
@@ -2293,22 +2525,41 @@ static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t 
         memset(t, 0, sizeof *t);
         if (FAILED(IDXGISwapChain3_GetBuffer(sf->swapchain, i, &IID_ID3D12Resource, (void**)&t->t.res)))
             return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Puffer der Swapchain fehlt");
+        t->tr = &t->t;
         t->width = w;
         t->height = h;
-        t->format = NHAL_GFX_FORMAT_BGRA8_UNORM;
-        t->dxgi = DXGI_FORMAT_B8G8R8A8_UNORM;
+        t->format = sf->format;
+        t->dxgi = dxgi_format(sf->format); /* sRGB: Sicht mit _SRGB auf den UNORM-Puffer (Flip-Modell) */
         t->usage = NHAL_GFX_TEXTURE_RENDER_TARGET | NHAL_GFX_TEXTURE_COPY_SRC;
         t->samples = 1;
         t->swapchain = true;
-        make_views(t, t->dxgi);
+        t->sub.width0 = w;
+        t->sub.height0 = h;
+        t->sub.mips = t->sub.mip_count = t->sub.layers = t->sub.layer_count = 1;
+        t->sub.dim = t->sub.view_dim = NHAL_GFX_DIM_2D;
+        make_views(t);
     }
     sf->width = w;
     sf->height = h;
     sf->vsync = vsync;
+    texture_destroy(sf->depth);
+    sf->depth = NULL;
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
+        const nhal_gfx_texture_desc td = { w, h, c->depth_format, NHAL_GFX_TEXTURE_RENDER_TARGET, 1, 1, 1, NHAL_GFX_DIM_2D };
+        const nhal_status s = texture_create(&td, &sf->depth);
+        if (s.code) return s;
+    }
     return nhal_status_ok();
 }
 
-static nhal_gfx_format surface_format(const nhal_gfx_surface* sf) { return sf ? NHAL_GFX_FORMAT_BGRA8_UNORM : NHAL_GFX_FORMAT_NONE; }
+static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
+    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    return surface_configure_ex(sf, &c);
+}
+
+static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
+
+static nhal_gfx_format surface_format(const nhal_gfx_surface* sf) { return sf ? sf->format : NHAL_GFX_FORMAT_NONE; }
 
 static nhal_status surface_acquire(nhal_gfx_surface* sf, nhal_gfx_texture** out) {
     if (!sf || !out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder out fehlt");
@@ -2670,7 +2921,7 @@ void nhal_d3d_uav_barrier(nhal_gfx_commands* c) { uav_barrier(c->L); }
 
 void nhal_d3d_set_accel(nhal_gfx_pass* p, uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS va) {
     if (!check_slot(p, slot)) return;
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_ACCEL, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_accel();
     memset(&p->res[slot], 0, sizeof p->res[slot]);
     p->res[slot].accel = va;
     p->dirty = true;
@@ -2756,6 +3007,10 @@ static const nhal_gfx_device_v2 table = {
     pass_draw, pass_draw_indexed, pass_draw_indirect, pass_draw_indexed_indirect,
     pass_dispatch, pass_dispatch_indirect, pass_begin_occlusion, pass_end_occlusion,
     surface_create, surface_destroy, surface_configure, surface_format, surface_acquire, surface_present,
+    texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
+    fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
+    group_pool_create, group_pool_reset, group_pool_destroy,
+    surface_configure_ex, surface_depth,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

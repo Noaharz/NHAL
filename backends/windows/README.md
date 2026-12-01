@@ -32,6 +32,10 @@
 - Puffer sind Root-Deskriptoren: `(RW)StructuredBuffer` oder
   `(RW)ByteAddressBuffer`, keine typisierten `Buffer<…>`.
 - Vertex-Attribut `location n` hat die Semantik `TEXCOORDn`.
+- Texturen mit mehreren Layern liest der Shader als `Texture2DArray`, auch
+  über eine 2D-View auf einen einzelnen Layer (D3D12 kennt für `Texture2D`
+  keinen Layer). Cube-Views sind `TextureCube`, Tiefentexturen `Texture2D<float>`
+  mit `SamplerComparisonState`.
 - Unterschied: `SV_InstanceID` zählt ab 0, auch mit `first_instance`.
 
 ## Zustände (beschrieben, nicht versteckt)

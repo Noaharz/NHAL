@@ -11,7 +11,10 @@ addToLibrary({
           state: 0, reason: 0, device: null, name: "", errors: [], done: [], objs: [null], free: [],
           submitted: 0, completed: 0, ts: false, fi: false, pool: [],
           formats: ["", "r8unorm", "rgba8unorm", "rgba8unorm-srgb", "bgra8unorm", "bgra8unorm-srgb",
-                    "r32float", "rg32float", "rgba16float", "rgba32float", "depth32float"],
+                    "r32float", "rg32float", "rgba16float", "rgba32float", "depth32float", "depth16unorm", "depth24plus-stencil8"],
+          dims: ["2d", "2d", "2d-array", "cube"],
+          sops: ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clamp", "increment-wrap",
+                 "decrement-wrap"],
           vformats: ["", "float32", "float32x2", "float32x3", "float32x4", "unorm8x4", "uint32"],
           compares: ["less", "less-equal", "greater", "greater-equal", "equal", "not-equal", "always", "never"]
       };
@@ -20,32 +23,54 @@ addToLibrary({
       g.add = (o) => { const id = g.free.length ? g.free.pop() : g.objs.length; g.objs[id] = o; return id; };
       g.del = (id) => { if (id > 0 && id < g.objs.length) { g.objs[id] = null; g.free.push(id); } };
 
-      // Bind-Group-Layout aus (slot, kind, stages, format)-Vierern.
+      // Bind-Group-Layout aus (slot, kind, stages, format, dimension)-Fünfern.
       g.bgl = (u32, at, count) => {
           const entries = [];
           const bindings = [];
           for (let i = 0; i < count; ++i) {
-              const slot = u32[at++], kind = u32[at++], stages = u32[at++], fmt = u32[at++];
+              const slot = u32[at++], kind = u32[at++], stages = u32[at++], fmt = u32[at++], dim = u32[at++];
               const e = { binding: slot, visibility: stages & 7 };
               if (kind === 1) e.buffer = { type: "uniform" };
               else if (kind === 2) e.buffer = { type: "storage" };
               else if (kind === 3) e.buffer = { type: "read-only-storage" };
-              else if (kind === 4) e.texture = { sampleType: "float" };
+              else if (kind === 4) e.texture = { sampleType: "float", viewDimension: g.dims[dim] };
               else if (kind === 5) e.storageTexture = { access: "write-only", format: g.formats[fmt] };
+              else if (kind === 8) e.texture = { sampleType: "depth", viewDimension: g.dims[dim] };
+              else if (kind === 9) e.sampler = { type: "comparison" };
               else e.sampler = { type: "filtering" };
               entries.push(e);
-              bindings.push({ slot: slot, kind: kind });
+              bindings.push({ slot: slot, kind: kind, dim: dim });
           }
           return { bgl: g.device.createBindGroupLayout({ entries: entries }), bindings: bindings, at: at };
       };
-      g.resource = (kind, id, offset, size) => {
+      // Textur (GPUTexture) oder View (Hülle mit tex, view, desc, mip, layer) als GPUTextureView.
+      g.formatOf = (o) => (o.nv ? o.fmt : o.format);
+      g.viewOf = (id, dim, depthOnly) => {
+          const o = g.objs[id];
+          const stencil = String(g.formatOf(o)).indexOf("stencil") >= 0;
+          if (o.nv) {
+              if (depthOnly && stencil) return o.tex.createView(Object.assign({}, o.desc, { aspect: "depth-only" }));
+              return o.view;
+          }
+          const d = {};
+          if (dim) d.dimension = g.dims[dim];
+          if (depthOnly && stencil) d.aspect = "depth-only";
+          return o.createView(d);
+      };
+      g.copySource = (id) => {
+          const o = g.objs[id];
+          return o.nv ? { texture: o.tex, mipLevel: o.mip, origin: { x: 0, y: 0, z: o.layer } } : { texture: o };
+      };
+      g.resource = (kind, id, offset, size, dim) => {
           const o = g.objs[id];
           if (kind <= 3) {
               const res = { buffer: o, offset: offset };
               if (size > 0) res.size = size;
               return res;
           }
-          return kind <= 5 ? o.createView() : o;
+          if (kind === 4 || kind === 8) return g.viewOf(id, dim, kind === 8);
+          if (kind === 5) return g.viewOf(id, 1, false);
+          return o;
       };
       g.empty = () => {
           if (!g.emptyBgl) {
@@ -107,6 +132,12 @@ addToLibrary({
               targets.push(t);
           }
           const depth = u[at++], depthTest = u[at++], depthWrite = u[at++], compare = u[at++];
+          const stencil = u[at++];
+          const face = () => ({ compare: g.compares[u[at++]], failOp: g.sops[u[at++]], depthFailOp: g.sops[u[at++]],
+                                passOp: g.sops[u[at++]] });
+          const sFront = face(), sBack = face();
+          const readMask = u[at++], writeMask = u[at++];
+          const bias = HEAP32[at++], slope = HEAPF32[at++], clamp = HEAPF32[at++];
           const topology = u[at++], cull = u[at++], front = u[at++], samples = u[at++], vbCount = u[at++];
           const buffers = [];
           for (let i = 0; i < vbCount; ++i) {
@@ -130,8 +161,13 @@ addToLibrary({
           };
           if (fsPtr) d.fragment = { module: module, entryPoint: UTF8ToString(fsPtr), targets: targets };
           if (depth) {
-              d.depthStencil = { format: "depth32float", depthWriteEnabled: depthWrite !== 0,
-                                 depthCompare: depthTest ? g.compares[compare] : "always" };
+              d.depthStencil = { format: g.formats[depth], depthWriteEnabled: depthWrite !== 0,
+                                 depthCompare: depthTest ? g.compares[compare] : "always",
+                                 depthBias: bias, depthBiasSlopeScale: slope, depthBiasClamp: clamp };
+              if (stencil) {
+                  Object.assign(d.depthStencil, { stencilFront: sFront, stencilBack: sBack,
+                                                  stencilReadMask: readMask, stencilWriteMask: writeMask });
+              }
           }
           l.pipe = g.device.createRenderPipeline(d);
           return g.add(l);
@@ -156,17 +192,23 @@ addToLibrary({
           const d = { colorAttachments: [] };
           for (let i = 0; i < n; ++i) {
               const tex = u[at], res = u[at + 1], load = u[at + 2], store = u[at + 3];
-              const c = { view: g.objs[tex].createView(), loadOp: load ? "load" : "clear",
+              const c = { view: g.viewOf(tex, 0, false), loadOp: load ? "load" : "clear",
                           clearValue: { r: f[at + 4], g: f[at + 5], b: f[at + 6], a: f[at + 7] },
                           storeOp: store ? "discard" : "store" };
-              if (res) c.resolveTarget = g.objs[res].createView();
+              if (res) c.resolveTarget = g.viewOf(res, 0, false);
               d.colorAttachments.push(c);
               at += 8;
           }
           const depth = u[at++], dload = u[at++], dstore = u[at++], clear = f[at++];
+          const sload = u[at++], sstore = u[at++], sclear = u[at++];
           if (depth) {
-              d.depthStencilAttachment = { view: g.objs[depth].createView(), depthLoadOp: dload ? "load" : "clear",
+              d.depthStencilAttachment = { view: g.viewOf(depth, 0, false), depthLoadOp: dload ? "load" : "clear",
                                            depthClearValue: clear, depthStoreOp: dstore ? "discard" : "store" };
+              if (String(g.formatOf(g.objs[depth])).indexOf("stencil") >= 0) {
+                  Object.assign(d.depthStencilAttachment, { stencilLoadOp: sload ? "load" : "clear",
+                                                            stencilStoreOp: sstore ? "discard" : "store",
+                                                            stencilClearValue: sclear });
+              }
           }
           const occ = u[at++], ts = u[at++], tb = u[at++], te = u[at++];
           if (occ) d.occlusionQuerySet = g.objs[occ];
@@ -186,7 +228,7 @@ addToLibrary({
                   if (!p.dirty && p.applied[i] === "slots") continue;
                   const entries = pl.bindings.map((b) => {
                       const r = p.bound[b.slot];
-                      return { binding: b.slot, resource: g.resource(b.kind, r.id, r.offset, r.size) };
+                      return { binding: b.slot, resource: g.resource(b.kind, r.id, r.offset, r.size, b.dim) };
                   });
                   p.enc.setBindGroup(i, g.device.createBindGroup({ layout: pl.slotBgl, entries: entries }));
                   p.applied[i] = "slots";

@@ -242,7 +242,7 @@ static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
         record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_set_tlas braucht eine gebaute TLAS und einen Slot unter 16"));
         return;
     }
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_ACCEL, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_accel();
     memset(&p->res[slot], 0, sizeof p->res[slot]);
     p->res[slot].accel = t->as;
     p->slots_dirty = true;

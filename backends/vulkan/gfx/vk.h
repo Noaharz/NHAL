@@ -32,17 +32,20 @@ struct nhal_gfx_buffer {
 
 struct nhal_gfx_texture {
     VkImage image;
-    VkDeviceMemory mem;
-    VkImageView view;
-    uint32_t width, height;
+    VkDeviceMemory mem; /* VK_NULL_HANDLE bei Views */
+    VkImageView view;   /* alle Aspekte (Render-Ziel) */
+    VkImageView sview;  /* zum Lesen im Shader: bei Tiefe+Stencil nur Tiefe, sonst = view */
+    uint32_t width, height; /* erste Stufe der View */
     nhal_gfx_format format;
     uint32_t usage;
     uint32_t samples;
     bool swapchain; /* gehört einer Oberfläche */
+    nhal_gfx_sub sub;
 };
 
 struct nhal_gfx_sampler {
     VkSampler sampler;
+    bool compare;
 };
 
 struct nhal_gfx_shader {
@@ -57,6 +60,7 @@ struct nhal_gfx_group_layout {
 };
 
 struct nhal_gfx_group {
+    nhal_gfx_group_pool* owner_pool;
     VkDescriptorPool pool;
     VkDescriptorSet set;
     nhal_gfx_layout layout;
@@ -105,12 +109,14 @@ struct nhal_gfx_pass {
     bool occlusion_open;
     nhal_gfx_query_set* ts_set;
     uint32_t ts_end;
+    bool manual_barriers;
 };
 
 struct nhal_gfx_commands {
     VkCommandBuffer cb;
     nhal_status error;
     nhal_gfx_pass pass;
+    nhal_gfx_fence_list fences;
 };
 
 /* Gemeinsamer Zustand, gehört gfx.device. */
@@ -125,6 +131,7 @@ typedef struct vk_shared {
     VkPhysicalDeviceMemoryProperties mem;
     VkCommandPool pool;
     VkDescriptorSetLayout empty_dsl;
+    VkFormat ds_format; /* DEPTH24_STENCIL8: D24_UNORM_S8_UINT, sonst D32_SFLOAT_S8_UINT */
     PFN_vkCmdPushDescriptorSetKHR push_descriptors;
     bool mesh_capable, ray_capable;
     /* gfx.mesh_shader */
@@ -163,7 +170,7 @@ typedef struct nhal_vk_gfx_state {
     VkPipelineMultisampleStateCreateInfo ms;
     VkPipelineDepthStencilStateCreateInfo depth;
     VkPipelineViewportStateCreateInfo viewport;
-    VkDynamicState dyn_states[2];
+    VkDynamicState dyn_states[3];
     VkPipelineDynamicStateCreateInfo dynamic;
 } nhal_vk_gfx_state;
 

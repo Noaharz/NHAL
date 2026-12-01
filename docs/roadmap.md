@@ -17,7 +17,13 @@
    Seriennummern für Frames in Flight, MRT, MSAA mit resolve, Scissor,
    Indirect-Draws und -Dispatches, Occlusion- und Zeitstempel-Abfragen,
    Push-Konstanten, Tiefenvergleich, Blend-Arten, Schreibmasken, Drehsinn.
-   Offen: Stencil, Mip-Stufen und Textur-Arrays, Depth-Bias.
+   ✅ Erweiterungen (auf allen vier Backends, Test `gfx3`): Mip-Stufen,
+   Array-Layer und Cubemaps; Views (Ausschnitt, Dimension, sRGB-/UNORM-
+   Gegenstück) als Bindung, Render-Ziel und Kopierquelle; DEPTH16,
+   DEPTH24_STENCIL8, Stencil-Test, Depth-Bias, Tiefentexturen mit
+   Vergleichs-Sampler; Oberflächen mit sRGB und mitgeführter Tiefe; Fences,
+   Gruppen-Pools, manuelle Barrieren im Compute-Pass.
+   Offen: Mip-Stufen erzeugen, Anisotropie, MSAA mit Stencil-Resolve.
    ✅ `gfx.raytracing`: BLAS/TLAS und Ray Queries auf Metal; im Web
    abgelehnt (WebGPU kennt kein Raytracing). Offen: Updates/Refit,
    Intersection-Funktionen, eigene Instanz-IDs.

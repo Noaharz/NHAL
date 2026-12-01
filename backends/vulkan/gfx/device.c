@@ -41,7 +41,7 @@ typedef struct garbage {
     uint64_t value; /* frei, sobald die Timeline das erreicht hat; UINT64_MAX = nach dem nächsten Abschicken */
     VkBuffer buffer;
     VkImage image;
-    VkImageView view;
+    VkImageView view, view2;
     VkDeviceMemory memory;
     VkCommandBuffer cb;
     VkPipeline pipeline;
@@ -142,6 +142,8 @@ VkFormat nhal_vk_format(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_RGBA16_FLOAT: return VK_FORMAT_R16G16B16A16_SFLOAT;
     case NHAL_GFX_FORMAT_RGBA32_FLOAT: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return VK_FORMAT_D32_SFLOAT;
+    case NHAL_GFX_FORMAT_DEPTH16_UNORM: return VK_FORMAT_D16_UNORM;
+    case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return nhal_vk.ds_format;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -172,7 +174,13 @@ void nhal_vk_full_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
-static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, bool depth) {
+static VkImageAspectFlags aspect_of(nhal_gfx_format f) {
+    if (!nhal_gfx_is_depth(f)) return VK_IMAGE_ASPECT_COLOR_BIT;
+    return nhal_gfx_has_stencil(f) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+}
+
+/* Ganzes Bild (alle Stufen und Layer) von einem Layout ins andere. */
+static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to, VkImageAspectFlags aspect) {
     VkImageMemoryBarrier2 b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -182,7 +190,7 @@ static void image_layout(VkCommandBuffer cb, VkImage img, VkImageLayout from, Vk
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img;
-    b.subresourceRange = (VkImageSubresourceRange){ depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    b.subresourceRange = (VkImageSubresourceRange){ aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
     VkDependencyInfo di = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
     di.imageMemoryBarrierCount = 1;
     di.pImageMemoryBarriers = &b;
@@ -203,6 +211,7 @@ static void destroy_garbage(const garbage* g) {
     if (g->sampler) vkDestroySampler(d, g->sampler, NULL);
     if (g->module) vkDestroyShaderModule(d, g->module, NULL);
     if (g->view) vkDestroyImageView(d, g->view, NULL);
+    if (g->view2) vkDestroyImageView(d, g->view2, NULL);
     if (g->image) vkDestroyImage(d, g->image, NULL);
     if (g->buffer) vkDestroyBuffer(d, g->buffer, NULL);
     if (g->memory) vkFreeMemory(d, g->memory, NULL);
@@ -595,6 +604,27 @@ static void* buffer_mapped(nhal_gfx_buffer* b) {
 
 /* ── Texturen, Sampler ─────────────────────────────────────────────────── */
 
+static VkImageViewType view_type(nhal_gfx_dimension d) {
+    return d == NHAL_GFX_DIM_CUBE ? VK_IMAGE_VIEW_TYPE_CUBE : d == NHAL_GFX_DIM_2D_ARRAY ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                                                                          : VK_IMAGE_VIEW_TYPE_2D;
+}
+
+/* view (alle Aspekte) und sview (zum Lesen) für den Ausschnitt t->sub im Format f. */
+static void make_views(nhal_gfx_texture* t, nhal_gfx_format f) {
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vi.image = t->image;
+    vi.viewType = view_type(t->sub.view_dim);
+    vi.format = nhal_vk_format(f);
+    vi.subresourceRange = (VkImageSubresourceRange){ aspect_of(f), t->sub.base_mip, t->sub.mip_count, t->sub.base_layer,
+                                                     t->sub.layer_count };
+    vkCreateImageView(nhal_vk.device, &vi, NULL, &t->view);
+    t->sview = t->view;
+    if (nhal_gfx_has_stencil(f)) {
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        vkCreateImageView(nhal_vk.device, &vi, NULL, &t->sview);
+    }
+}
+
 static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_texture** out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
     *out = NULL;
@@ -603,12 +633,15 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
     if ((s = nhal_gfx_check_texture_desc(d, nhal_vk.props.limits.maxImageDimension2D)).code) return s;
     const bool depth = nhal_gfx_is_depth(d->format);
     const uint32_t samples = nhal_gfx_samples(d->sample_count);
+    const nhal_gfx_sub sub = nhal_gfx_sub_of(d);
     VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = nhal_vk_format(d->format);
     ci.extent = (VkExtent3D){ d->width, d->height, 1 };
-    ci.mipLevels = 1;
-    ci.arrayLayers = 1;
+    ci.mipLevels = sub.mips;
+    ci.arrayLayers = sub.layers;
+    if (sub.dim == NHAL_GFX_DIM_CUBE) ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    if (nhal_gfx_srgb_partner(d->format) != NHAL_GFX_FORMAT_NONE) ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     ci.samples = samples == 4 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     VkImageUsageFlags u = 0;
@@ -638,13 +671,10 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein GPU-Speicher für die Textur");
     }
     vkBindImageMemory(nhal_vk.device, t->image, t->mem, 0);
-    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-    vi.image = t->image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = ci.format;
-    vi.subresourceRange = (VkImageSubresourceRange){ depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    vkCreateImageView(nhal_vk.device, &vi, NULL, &t->view);
-    image_layout(upload_cb(), t->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, depth);
+    t->sub = sub;
+    t->format = d->format;
+    make_views(t, d->format);
+    image_layout(upload_cb(), t->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, aspect_of(d->format));
     t->width = d->width;
     t->height = d->height;
     t->format = d->format;
@@ -654,34 +684,66 @@ static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_textu
     return nhal_status_ok();
 }
 
+static nhal_status texture_view_create(nhal_gfx_texture* t, const nhal_gfx_view_desc* d, nhal_gfx_texture** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    if (t->swapchain) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Views von Oberflächen-Texturen");
+    nhal_gfx_sub sub;
+    nhal_gfx_format format;
+    const nhal_status s = nhal_gfx_check_view(&t->sub, t->format, t->samples, d, &format, &sub);
+    if (s.code) return s;
+    nhal_gfx_texture* v = (nhal_gfx_texture*)nhal_vk_alloc(sizeof *v);
+    if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die View");
+    v->image = t->image;
+    v->sub = sub;
+    make_views(v, format);
+    v->width = nhal_gfx_mip_size(sub.width0, sub.base_mip);
+    v->height = nhal_gfx_mip_size(sub.height0, sub.base_mip);
+    v->format = format;
+    v->usage = t->usage;
+    v->samples = 1;
+    *out = v;
+    return nhal_status_ok();
+}
+
 static void texture_destroy(nhal_gfx_texture* t) {
     if (!t || t->swapchain) return;
     garbage g;
     memset(&g, 0, sizeof g);
     g.view = t->view;
-    g.image = t->image;
-    g.memory = t->mem;
+    if (t->sview != t->view) g.view2 = t->sview;
+    if (!t->sub.view) {
+        g.image = t->image;
+        g.memory = t->mem;
+    }
     trash(g);
     nhal_vk_free(t, sizeof *t);
 }
 
-static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
-    if (!t || !data) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur oder Daten fehlen");
-    if (!(t->usage & NHAL_GFX_TEXTURE_COPY_DST)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "texture_write braucht Usage COPY_DST");
+static nhal_status texture_write_level(nhal_gfx_texture* t, uint32_t mip, uint32_t layer, const void* data, uint32_t bpr) {
+    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+    uint32_t w = 0, h = 0;
+    const nhal_status s = nhal_gfx_check_write_level(&t->sub, t->format, t->usage, mip, layer, data, bpr, &w, &h);
+    if (s.code) return s;
     const uint32_t bpp = nhal_gfx_format_bytes(t->format);
-    if (bpr < t->width * bpp || bpr % bpp)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row zu klein oder nicht durch Pixelgröße teilbar");
-    nhal_gfx_buffer* st = staging_with(data, (uint64_t)bpr * t->height);
+    nhal_gfx_buffer* st = staging_with(data, (uint64_t)bpr * h);
     if (!st) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Upload");
     VkBufferImageCopy r;
     memset(&r, 0, sizeof r);
     r.bufferRowLength = bpr / bpp;
-    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    r.imageExtent = (VkExtent3D){ t->width, t->height, 1 };
+    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, mip, layer, 1 };
+    r.imageExtent = (VkExtent3D){ w, h, 1 };
     vkCmdCopyBufferToImage(upload_cb(), st->buf, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     staging_done(st);
     return nhal_status_ok();
 }
+
+static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bpr) {
+    return texture_write_level(t, 0, 0, data, bpr);
+}
+
+static VkCompareOp compare_op(nhal_gfx_compare c);
 
 static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampler** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
@@ -690,16 +752,22 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
     if (s.code) return s;
     VkSamplerCreateInfo ci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     ci.magFilter = ci.minFilter = d->filter == NHAL_GFX_FILTER_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    ci.mipmapMode = d->mip_filter == NHAL_GFX_MIP_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     ci.addressModeU = ci.addressModeV = ci.addressModeW =
         d->address == NHAL_GFX_ADDRESS_REPEAT ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    ci.maxLod = 0.25f;
+    ci.maxLod = d->mip_filter == NHAL_GFX_MIP_NONE ? 0.25f : VK_LOD_CLAMP_NONE;
+    if (d->compare_enable) {
+        if (d->compare > NHAL_GFX_COMPARE_NEVER) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
+        ci.compareEnable = VK_TRUE;
+        ci.compareOp = compare_op(d->compare);
+    }
     nhal_gfx_sampler* sm = (nhal_gfx_sampler*)nhal_vk_alloc(sizeof *sm);
     if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
     if (!VK_OK(vkCreateSampler(nhal_vk.device, &ci, NULL, &sm->sampler))) {
         nhal_vk_free(sm, sizeof *sm);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "vkCreateSampler fehlgeschlagen");
     }
+    sm->compare = d->compare_enable;
     *out = sm;
     return nhal_status_ok();
 }
@@ -866,7 +934,8 @@ static VkDescriptorType descriptor_type(nhal_gfx_binding_kind k) {
     case NHAL_GFX_BIND_UNIFORM_BUFFER: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     case NHAL_GFX_BIND_STORAGE_BUFFER:
     case NHAL_GFX_BIND_READ_STORAGE_BUFFER: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    case NHAL_GFX_BIND_SAMPLED_TEXTURE: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    case NHAL_GFX_BIND_SAMPLED_TEXTURE:
+    case NHAL_GFX_BIND_DEPTH_TEXTURE: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     case NHAL_GFX_BIND_STORAGE_TEXTURE: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     case NHAL_GFX_BIND_ACCELERATION_STRUCTURE: return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
     default: return VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -947,6 +1016,7 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     *out = NULL;
     nhal_status s = not_ready();
     if (s.code) return s;
+    if ((s = nhal_gfx_pool_room(d->pool)).code) return s;
     const nhal_gfx_layout* l = &d->layout->layout;
     nhal_gfx_slot slots[NHAL_GFX_MAX_BINDINGS];
     vk_slot res[NHAL_GFX_MAX_BINDINGS];
@@ -964,13 +1034,14 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
         if (kind >= NHAL_GFX_BIND_UNIFORM_BUFFER && kind <= NHAL_GFX_BIND_READ_STORAGE_BUFFER && e->buffer) {
             if (e->offset >= e->buffer->size || (e->size && e->size > e->buffer->size - e->offset))
                 return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers");
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, e->buffer->usage, NHAL_GFX_FORMAT_NONE, e->offset };
+            slots[e->slot] = nhal_gfx_slot_buffer(e->buffer->usage, e->offset);
             res[e->slot] = (vk_slot){ e->buffer->buf, e->offset, e->size ? e->size : VK_WHOLE_SIZE, VK_NULL_HANDLE, VK_NULL_HANDLE };
-        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE) && e->texture) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, e->texture->usage, e->texture->format, 0 };
-            res[e->slot].view = e->texture->view;
-        } else if (kind == NHAL_GFX_BIND_SAMPLER && e->sampler) {
-            slots[e->slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE ||
+                    kind == NHAL_GFX_BIND_DEPTH_TEXTURE) && e->texture) {
+            slots[e->slot] = nhal_gfx_slot_texture(e->texture->usage, e->texture->format, &e->texture->sub);
+            res[e->slot].view = e->texture->sview;
+        } else if ((kind == NHAL_GFX_BIND_SAMPLER || kind == NHAL_GFX_BIND_COMPARISON_SAMPLER) && e->sampler) {
+            slots[e->slot] = nhal_gfx_slot_sampler(e->sampler->compare);
             res[e->slot].sampler = e->sampler->sampler;
         }
     }
@@ -1005,18 +1076,31 @@ static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** o
     }
     vkUpdateDescriptorSets(nhal_vk.device, l->count, w, 0, NULL);
     g->layout = *l;
+    if (d->pool) {
+        g->owner_pool = d->pool;
+        nhal_gfx_pool_add(d->pool, g);
+    }
     *out = g;
     return nhal_status_ok();
 }
 
-static void group_destroy(nhal_gfx_group* g) {
-    if (!g) return;
+static void free_group(nhal_gfx_group* g) {
     garbage gb;
     memset(&gb, 0, sizeof gb);
     gb.dpool = g->pool;
     trash(gb);
     nhal_vk_free(g, sizeof *g);
 }
+
+static void group_destroy(nhal_gfx_group* g) {
+    if (g && !g->owner_pool) free_group(g);
+}
+
+static nhal_status group_pool_create(const nhal_gfx_group_pool_desc* d, nhal_gfx_group_pool** out) {
+    return nhal_gfx_pool_create(nhal_vk.alloc, d, out);
+}
+static void group_pool_reset(nhal_gfx_group_pool* p) { nhal_gfx_pool_reset(p, free_group); }
+static void group_pool_destroy(nhal_gfx_group_pool* p) { nhal_gfx_pool_destroy(nhal_vk.alloc, p, free_group); }
 
 /* ── Pipelines ─────────────────────────────────────────────────────────── */
 
@@ -1087,6 +1171,19 @@ static VkCompareOp compare_op(nhal_gfx_compare c) {
     }
 }
 
+static VkStencilOp stencil_op(nhal_gfx_stencil_op o) {
+    switch (o) {
+    case NHAL_GFX_STENCIL_ZERO: return VK_STENCIL_OP_ZERO;
+    case NHAL_GFX_STENCIL_REPLACE: return VK_STENCIL_OP_REPLACE;
+    case NHAL_GFX_STENCIL_INVERT: return VK_STENCIL_OP_INVERT;
+    case NHAL_GFX_STENCIL_INCREMENT_CLAMP: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+    case NHAL_GFX_STENCIL_DECREMENT_CLAMP: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+    case NHAL_GFX_STENCIL_INCREMENT_WRAP: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+    case NHAL_GFX_STENCIL_DECREMENT_WRAP: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    default: return VK_STENCIL_OP_KEEP;
+    }
+}
+
 static void blend_state(const nhal_gfx_color_target* t, VkPipelineColorBlendAttachmentState* b) {
     memset(b, 0, sizeof *b);
     const uint32_t m = t->write_mask ? t->write_mask : NHAL_GFX_WRITE_ALL; /* Bits wie VkColorComponentFlags */
@@ -1136,7 +1233,8 @@ void nhal_vk_fill_gfx_state(gfx_state* g, uint32_t color_count, const nhal_gfx_c
     g->rendering = (VkPipelineRenderingCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     g->rendering.colorAttachmentCount = color_count;
     g->rendering.pColorAttachmentFormats = g->formats;
-    g->rendering.depthAttachmentFormat = depth != NHAL_GFX_FORMAT_NONE ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
+    g->rendering.depthAttachmentFormat = depth != NHAL_GFX_FORMAT_NONE ? nhal_vk_format(depth) : VK_FORMAT_UNDEFINED;
+    g->rendering.stencilAttachmentFormat = nhal_gfx_has_stencil(depth) ? nhal_vk_format(depth) : VK_FORMAT_UNDEFINED;
     g->blend = (VkPipelineColorBlendStateCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     g->blend.attachmentCount = color_count;
     g->blend.pAttachments = g->blends;
@@ -1157,8 +1255,9 @@ void nhal_vk_fill_gfx_state(gfx_state* g, uint32_t color_count, const nhal_gfx_c
     g->viewport.viewportCount = g->viewport.scissorCount = 1;
     g->dyn_states[0] = VK_DYNAMIC_STATE_VIEWPORT;
     g->dyn_states[1] = VK_DYNAMIC_STATE_SCISSOR;
+    g->dyn_states[2] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
     g->dynamic = (VkPipelineDynamicStateCreateInfo){ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    g->dynamic.dynamicStateCount = 2;
+    g->dynamic.dynamicStateCount = 3;
     g->dynamic.pDynamicStates = g->dyn_states;
 }
 
@@ -1182,6 +1281,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
     nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)nhal_vk_alloc(sizeof *p);
@@ -1230,6 +1330,25 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
         gfx_state g;
         nhal_vk_fill_gfx_state(&g, d->color_count, d->colors, d->depth_format, d->depth_test, d->depth_write, d->depth_compare,
                        d->cull, d->front_face, shape.samples);
+        if (d->stencil_test) {
+            g.depth.stencilTestEnable = VK_TRUE;
+            const nhal_gfx_stencil_face* f[2] = { &d->stencil_front, &d->stencil_back };
+            VkStencilOpState* o[2] = { &g.depth.front, &g.depth.back };
+            for (int i = 0; i < 2; ++i) {
+                o[i]->failOp = stencil_op(f[i]->fail_op);
+                o[i]->passOp = stencil_op(f[i]->pass_op);
+                o[i]->depthFailOp = stencil_op(f[i]->depth_fail_op);
+                o[i]->compareOp = compare_op(f[i]->compare);
+                o[i]->compareMask = nhal_gfx_stencil_mask(d->stencil_read_mask);
+                o[i]->writeMask = nhal_gfx_stencil_mask(d->stencil_write_mask);
+            }
+        }
+        if (d->depth_bias || d->depth_bias_slope != 0.0f || d->depth_bias_clamp != 0.0f) {
+            g.raster.depthBiasEnable = VK_TRUE;
+            g.raster.depthBiasConstantFactor = (float)d->depth_bias;
+            g.raster.depthBiasSlopeFactor = d->depth_bias_slope;
+            g.raster.depthBiasClamp = d->depth_bias_clamp;
+        }
         VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
         ci.pNext = &g.rendering;
         ci.stageCount = nst;
@@ -1380,6 +1499,7 @@ static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
                 V.user_done = V.user;
             }
             if (serial) *serial = V.user;
+            nhal_gfx_fence_signal(&c->fences, V.user);
         } else {
             s = nhal_status_error(NHAL_ERR_IO, "Abschicken fehlgeschlagen (Details: take_error)");
         }
@@ -1388,6 +1508,7 @@ static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
     } else {
         vkFreeCommandBuffers(nhal_vk.device, nhal_vk.pool, 1, &c->cb); /* nie abgeschickt */
     }
+    nhal_gfx_fence_signal(&c->fences, 0); /* nur noch nicht gesetzte (Fehlerfall) */
     stamp_garbage();
     collect_garbage();
     nhal_vk_free(c, sizeof *c);
@@ -1415,6 +1536,28 @@ static nhal_status gfx_wait(uint64_t serial, uint64_t timeout_ns) {
     const VkResult r = vkWaitSemaphores(nhal_vk.device, &wi, timeout_ns);
     advance_user();
     return r == VK_SUCCESS ? nhal_status_ok() : nhal_status_error(NHAL_ERR_BUSY, "Zeit abgelaufen, GPU noch nicht so weit");
+}
+
+static nhal_status fence_create(nhal_gfx_fence** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = (nhal_gfx_fence*)nhal_vk_alloc(sizeof **out);
+    return *out ? nhal_status_ok() : nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Fence");
+}
+static void fence_destroy(nhal_gfx_fence* f) {
+    if (f) nhal_vk_free(f, sizeof *f);
+}
+static void commands_signal_fence(nhal_gfx_commands* c, nhal_gfx_fence* f) {
+    if (!c) return;
+    if (!f || !nhal_gfx_fence_add(&c->fences, f))
+        nhal_vk_record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Fence fehlt oder mehr als NHAL_GFX_MAX_FENCES"));
+}
+static nhal_status fence_status(const nhal_gfx_fence* f) { return nhal_gfx_fence_status(f, gfx_completed()); }
+static nhal_status fence_wait(const nhal_gfx_fence* f, uint64_t timeout_ns) {
+    const nhal_status s = fence_status(f);
+    return s.code == NHAL_ERR_BUSY ? gfx_wait(f->serial, timeout_ns) : s;
+}
+static void fence_reset(nhal_gfx_fence* f) {
+    if (f) f->serial = 0;
 }
 
 static bool can_copy(nhal_gfx_commands* c) {
@@ -1449,6 +1592,8 @@ static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_textu
     if (!(src->usage & NHAL_GFX_TEXTURE_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_texture_to_buffer braucht COPY_SRC/COPY_DST"));
     if (nhal_gfx_is_depth(src->format)) REC(c, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht kopieren"));
+    if (src->sub.mip_count > 1u || src->sub.layer_count > 1u)
+        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle braucht genau eine Stufe und einen Layer (View)"));
     const uint32_t bpp = nhal_gfx_format_bytes(src->format);
     if (bpr % NHAL_GFX_ROW_ALIGN || bpr < src->width * bpp)
         REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row: Vielfaches von 256 und mindestens eine Zeile"));
@@ -1461,7 +1606,7 @@ static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_textu
     memset(&r, 0, sizeof r);
     r.bufferOffset = offset;
     r.bufferRowLength = bpr / bpp;
-    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, src->sub.base_mip, src->sub.base_layer, 1 };
     r.imageExtent = (VkExtent3D){ src->width, src->height, 1 };
     vkCmdCopyImageToBuffer(c->cb, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->buf, 1, &r);
     full_barrier(c->cb);
@@ -1496,8 +1641,9 @@ static nhal_gfx_pass* open_pass(nhal_gfx_commands* c) {
 }
 
 static nhal_gfx_tex_info tex_info(const nhal_gfx_texture* t) {
-    nhal_gfx_tex_info i = { false, 0, 0, 0, 0, NHAL_GFX_FORMAT_NONE };
-    if (t) i = (nhal_gfx_tex_info){ true, t->width, t->height, t->samples ? t->samples : 1u, t->usage, t->format };
+    nhal_gfx_tex_info i;
+    memset(&i, 0, sizeof i);
+    if (t) i = nhal_gfx_tex_info_of(&t->sub, t->samples ? t->samples : 1u, t->usage, t->format);
     return i;
 }
 
@@ -1568,13 +1714,24 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
         da.storeOp = d->depth_store == NHAL_GFX_STORE_DISCARD ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         da.clearValue.depthStencil.depth = d->clear_depth;
     }
+    VkRenderingAttachmentInfo sa = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    const bool stencil = d->depth && nhal_gfx_has_stencil(d->depth->format);
+    if (stencil) {
+        sa.imageView = d->depth->view;
+        sa.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        sa.loadOp = d->stencil_load == NHAL_GFX_LOAD_KEEP ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        sa.storeOp = d->stencil_store == NHAL_GFX_STORE_DISCARD ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        sa.clearValue.depthStencil.stencil = d->clear_stencil & 0xFFu;
+    }
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     ri.renderArea = (VkRect2D){ { 0, 0 }, { p->width, p->height } };
     ri.layerCount = 1;
     ri.colorAttachmentCount = n;
     ri.pColorAttachments = ca;
     ri.pDepthAttachment = d->depth ? &da : NULL;
+    ri.pStencilAttachment = stencil ? &sa : NULL;
     vkCmdBeginRendering(cb, &ri);
+    vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     set_viewport(cb, 0, 0, (float)p->width, (float)p->height);
     const VkRect2D sc = { { 0, 0 }, { p->width, p->height } };
     vkCmdSetScissor(cb, 0, 1, &sc);
@@ -1593,6 +1750,7 @@ static nhal_gfx_pass* compute_pass_begin(nhal_gfx_commands* c, const nhal_gfx_co
     full_barrier(c->cb);
     timestamps_begin(p, t);
     p->kind = VK_PASS_COMPUTE;
+    p->manual_barriers = d && d->manual_barriers;
     return p;
 }
 
@@ -1650,7 +1808,7 @@ static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b,
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_BUFFER, b->usage, NHAL_GFX_FORMAT_NONE, offset };
+    p->slots[slot] = nhal_gfx_slot_buffer(b->usage, offset);
     p->res[slot] = (vk_slot){ b->buf, offset, size ? size : VK_WHOLE_SIZE, VK_NULL_HANDLE, VK_NULL_HANDLE };
     p->slots_dirty = true;
 }
@@ -1658,15 +1816,15 @@ static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b,
 static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* t) {
     if (!check_slot(p, slot)) return;
     if (!t) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_TEXTURE, t->usage, t->format, 0 };
-    p->res[slot] = (vk_slot){ VK_NULL_HANDLE, 0, 0, t->view, VK_NULL_HANDLE };
+    p->slots[slot] = nhal_gfx_slot_texture(t->usage, t->format, &t->sub);
+    p->res[slot] = (vk_slot){ VK_NULL_HANDLE, 0, 0, t->sview, VK_NULL_HANDLE };
     p->slots_dirty = true;
 }
 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_SAMPLER, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     p->res[slot] = (vk_slot){ VK_NULL_HANDLE, 0, 0, VK_NULL_HANDLE, s->sampler };
     p->slots_dirty = true;
 }
@@ -1810,6 +1968,19 @@ static void pass_dispatch(nhal_gfx_pass* p, uint32_t x, uint32_t y, uint32_t z) 
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Höchstens 65535 Gruppen je Achse"));
     if (!x || !y || !z) return;
     vkCmdDispatch(p->owner->cb, x, y, z);
+    if (!p->manual_barriers) full_barrier(p->owner->cb); /* wie Metal: Dispatches nacheinander */
+}
+
+static void pass_barrier(nhal_gfx_pass* p) {
+    if (!pass_open(p)) return;
+    if (p->kind != VK_PASS_COMPUTE || !p->manual_barriers)
+        REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_barrier nur im Compute-Pass mit manual_barriers"));
+    full_barrier(p->owner->cb);
+}
+
+static void pass_set_stencil_reference(nhal_gfx_pass* p, uint32_t ref) {
+    if (!render_only(p, "Stencil gibt es nur im Render-Pass")) return;
+    vkCmdSetStencilReference(p->owner->cb, VK_STENCIL_FACE_FRONT_AND_BACK, ref & 0xFFu);
 }
 
 static void pass_dispatch_indirect(nhal_gfx_pass* p, nhal_gfx_buffer* b, uint64_t offset) {
@@ -1817,6 +1988,7 @@ static void pass_dispatch_indirect(nhal_gfx_pass* p, nhal_gfx_buffer* b, uint64_
     if (p->kind != VK_PASS_COMPUTE) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "dispatch nur im Compute-Pass"));
     if (!nhal_vk_ready_to_draw(p, VK_NHAL_COMPUTE)) return;
     vkCmdDispatchIndirect(p->owner->cb, b->buf, offset);
+    if (!p->manual_barriers) full_barrier(p->owner->cb);
 }
 
 static void pass_begin_occlusion(nhal_gfx_pass* p, uint32_t index) {
@@ -1852,6 +2024,8 @@ struct nhal_gfx_surface {
     uint32_t width, height;
     nhal_gfx_format format;
     VkFormat vk_format;
+    VkFormat unorm, srgb; /* angebotene Formate; srgb = VK_FORMAT_UNDEFINED, wenn keins */
+    nhal_gfx_texture* depth;
 };
 
 static bool g_have_xlib, g_have_swapchain;
@@ -1911,6 +2085,12 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     for (uint32_t i = 0; i < n; ++i) {
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM) sf->vk_format = VK_FORMAT_B8G8R8A8_UNORM;
     }
+    sf->unorm = sf->vk_format;
+    const VkFormat want_srgb = sf->unorm == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_B8G8R8A8_SRGB;
+    sf->srgb = VK_FORMAT_UNDEFINED;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (fmts[i].format == want_srgb) sf->srgb = want_srgb;
+    }
     sf->format = sf->vk_format == VK_FORMAT_R8G8B8A8_UNORM ? NHAL_GFX_FORMAT_RGBA8_UNORM : NHAL_GFX_FORMAT_BGRA8_UNORM;
     sf->current = UINT32_MAX;
     *out = sf;
@@ -1920,14 +2100,25 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
 static void surface_destroy(nhal_gfx_surface* sf) {
     if (!sf) return;
     release_swapchain(sf);
+    texture_destroy(sf->depth);
     vkDestroySurfaceKHR(nhal_vk.instance, sf->surface, NULL);
     nhal_vk_free(sf, sizeof *sf);
 }
 
-static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    if (!sf || !w || !h || w > nhal_vk.props.limits.maxImageDimension2D || h > nhal_vk.props.limits.maxImageDimension2D)
+static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_surface_config* c) {
+    if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
+    const uint32_t w = c->width, h = c->height;
+    const bool vsync = c->vsync;
+    if (!w || !h || w > nhal_vk.props.limits.maxImageDimension2D || h > nhal_vk.props.limits.maxImageDimension2D)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
+    if (c->srgb && sf->srgb == VK_FORMAT_UNDEFINED)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Die Oberfläche bietet kein sRGB-Format an");
     release_swapchain(sf);
+    sf->vk_format = c->srgb ? sf->srgb : sf->unorm;
+    const nhal_gfx_format base = sf->unorm == VK_FORMAT_R8G8B8A8_UNORM ? NHAL_GFX_FORMAT_RGBA8_UNORM : NHAL_GFX_FORMAT_BGRA8_UNORM;
+    sf->format = c->srgb ? nhal_gfx_srgb_partner(base) : base;
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(nhal_vk.phys, sf->surface, &caps);
     VkExtent2D ext = caps.currentExtent;
@@ -1982,14 +2173,34 @@ static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t 
                    ((ci.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? NHAL_GFX_TEXTURE_COPY_SRC : 0u);
         t->samples = 1;
         t->swapchain = true;
+        t->sview = t->view;
+        t->sub.width0 = ext.width;
+        t->sub.height0 = ext.height;
+        t->sub.mip_count = t->sub.layer_count = t->sub.layers = 1;
+        t->sub.dim = t->sub.view_dim = NHAL_GFX_DIM_2D;
         vkCreateSemaphore(nhal_vk.device, &sci, NULL, &sf->present[i]);
     }
     for (uint32_t i = 0; i <= got; ++i) vkCreateSemaphore(nhal_vk.device, &sci, NULL, &sf->acquire[i]);
     sf->count = got;
     sf->width = ext.width;
     sf->height = ext.height;
+    texture_destroy(sf->depth);
+    sf->depth = NULL;
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
+        const nhal_gfx_texture_desc td = { ext.width, ext.height, c->depth_format, NHAL_GFX_TEXTURE_RENDER_TARGET, 1, 1, 1,
+                                           NHAL_GFX_DIM_2D };
+        const nhal_status s = texture_create(&td, &sf->depth);
+        if (s.code) return s;
+    }
     return nhal_status_ok();
 }
+
+static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
+    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    return surface_configure_ex(sf, &c);
+}
+
+static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
 
 static nhal_gfx_format surface_format(const nhal_gfx_surface* sf) { return sf ? sf->format : NHAL_GFX_FORMAT_NONE; }
 
@@ -2007,7 +2218,7 @@ static nhal_status surface_acquire(nhal_gfx_surface* sf, nhal_gfx_texture** out)
     sf->next_acquire = (sf->next_acquire + 1u) % (sf->count + 1u);
     /* Bild nach GENERAL, sobald es wirklich frei ist; spätere Arbeit liegt in der Queue dahinter. */
     VkCommandBuffer cb = begin_cb();
-    image_layout(cb, sf->images[index].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, false);
+    image_layout(cb, sf->images[index].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
     vkEndCommandBuffer(cb);
     const submit_extra x = { sem, VK_NULL_HANDLE };
     submit(cb, VK_NULL_HANDLE, &x);
@@ -2023,7 +2234,7 @@ static nhal_status surface_present(nhal_gfx_surface* sf) {
     const uint32_t index = sf->current;
     flush_uploads();
     VkCommandBuffer cb = begin_cb();
-    image_layout(cb, sf->images[index].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, false);
+    image_layout(cb, sf->images[index].image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_ASPECT_COLOR_BIT);
     vkEndCommandBuffer(cb);
     const submit_extra x = { VK_NULL_HANDLE, sf->present[index] };
     submit(cb, VK_NULL_HANDLE, &x);
@@ -2295,6 +2506,10 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
     V.max_buffer = m4.maxBufferSize ? m4.maxBufferSize : (1ull << 30);
     V.timestamps = nhal_vk.props.limits.timestampComputeAndGraphics && nhal_vk.props.limits.timestampPeriod > 0.0f;
     V.timestamp_period = nhal_vk.props.limits.timestampPeriod;
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(nhal_vk.phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    nhal_vk.ds_format = (fp.optimalTilingFeatures & need) == need ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
     VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                     VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, nhal_vk.family };
     VkSemaphoreTypeCreateInfo tci = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, NULL, VK_SEMAPHORE_TYPE_TIMELINE, 0 };
@@ -2360,6 +2575,10 @@ static const nhal_gfx_device_v2 table = {
     pass_draw, pass_draw_indexed, pass_draw_indirect, pass_draw_indexed_indirect,
     pass_dispatch, pass_dispatch_indirect, pass_begin_occlusion, pass_end_occlusion,
     surface_create, surface_destroy, surface_configure, surface_format, surface_acquire, surface_present,
+    texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
+    fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
+    group_pool_create, group_pool_reset, group_pool_destroy,
+    surface_configure_ex, surface_depth,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

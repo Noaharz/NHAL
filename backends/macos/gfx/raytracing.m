@@ -198,7 +198,7 @@ static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
         return;
     }
     p->applied[slot] = NULL;
-    p->slots[slot] = (nhal_gfx_slot){ NHAL_GFX_SLOT_ACCEL, 0, NHAL_GFX_FORMAT_NONE, 0 };
+    p->slots[slot] = nhal_gfx_slot_accel();
     if (p->compute) {
         [p->compute setAccelerationStructure:t->mtl atBufferIndex:slot];
         for (id<MTLAccelerationStructure> b in t->blases) [p->compute useResource:b usage:MTLResourceUsageRead];
