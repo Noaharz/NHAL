@@ -55,3 +55,6 @@ echte init startet Namensdienst, Dateiserver und crashd, dann die App.
 
 Alles nur auf x86_64; aarch64 und riscv64 haben in Xernel noch keinen Timer,
 Kontextwechsel und User-Mode.
+
+Hinweis: `printf` in xlibc kennt noch keine Gleitkomma-Formate (`%f`, `%.1f`
+werden wörtlich ausgegeben). In NHAL betrifft das nur Testausgaben.
