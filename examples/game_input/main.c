@@ -428,6 +428,13 @@ int main(void) {
         shutdown_all();
         return s.code == NHAL_ERR_UNAVAILABLE ? 0 : 1;
     }
+#ifdef NHAL_DEMO_SELFTEST
+    /* Unter Wayland ist ein verstecktes Fenster ohne Rolle; Präsentieren mit
+     * vsync würde dort warten, bis es sichtbar wird. Für den Selbsttest zeigen. */
+    nhal_window_native native;
+    if (D.W->native(D.window, &native).code == NHAL_OK && native.kind == NHAL_WINDOW_NATIVE_WAYLAND)
+        D.W->show(D.window, true);
+#endif
     D.A->load_default();
     D.move_x = D.A->find("move_x");
     D.move_y = D.A->find("move_y");
