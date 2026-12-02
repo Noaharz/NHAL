@@ -284,7 +284,7 @@ static void out_scale(void* d, struct wl_output* o, int32_t factor) {
     (void)o;
     L.out[(uintptr_t)d].scale = factor > 0 ? factor : 1;
 }
-static const struct wl_output_listener output_listener = { out_geometry, out_mode, out_done, out_scale };
+static const struct wl_output_listener output_listener = { .geometry = out_geometry, .mode = out_mode, .done = out_done, .scale = out_scale };
 
 static int output_index(struct wl_output* o) {
     for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
@@ -309,7 +309,7 @@ static void surf_leave(void* d, struct wl_surface* s, struct wl_output* o) {
     w->outputs &= ~(1u << i);
     update_scale(w);
 }
-static const struct wl_surface_listener surface_listener = { surf_enter, surf_leave };
+static const struct wl_surface_listener surface_listener = { .enter = surf_enter, .leave = surf_leave };
 
 /* ── xdg-Rolle ─────────────────────────────────────────────────────────── */
 
@@ -500,7 +500,8 @@ static void ptr_axis(void* d, struct wl_pointer* p, uint32_t time, uint32_t axis
     e.wheel.mods = current_mods();
     nhal_evq_push(&L.q, &e);
 }
-static const struct wl_pointer_listener pointer_listener = { ptr_enter, ptr_leave, ptr_motion, ptr_button, ptr_axis };
+static const struct wl_pointer_listener pointer_listener = { .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion,
+                                                             .button = ptr_button, .axis = ptr_axis };
 
 /* ── Tastatur ──────────────────────────────────────────────────────────── */
 
@@ -597,8 +598,9 @@ static void kbd_repeat(void* d, struct wl_keyboard* k, int32_t rate, int32_t del
     L.rate = rate;
     L.delay = delay;
 }
-static const struct wl_keyboard_listener keyboard_listener = { kbd_keymap, kbd_enter, kbd_leave, kbd_key, kbd_modifiers,
-                                                               kbd_repeat };
+static const struct wl_keyboard_listener keyboard_listener = { .keymap = kbd_keymap, .enter = kbd_enter, .leave = kbd_leave,
+                                                               .key = kbd_key, .modifiers = kbd_modifiers,
+                                                               .repeat_info = kbd_repeat };
 
 static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
     (void)d;
@@ -612,7 +614,7 @@ static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
     }
 }
 static void seat_name(void* d, struct wl_seat* s, const char* name) { (void)d, (void)s, (void)name; }
-static const struct wl_seat_listener seat_listener = { seat_caps, seat_name };
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_name };
 
 /* ── Registry ──────────────────────────────────────────────────────────── */
 
@@ -657,7 +659,7 @@ static void reg_remove(void* d, struct wl_registry* r, uint32_t name) {
         }
     }
 }
-static const struct wl_registry_listener registry_listener = { reg_global, reg_remove };
+static const struct wl_registry_listener registry_listener = { .global = reg_global, .global_remove = reg_remove };
 
 static nhal_status ensure_display(void) {
     if (L.dpy) return nhal_status_ok();
