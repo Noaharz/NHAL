@@ -18,9 +18,9 @@ note = "Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohn
 
 [platforms.linux]
 policy = "native"
-sources = ["backends/linux/window/x11.c"]
-link = ["-lX11"]
-note = "X11/Xlib (unter Wayland über XWayland); noch ohne Drops, Touch, Stift und HiDPI"
+sources = ["backends/linux/window/basic.c", "backends/linux/window/x11.c", "backends/linux/window/wayland.c"]
+link = ["-lX11", "-lwayland-client", "-lwayland-cursor", "-lxkbcommon"]
+note = "Wayland (xdg-shell, xkbcommon) oder X11/Xlib, Wahl beim Start (WAYLAND_DISPLAY, NHAL_WINDOW_BACKEND); noch ohne Drops, Touch und Stift"
 
 [platforms.xernel]
 policy = "planned"

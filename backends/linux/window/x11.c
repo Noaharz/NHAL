@@ -1,5 +1,6 @@
 /*
- * window.basic – Linux (X11 über Xlib; unter Wayland-Desktops über XWayland).
+ * window.basic – Linux unter X11 (Xlib). Unter Wayland gilt wayland.c, außer
+ * NHAL_WINDOW_BACKEND=x11 (dann über XWayland); siehe basic.c.
  *
  * Tasten: X-Keycode − 8 = evdev-Code (physische Position), daraus nhal_key –
  * WASD bleibt WASD auch auf AZERTY. Text getrennt davon über XIM bzw.
@@ -12,7 +13,7 @@
  */
 #define _GNU_SOURCE
 
-#include "nhal/features/window/basic.h"
+#include "linux/window/backends.h"
 #include "common/window/queue.h"
 
 #include <X11/XKBlib.h>
@@ -53,7 +54,7 @@ static struct {
 } X;
 
 /* evdev-Code → nhal_key */
-static nhal_key key_from_evdev(unsigned code) {
+nhal_key nhal_linux_key_from_evdev(unsigned code) {
     switch (code) {
     case KEY_A: return NHAL_KEY_A; case KEY_B: return NHAL_KEY_B; case KEY_C: return NHAL_KEY_C;
     case KEY_D: return NHAL_KEY_D; case KEY_E: return NHAL_KEY_E; case KEY_F: return NHAL_KEY_F;
@@ -107,9 +108,9 @@ static nhal_key key_from_evdev(unsigned code) {
     }
 }
 
-static unsigned evdev_from_key(nhal_key k) {
+unsigned nhal_linux_evdev_from_key(nhal_key k) {
     for (unsigned c = 1; c < 248u; ++c) {
-        if (key_from_evdev(c) == k) return c;
+        if (nhal_linux_key_from_evdev(c) == k) return c;
     }
     return 0;
 }
@@ -326,7 +327,7 @@ static void key_event(x_window* w, XKeyEvent* k, bool down) {
     e.type = down ? NHAL_EVENT_KEY_DOWN : NHAL_EVENT_KEY_UP;
     e.window = w->id;
     e.time = now_seconds();
-    e.key.key = key_from_evdev(code);
+    e.key.key = nhal_linux_key_from_evdev(code);
     e.key.mods = mods_after(k->state, e.key.key, down);
     e.key.native = code;
     const unsigned kc = k->keycode & 0xFFu;
@@ -531,7 +532,7 @@ static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t
     x_window* w = find(id);
     if (!w) return no_window();
     if (key <= NHAL_KEY_UNKNOWN || key >= NHAL_KEY_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Taste");
-    const unsigned code = evdev_from_key(key);
+    const unsigned code = nhal_linux_evdev_from_key(key);
     if (!code) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Taste hat unter X11 keinen evdev-Code");
     XKeyEvent k;
     memset(&k, 0, sizeof k);
@@ -570,7 +571,7 @@ static void feature_shutdown(void) {
     memset(&X, 0, sizeof X);
 }
 
-static const nhal_window_basic_v1 table = {
+const nhal_window_basic_v1 nhal_linux_x11_window = {
     sizeof(nhal_window_basic_v1),
     win_create, win_destroy, win_show, win_set_title, win_set_size, win_size, win_native, win_focused,
     win_poll, win_wait, win_next, win_dropped,
@@ -578,4 +579,5 @@ static const nhal_window_basic_v1 table = {
     win_push, win_inject_key,
 };
 
-const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };
+nhal_status nhal_linux_x11_init(const nhal_allocator* allocator) { return feature_init(allocator); }
+void nhal_linux_x11_shutdown(void) { feature_shutdown(); }

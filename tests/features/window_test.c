@@ -38,6 +38,7 @@ static uint32_t g_win;
 static int g_step, g_frames;
 static bool g_finished;
 static int g_rc;
+static bool g_raw = true; /* rohe Plattform-Ereignisse möglich (unter Wayland nicht) */
 
 /* Ereignisse sammeln, die ein Schritt prüft. */
 enum { MAX_SEEN = 64 };
@@ -164,7 +165,7 @@ static void raw_key(uint32_t native_or_index, const char* code) {
     /* evdev-Codes (physische Position) wie im X-Server: Keycode = evdev + 8 */
     const unsigned evdev = !strcmp(code, "KeyW") ? 17u : !strcmp(code, "ArrowLeft") ? 105u : !strcmp(code, "Escape") ? 1u : 0u;
     nhal_window_native n;
-    if (!evdev || W->native(g_win, &n).code != NHAL_OK) return;
+    if (!evdev || W->native(g_win, &n).code != NHAL_OK || n.kind != NHAL_WINDOW_NATIVE_XLIB) return;
     const nhal_window_xlib* x = (const nhal_window_xlib*)n.handle;
     Display* dpy = (Display*)x->display;
     XKeyEvent k;
@@ -215,7 +216,9 @@ static void step_setup(void) {
 #ifdef __EMSCRIPTEN__
     CHECK(n.kind == NHAL_WINDOW_NATIVE_CANVAS);
 #elif defined(__linux__)
-    CHECK(n.kind == NHAL_WINDOW_NATIVE_XLIB);
+    CHECK(n.kind == NHAL_WINDOW_NATIVE_XLIB || n.kind == NHAL_WINDOW_NATIVE_WAYLAND);
+    g_raw = n.kind == NHAL_WINDOW_NATIVE_XLIB; /* ein Wayland-Client kann sich keine Eingaben schicken */
+    printf("window_test: Linux über %s\n", g_raw ? "X11" : "Wayland");
 #elif defined(_WIN32)
     CHECK(n.kind == NHAL_WINDOW_NATIVE_HWND);
 #else
@@ -245,7 +248,7 @@ static void step_setup(void) {
 static void step_check_keys(void) {
     collect();
     /* Rohe Ereignisse können über den Fenster-Server laufen (X11): kurz auf das letzte warten. */
-    if (find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_ESCAPE, 0) < 0 && ++g_frames < 100) return;
+    if (g_raw && find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_ESCAPE, 0) < 0 && ++g_frames < 100) return;
     const int wd = find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_W, 0);
     const int wu = find_key(NHAL_EVENT_KEY_UP, NHAL_KEY_W, 0);
     CHECK(wd >= 0 && wu > wd);
@@ -258,10 +261,12 @@ static void step_check_keys(void) {
     CHECK(sd >= 0 && find_key(NHAL_EVENT_KEY_UP, NHAL_KEY_LEFT_SHIFT, sd) > sd);
     CHECK(find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_Z, 0) >= 0);
     CHECK(find_text("z") < 0); /* text_input war aus */
-    const int raw = find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_W, wu > 0 ? wu : 0);
-    CHECK(raw > wu);
-    CHECK(find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_LEFT, 0) >= 0);
-    CHECK(find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_ESCAPE, 0) >= 0);
+    if (g_raw) {
+        const int raw = find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_W, wu > 0 ? wu : 0);
+        CHECK(raw > wu);
+        CHECK(find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_LEFT, 0) >= 0);
+        CHECK(find_key(NHAL_EVENT_KEY_DOWN, NHAL_KEY_ESCAPE, 0) >= 0);
+    }
     printf("window_test: %d Ereignisse aus Tasten geprüft\n", g_nseen);
 
     g_nseen = 0;

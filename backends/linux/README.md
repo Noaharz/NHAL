@@ -2,7 +2,7 @@
 
 | Feature | Umsetzung |
 |---|---|
-| `window.basic` | X11 über Xlib (unter Wayland-Desktops über XWayland). Tasten nach evdev-Code, also physischer Lage; Text über XIM bzw. XLookupString. Noch ohne Datei-Drops, Touch, Stift und HiDPI (scale 1). |
+| `window.basic` | Wayland (xdg-shell, xkbcommon, Rahmen über xdg-decoration, HiDPI über die Skalierung der Ausgaben) oder X11 über Xlib. Gewählt wird beim Start: Wayland, wenn `WAYLAND_DISPLAY` gesetzt und ein Compositor erreichbar ist, sonst X11; `NHAL_WINDOW_BACKEND=wayland` bzw. `x11` erzwingt eines. Tasten nach evdev-Code, also physischer Lage; Text über xkbcommon bzw. XIM/XLookupString. Unter Wayland: `HIDDEN` nimmt dem Fenster die Rolle, `inject_key` läuft durch dieselbe xkb-Übersetzung, Tastenwiederholung macht NHAL selbst. Noch ohne Datei-Drops, Touch, Stift und Eingabemethoden; unter X11 ohne HiDPI. |
 | `gfx.device` | Vulkan 1.3 (`backends/vulkan/`) mit `VK_KHR_push_descriptor`. Shader in GLSL, die glslang zur Laufzeit übersetzt, oder fertiges SPIR-V. Oberflächen über `VK_KHR_xlib_surface`. |
 | `gfx.mesh_shader` | `VK_EXT_mesh_shader` (Task = Object). |
 | `gfx.raytracing` | `VK_KHR_acceleration_structure` und `VK_KHR_ray_query`. |
@@ -37,7 +37,13 @@ auch mit der Validierungsschicht, darunter `game_input` mit Fenster, Vulkan
 und Eingabe. Gamepads prüft der Test mit einem virtuellen Gerät über `uinput`,
 wenn `/dev/uinput` beschreibbar ist.
 
-Nicht geprüft: echte GPUs, Wayland ohne XWayland, echte Audiogeräte und
+In der CI laufen Fenster-, UI- und Grafiktests sowie `game_input` zusätzlich
+unter weston (headless) über Wayland.
+
+Gebraucht werden zum Bauen: `libx11-dev`, `libwayland-dev`, `libxkbcommon-dev`
+(dazu `xkb-data` für die Tastaturbelegung), Vulkan, glslang und ALSA.
+
+Nicht geprüft: echte GPUs, Wayland-Desktops wie GNOME und KDE, echte Audiogeräte und
 Gamepads. `gfx.raytracing` lief nicht durch, weil lavapipe (Mesa 26.0,
 aarch64) schon beim kleinsten BLAS-Bau abstürzt – auch ganz ohne NHAL. Der
 Test überspringt es dort mit diesem Grund.

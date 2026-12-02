@@ -43,7 +43,8 @@ jobs:
           cmake --build examples/game_input/build --config Release
 
   # Linux mit denselben Paketen wie die Test-VM: Vulkan über lavapipe (ohne GPU),
-  # glslang, X11 und ALSA; Fenster- und Grafiktests laufen unter Xvfb.
+  # glslang, X11, Wayland und ALSA; Fenster- und Grafiktests laufen unter Xvfb
+  # und ein zweites Mal unter weston (headless) über Wayland.
   linux:
     runs-on: ubuntu-latest
     container: ubuntu:26.04
@@ -53,7 +54,8 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake python3 git \
-            libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools libx11-dev libasound2-dev xvfb xauth
+            libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools libx11-dev libasound2-dev xvfb xauth \
+            libwayland-dev libxkbcommon-dev xkb-data weston
       - name: Konfigurieren
         run: cmake -S . -B build -DNHAL_WERROR=ON
       - name: Bauen
@@ -62,6 +64,17 @@ jobs:
         run: |
           xvfb-run -a ctest --test-dir build --output-on-failure
           xvfb-run -a ctest --test-dir build -V -R "^(gfx2|gfx3)$" | grep -E "gfx[23]_test:"
+      - name: Testen (unter Wayland, weston headless)
+        shell: bash
+        run: |
+          set -o pipefail
+          export XDG_RUNTIME_DIR=/tmp/xdg && mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket=wayland-nhal --idle-time=0 > /tmp/weston.log 2>&1 &
+          for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-nhal" ] && break; sleep 0.1; done
+          [ -S "$XDG_RUNTIME_DIR/wayland-nhal" ] || { cat /tmp/weston.log; exit 1; }
+          export WAYLAND_DISPLAY=wayland-nhal
+          timeout 300 ctest --test-dir build --output-on-failure -V -R "^(window|game_input|ui|gfx|gfx3)$" \
+            | grep -E "_test:|game_input:|tests passed|Failed|\*\*\*"
       - name: Beispiele
         run: |
           cmake -S examples/files_minimal -B examples/files_minimal/build && cmake --build examples/files_minimal/build

@@ -4,7 +4,7 @@
 |---|---|---|
 | **0 – Fundament** ✅ | Lizenz, CMake, Katalog-Schema, `nhalgen`, `./nhal` (Plattform- und Feature-Auswahl), Kern, `time.monotonic`, Tests, CI, Guard | baubares Gerüst, erstes Feature auf macOS/Linux/Windows/Web |
 | **1 – System** ✅ | `fs.file`, `fs.async_read`, `mem.pool`, `mem.frame`, `thread.scheduler`; Xernel mit xlibc: echte Toolchain, Allocator, Tests in QEMU | ein Werkzeug ohne Fenster läuft nur mit NHAL (`examples/files_minimal`) |
-| **2 – Spiele-Pfad** ✅ (macOS, Linux) | `gfx.device` v2 (Metal ✅, WebGPU ✅, Vulkan ✅), `gfx.mesh_shader` (Metal ✅, Vulkan ✅, D3D12 ✅), `gfx.raytracing` (Metal ✅, Vulkan – lavapipe-Fehler, siehe backends/linux), `window.basic` (Cocoa ✅, Web ✅, X11 ✅), `input.state` ✅, `input.actions` ✅, `input.gamepad` ✅, `audio.output` ✅, `net.socket_udp` ✅, `sys.shell` ✅ | ein kleines Spiel läuft auf macOS und Linux (`examples/game_input` läuft auf macOS, Linux und im Web) |
+| **2 – Spiele-Pfad** ✅ (macOS, Linux) | `gfx.device` v2 (Metal ✅, WebGPU ✅, Vulkan ✅), `gfx.mesh_shader` (Metal ✅, Vulkan ✅, D3D12 ✅), `gfx.raytracing` (Metal ✅, Vulkan – lavapipe-Fehler, siehe backends/linux), `window.basic` (Cocoa ✅, Web ✅, X11 ✅, Wayland ✅), `input.state` ✅, `input.actions` ✅, `input.gamepad` ✅, `audio.output` ✅, `net.socket_udp` ✅, `sys.shell` ✅ | ein kleines Spiel läuft auf macOS und Linux (`examples/game_input` läuft auf macOS, Linux und im Web) |
 | **3 – Windows** ✅ | `gfx.device` (D3D12 ✅, auf WARP geprüft), `gfx.mesh_shader` (D3D12 ✅, SM 6.5 über DXC), `gfx2d.batch` ✅, `gfx.allocator` ✅, `window.basic` (Win32 ✅), `input.gamepad` (XInput), `audio.output` (WASAPI), `net.*` (Winsock ✅), `ipc.local_socket` (Named Pipes ✅), `thread.basic` ✅, `sys.*` ✅. Alle Tests in der CI (`windows-latest`) grün; Audio und Gamepad dort nur ohne Gerät geprüft. `fs.async_*` nutzt feste I/O-Threads, IOCP ist zurückgestellt. `gfx.raytracing` (D3D12 ✅, DXR 1.1 Ray Queries auf WARP geprüft) | alle drei Desktop-Plattformen |
 | **3b – Web** ✅ | `fs.*` (virtuelles FS), `gfx.device` (WebGPU), `audio.output` (Web Audio), `input.gamepad`; Tests in headless Chrome (`--browser`) | Spiele-Pfad im Browser |
 | **4 – Xernel** ✅ (System) | `time.monotonic`, `sys.info`, `fs.file`, `fs.async_read`, `fs.async_write`, `thread.basic`, `thread.scheduler`, `sys.crash_report`, `ipc.local_socket` (Bytestrom auf Endpunkten und Call/Reply) – alle in QEMU geprüft (Xernel 0.31–0.38). Offen: `net.*` (wartet auf einen Netzstack-Server in Xernel) | alle System-Features auf Xernel |
@@ -64,8 +64,9 @@ dort fehlt nur `net.*`, bis Xernel einen Netzstack-Server mit Socket-API hat.
 
 ## Offene Designfragen
 
-- **Wayland ohne XWayland:** `window.basic` nutzt unter Linux X11. Ein
-  eigenes Wayland-Backend (xdg-shell, Text über text-input) fehlt noch.
+- **Wayland, zweite Stufe:** ✅ eigenes Backend (xdg-shell, xkbcommon,
+  xdg-decoration, HiDPI). Offen: Eingabemethoden über text-input, Datei-Drops,
+  Touch und Stift, Rahmen auf GNOME (libdecor).
 - **Statische Bindung, zweite Stufe:** `NHAL_STATIC_<FEATURE>` spart die
   Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
   Direkt deklarierte Funktionen ohne Zeiger bräuchten feste Symbolnamen in

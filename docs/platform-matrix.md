@@ -68,7 +68,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `gfx.allocator` auf Konsolen: über das externe gfx.device-Backend
 - `gfx.device` auf macOS (Apple Silicon): Metal; Shader in MSL; Unified Memory, HOST_VISIBLE-Puffer dauerhaft gemappt; wait() blockiert (MTLSharedEvent)
 - `gfx.device` auf Windows: Direct3D 12 (GPU, sonst WARP); HLSL mit Shader-Modell 5.1 über d3dcompiler_47 zur Laufzeit. SV_InstanceID zählt ab 0, auch mit first_instance
-- `gfx.device` auf Linux: Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufzeit) oder SPIR-V; Oberflächen über Xlib
+- `gfx.device` auf Linux: Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufzeit) oder SPIR-V; Oberflächen über Xlib oder Wayland
 - `gfx.device` auf Xernel: braucht einen GPU-Treiber in Xernel
 - `gfx.device` auf Web (WebAssembly): WebGPU; Shader in WGSL; Gerät kommt asynchron (ready()), kein dauerhaftes Mapping, wait() blockiert nicht, Push-Konstanten über Uniform-Ring
 - `gfx.mesh_shader` auf macOS (Apple Silicon): Metal 3 (Object- und Mesh-Funktionen); nhal_init meldet UNAVAILABLE ohne passende GPU
@@ -143,7 +143,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `ui.basic` auf Konsolen: über das externe gfx.device-Backend
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
 - `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau
-- `window.basic` auf Linux: X11/Xlib (unter Wayland über XWayland); noch ohne Drops, Touch, Stift und HiDPI
+- `window.basic` auf Linux: Wayland (xdg-shell, xkbcommon) oder X11/Xlib, Wahl beim Start (WAYLAND_DISPLAY, NHAL_WINDOW_BACKEND); noch ohne Drops, Touch und Stift
 - `window.basic` auf Xernel: braucht einen Fenster-Server in Xernel
 - `window.basic` auf Web (WebAssembly): Canvas und DOM-Ereignisse (Pointer Events, IME über ein verstecktes Textfeld); kein QUIT, wait_events blockiert nicht
 

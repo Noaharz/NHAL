@@ -598,8 +598,15 @@ typedef enum nhal_gfx_surface_kind {
     NHAL_GFX_SURFACE_NSVIEW,          /* handle: NSView*; NHAL hängt einen CAMetalLayer an */
     NHAL_GFX_SURFACE_CANVAS,          /* handle: const char* CSS-Selektor, z. B. "#canvas" */
     NHAL_GFX_SURFACE_XLIB,            /* handle: const nhal_gfx_xlib* */
-    NHAL_GFX_SURFACE_HWND             /* handle: HWND (Windows) */
+    NHAL_GFX_SURFACE_HWND,            /* handle: HWND (Windows) */
+    NHAL_GFX_SURFACE_WAYLAND          /* handle: const nhal_gfx_wayland* */
 } nhal_gfx_surface_kind;
+
+/* Wayland: wl_display* und wl_surface* (gleiches Layout wie nhal_window_wayland). */
+typedef struct nhal_gfx_wayland {
+    void* display;
+    void* surface;
+} nhal_gfx_wayland;
 
 /* X11: Display* und Window (gleiches Layout wie nhal_window_xlib). */
 typedef struct nhal_gfx_xlib {

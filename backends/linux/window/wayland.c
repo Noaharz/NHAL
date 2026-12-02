@@ -1,0 +1,936 @@
+/*
+ * window.basic – Linux unter Wayland (xdg-shell, xkbcommon, wayland-cursor).
+ *
+ * Wird gewählt, wenn WAYLAND_DISPLAY gesetzt ist (oder NHAL_WINDOW_BACKEND=
+ * wayland); sonst gilt das X11-Backend. Siehe backends/linux/window/basic.c.
+ *
+ * Die Protokolle xdg-shell und xdg-decoration (nur die genutzten Teile,
+ * jeweils Version 1) stehen unten als Tabellen im Code; der Build braucht
+ * dafür weder wayland-scanner noch Protokolldateien.
+ *
+ * Unterschiede, die NHAL beschreibt statt versteckt:
+ *   - HIDDEN bzw. show(false): Das Fenster verliert seine Rolle und ist damit
+ *     nicht sichtbar. Rendern mit vsync in ein unsichtbares Fenster kann je
+ *     nach Treiber warten, bis es wieder sichtbar ist.
+ *   - Fensterrahmen gibt es nur, wenn der Compositor ihn zeichnet
+ *     (xdg-decoration, z. B. KDE, Sway, weston); GNOME zeichnet für Clients
+ *     ohne eigene Dekoration keinen.
+ *   - set_size: Die Größe legt unter Wayland der Client fest; NHAL meldet sie
+ *     sofort als RESIZE. Der Compositor kann sie später überschreiben.
+ *   - inject_key: Ein Client kann sich unter Wayland keine Eingaben schicken.
+ *     NHAL schickt die Taste durch dieselbe Übersetzung (xkbcommon) wie echte
+ *     Tasten; ohne Tastatur des Compositors mit der Standardbelegung aus der
+ *     Umgebung (XKB_DEFAULT_LAYOUT usw.).
+ *   - Tastenwiederholung macht der Client selbst (Rate und Verzögerung vom
+ *     Compositor); sie kommt aus poll_events/wait_events.
+ *   - HiDPI: Mit HIGH_DPI gilt der größte Skalierungsfaktor der Ausgaben, auf
+ *     denen das Fenster liegt (ganzzahlig); Pixel = Punkte × scale.
+ * Noch nicht: Datei-Drops, Touch, Stift, Eingabemethoden (text-input).
+ * Threads: alle Aufrufe aus einem Thread.
+ */
+#define _GNU_SOURCE
+
+#include "linux/window/backends.h"
+#include "common/window/queue.h"
+
+#include <linux/input-event-codes.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include <wayland-cursor.h>
+#include <xkbcommon/xkbcommon.h>
+
+#define MAX_WINDOWS 16u
+#define MAX_OUTPUTS 8u
+
+/* ── xdg-shell / xdg-decoration (Version 1) ───────────────────────────── */
+
+struct xdg_wm_base;
+struct xdg_surface;
+struct xdg_toplevel;
+struct zxdg_decoration_manager_v1;
+struct zxdg_toplevel_decoration_v1;
+
+static const struct wl_interface xdg_wm_base_interface;
+static const struct wl_interface xdg_positioner_interface;
+static const struct wl_interface xdg_surface_interface;
+static const struct wl_interface xdg_toplevel_interface;
+static const struct wl_interface xdg_popup_interface;
+static const struct wl_interface zxdg_decoration_manager_v1_interface;
+static const struct wl_interface zxdg_toplevel_decoration_v1_interface;
+
+static const struct wl_interface* xdg_types[] = {
+    NULL, NULL, NULL, NULL,
+    &xdg_positioner_interface,                                           /* 4: create_positioner */
+    &xdg_surface_interface, &wl_surface_interface,                       /* 5: get_xdg_surface */
+    &xdg_toplevel_interface,                                             /* 7: get_toplevel */
+    &xdg_popup_interface, &xdg_surface_interface, &xdg_positioner_interface, /* 8: get_popup */
+    &xdg_toplevel_interface,                                             /* 11: set_parent */
+    &wl_seat_interface, NULL, NULL, NULL,                                /* 12: show_window_menu */
+    &wl_seat_interface, NULL,                                            /* 16: move */
+    &wl_seat_interface, NULL, NULL,                                      /* 18: resize */
+    &wl_output_interface,                                                /* 21: set_fullscreen */
+    &zxdg_toplevel_decoration_v1_interface, &xdg_toplevel_interface,     /* 22: get_toplevel_decoration */
+};
+
+static const struct wl_message xdg_wm_base_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "create_positioner", "n", xdg_types + 4 },
+    { "get_xdg_surface", "no", xdg_types + 5 },
+    { "pong", "u", xdg_types + 0 },
+};
+static const struct wl_message xdg_wm_base_events[] = { { "ping", "u", xdg_types + 0 } };
+static const struct wl_interface xdg_wm_base_interface = { "xdg_wm_base", 1, 4, xdg_wm_base_requests, 1, xdg_wm_base_events };
+
+static const struct wl_message xdg_destroy_only[] = { { "destroy", "", xdg_types + 0 } };
+static const struct wl_interface xdg_positioner_interface = { "xdg_positioner", 1, 1, xdg_destroy_only, 0, NULL };
+static const struct wl_interface xdg_popup_interface = { "xdg_popup", 1, 1, xdg_destroy_only, 0, NULL };
+
+static const struct wl_message xdg_surface_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "get_toplevel", "n", xdg_types + 7 },
+    { "get_popup", "n?oo", xdg_types + 8 },
+    { "set_window_geometry", "iiii", xdg_types + 0 },
+    { "ack_configure", "u", xdg_types + 0 },
+};
+static const struct wl_message xdg_surface_events[] = { { "configure", "u", xdg_types + 0 } };
+static const struct wl_interface xdg_surface_interface = { "xdg_surface", 1, 5, xdg_surface_requests, 1, xdg_surface_events };
+
+static const struct wl_message xdg_toplevel_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "set_parent", "?o", xdg_types + 11 },
+    { "set_title", "s", xdg_types + 0 },
+    { "set_app_id", "s", xdg_types + 0 },
+    { "show_window_menu", "ouii", xdg_types + 12 },
+    { "move", "ou", xdg_types + 16 },
+    { "resize", "ouu", xdg_types + 18 },
+    { "set_max_size", "ii", xdg_types + 0 },
+    { "set_min_size", "ii", xdg_types + 0 },
+    { "set_maximized", "", xdg_types + 0 },
+    { "unset_maximized", "", xdg_types + 0 },
+    { "set_fullscreen", "?o", xdg_types + 21 },
+    { "unset_fullscreen", "", xdg_types + 0 },
+    { "set_minimized", "", xdg_types + 0 },
+};
+static const struct wl_message xdg_toplevel_events[] = {
+    { "configure", "iia", xdg_types + 0 },
+    { "close", "", xdg_types + 0 },
+};
+static const struct wl_interface xdg_toplevel_interface = { "xdg_toplevel", 1, 14, xdg_toplevel_requests, 2, xdg_toplevel_events };
+
+static const struct wl_message deco_manager_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "get_toplevel_decoration", "no", xdg_types + 22 },
+};
+static const struct wl_interface zxdg_decoration_manager_v1_interface = {
+    "zxdg_decoration_manager_v1", 1, 2, deco_manager_requests, 0, NULL
+};
+static const struct wl_message deco_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "set_mode", "u", xdg_types + 0 },
+    { "unset_mode", "", xdg_types + 0 },
+};
+static const struct wl_message deco_events[] = { { "configure", "u", xdg_types + 0 } };
+static const struct wl_interface zxdg_toplevel_decoration_v1_interface = {
+    "zxdg_toplevel_decoration_v1", 1, 3, deco_requests, 1, deco_events
+};
+
+/* Aufrufe wie aus wayland-scanner. */
+static void req_destroy(void* proxy) {
+    wl_proxy_marshal_flags((struct wl_proxy*)proxy, 0, NULL, wl_proxy_get_version((struct wl_proxy*)proxy),
+                           WL_MARSHAL_FLAG_DESTROY);
+}
+static void* req_new(void* proxy, uint32_t opcode, const struct wl_interface* iface, void* arg) {
+    return wl_proxy_marshal_flags((struct wl_proxy*)proxy, opcode, iface, wl_proxy_get_version((struct wl_proxy*)proxy),
+                                  0, NULL, arg);
+}
+
+struct xdg_wm_base_listener { void (*ping)(void*, struct xdg_wm_base*, uint32_t); };
+struct xdg_surface_listener { void (*configure)(void*, struct xdg_surface*, uint32_t); };
+struct xdg_toplevel_listener {
+    void (*configure)(void*, struct xdg_toplevel*, int32_t, int32_t, struct wl_array*);
+    void (*close)(void*, struct xdg_toplevel*);
+};
+struct deco_listener { void (*configure)(void*, struct zxdg_toplevel_decoration_v1*, uint32_t); };
+
+/* ── Zustand ───────────────────────────────────────────────────────────── */
+
+typedef struct w_window {
+    uint32_t id;
+    struct wl_surface* surface;
+    struct xdg_surface* xs;
+    struct xdg_toplevel* top;
+    struct zxdg_toplevel_decoration_v1* deco;
+    uint32_t width, height; /* Punkte */
+    int32_t scale;
+    uint32_t outputs; /* Bit i: liegt auf L.out[i] */
+    bool high_dpi, resizable, borderless, configured, visible;
+    bool focused, text_input, cursor_hidden;
+    char title[256];
+    float mx, my;
+    uint32_t buttons, last_button, clicks;
+    double last_click;
+    float last_cx, last_cy;
+    nhal_window_wayland native;
+} w_window;
+
+static struct {
+    struct wl_display* dpy;
+    struct wl_registry* reg;
+    struct wl_compositor* comp;
+    struct xdg_wm_base* wm;
+    struct zxdg_decoration_manager_v1* deco_mgr;
+    struct wl_seat* seat;
+    struct wl_shm* shm;
+    struct wl_pointer* pointer;
+    struct wl_keyboard* kbd;
+    struct {
+        struct wl_output* o;
+        uint32_t name;
+        int32_t scale;
+    } out[MAX_OUTPUTS];
+    struct wl_cursor_theme* theme;
+    struct wl_surface* cursor_surface;
+    uint32_t pointer_serial;
+    w_window* pointer_win;
+    w_window* kbd_win;
+    struct xkb_context* xkb;
+    struct xkb_keymap* keymap;
+    struct xkb_state* state;
+    int32_t rate, delay; /* Wiederholung: Zeichen/s, ms */
+    uint32_t repeat_key; /* evdev-Code, 0 = keine */
+    double repeat_next;
+    w_window win[MAX_WINDOWS];
+    uint32_t next_id;
+    nhal_evq q;
+} L;
+
+static double now_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static w_window* find(uint32_t id) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (id && L.win[i].id == id) return &L.win[i];
+    }
+    return NULL;
+}
+
+static w_window* find_surface(struct wl_surface* s) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (L.win[i].id && L.win[i].surface == s) return &L.win[i];
+    }
+    return NULL;
+}
+
+static nhal_status no_window(void) { return nhal_status_error(NHAL_ERR_NOT_FOUND, "Unbekanntes Fenster"); }
+
+static void push_simple(w_window* w, nhal_event_type t) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = t;
+    e.window = w ? w->id : 0;
+    e.time = now_seconds();
+    nhal_evq_push(&L.q, &e);
+}
+
+static void push_resize(w_window* w) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_WINDOW_RESIZE;
+    e.window = w->id;
+    e.time = now_seconds();
+    const uint32_t s = (uint32_t)w->scale;
+    e.resize = (nhal_resize_event){ w->width, w->height, w->width * s, w->height * s, (float)w->scale };
+    nhal_evq_push(&L.q, &e);
+}
+
+/* ── Ausgaben und Skalierung ───────────────────────────────────────────── */
+
+static void update_scale(w_window* w) {
+    int32_t s = 1;
+    if (w->high_dpi) {
+        for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
+            if ((w->outputs & (1u << i)) && L.out[i].o && L.out[i].scale > s) s = L.out[i].scale;
+        }
+    }
+    if (s == w->scale) return;
+    w->scale = s;
+    wl_surface_set_buffer_scale(w->surface, s);
+    push_resize(w);
+}
+
+static void out_geometry(void* d, struct wl_output* o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sub,
+                         const char* make, const char* model, int32_t tr) {
+    (void)d, (void)o, (void)x, (void)y, (void)pw, (void)ph, (void)sub, (void)make, (void)model, (void)tr;
+}
+static void out_mode(void* d, struct wl_output* o, uint32_t f, int32_t w, int32_t h, int32_t r) {
+    (void)d, (void)o, (void)f, (void)w, (void)h, (void)r;
+}
+static void out_done(void* d, struct wl_output* o) {
+    (void)d, (void)o;
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (L.win[i].id) update_scale(&L.win[i]);
+    }
+}
+static void out_scale(void* d, struct wl_output* o, int32_t factor) {
+    (void)o;
+    L.out[(uintptr_t)d].scale = factor > 0 ? factor : 1;
+}
+static const struct wl_output_listener output_listener = { out_geometry, out_mode, out_done, out_scale };
+
+static int output_index(struct wl_output* o) {
+    for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
+        if (L.out[i].o == o) return (int)i;
+    }
+    return -1;
+}
+
+static void surf_enter(void* d, struct wl_surface* s, struct wl_output* o) {
+    (void)s;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    const int i = output_index(o);
+    if (!w || i < 0) return;
+    w->outputs |= 1u << i;
+    update_scale(w);
+}
+static void surf_leave(void* d, struct wl_surface* s, struct wl_output* o) {
+    (void)s;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    const int i = output_index(o);
+    if (!w || i < 0) return;
+    w->outputs &= ~(1u << i);
+    update_scale(w);
+}
+static const struct wl_surface_listener surface_listener = { surf_enter, surf_leave };
+
+/* ── xdg-Rolle ─────────────────────────────────────────────────────────── */
+
+static void wm_ping(void* d, struct xdg_wm_base* wm, uint32_t serial) {
+    (void)d;
+    wl_proxy_marshal_flags((struct wl_proxy*)wm, 3, NULL, wl_proxy_get_version((struct wl_proxy*)wm), 0, serial);
+}
+static const struct xdg_wm_base_listener wm_listener = { wm_ping };
+
+static void xs_configure(void* d, struct xdg_surface* xs, uint32_t serial) {
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    wl_proxy_marshal_flags((struct wl_proxy*)xs, 4, NULL, wl_proxy_get_version((struct wl_proxy*)xs), 0, serial);
+    if (!w) return;
+    if (!w->configured) wl_surface_commit(w->surface);
+    w->configured = true;
+}
+static const struct xdg_surface_listener xs_listener = { xs_configure };
+
+static void top_configure(void* d, struct xdg_toplevel* t, int32_t width, int32_t height, struct wl_array* states) {
+    (void)t, (void)states;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    if (!w || width <= 0 || height <= 0) return; /* 0 = Größe wählt der Client */
+    if ((uint32_t)width == w->width && (uint32_t)height == w->height) return;
+    if (!w->resizable) return;
+    w->width = (uint32_t)width;
+    w->height = (uint32_t)height;
+    push_resize(w);
+}
+static void top_close(void* d, struct xdg_toplevel* t) {
+    (void)t;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    if (w) push_simple(w, NHAL_EVENT_WINDOW_CLOSE);
+}
+static const struct xdg_toplevel_listener top_listener = { top_configure, top_close };
+
+static void deco_configure(void* d, struct zxdg_toplevel_decoration_v1* x, uint32_t mode) { (void)d, (void)x, (void)mode; }
+static const struct deco_listener deco_listener_ = { deco_configure };
+
+static void set_limits(w_window* w) {
+    const int32_t mw = w->resizable ? 0 : (int32_t)w->width, mh = w->resizable ? 0 : (int32_t)w->height;
+    wl_proxy_marshal_flags((struct wl_proxy*)w->top, 7, NULL, 1, 0, mw, mh); /* set_max_size */
+    wl_proxy_marshal_flags((struct wl_proxy*)w->top, 8, NULL, 1, 0, mw, mh); /* set_min_size */
+}
+
+static void give_role(w_window* w) {
+    if (w->top || !L.wm) return;
+    void* data = (void*)(uintptr_t)w->id;
+    w->xs = (struct xdg_surface*)wl_proxy_marshal_flags((struct wl_proxy*)L.wm, 2, &xdg_surface_interface,
+                                                        wl_proxy_get_version((struct wl_proxy*)L.wm), 0, NULL, w->surface);
+    wl_proxy_add_listener((struct wl_proxy*)w->xs, (void (**)(void))&xs_listener, data);
+    w->top = (struct xdg_toplevel*)req_new(w->xs, 1, &xdg_toplevel_interface, NULL);
+    wl_proxy_add_listener((struct wl_proxy*)w->top, (void (**)(void))&top_listener, data);
+    wl_proxy_marshal_flags((struct wl_proxy*)w->top, 2, NULL, 1, 0, w->title); /* set_title */
+    wl_proxy_marshal_flags((struct wl_proxy*)w->top, 3, NULL, 1, 0, "nhal"); /* set_app_id */
+    set_limits(w);
+    if (L.deco_mgr) {
+        w->deco = (struct zxdg_toplevel_decoration_v1*)wl_proxy_marshal_flags(
+            (struct wl_proxy*)L.deco_mgr, 1, &zxdg_toplevel_decoration_v1_interface, 1, 0, NULL, w->top);
+        wl_proxy_add_listener((struct wl_proxy*)w->deco, (void (**)(void))&deco_listener_, data);
+        /* 1 = vom Client (randlos), 2 = vom Compositor */
+        wl_proxy_marshal_flags((struct wl_proxy*)w->deco, 1, NULL, 1, 0, w->borderless ? 1u : 2u);
+    }
+    w->configured = false;
+    wl_surface_commit(w->surface);
+    for (int i = 0; i < 100 && !w->configured; ++i) {
+        if (wl_display_roundtrip(L.dpy) < 0) break;
+    }
+    w->visible = true;
+}
+
+static void drop_role(w_window* w) {
+    if (w->deco) req_destroy(w->deco);
+    if (w->top) req_destroy(w->top);
+    if (w->xs) req_destroy(w->xs);
+    w->deco = NULL;
+    w->top = NULL;
+    w->xs = NULL;
+    wl_surface_attach(w->surface, NULL, 0, 0);
+    wl_surface_commit(w->surface);
+    w->visible = w->configured = false;
+}
+
+/* ── Zeiger ────────────────────────────────────────────────────────────── */
+
+static void apply_cursor(void) {
+    if (!L.pointer || !L.pointer_win) return;
+    if (L.pointer_win->cursor_hidden || !L.theme || !L.cursor_surface) {
+        wl_pointer_set_cursor(L.pointer, L.pointer_serial, NULL, 0, 0);
+        return;
+    }
+    struct wl_cursor* c = wl_cursor_theme_get_cursor(L.theme, "left_ptr");
+    if (!c) c = wl_cursor_theme_get_cursor(L.theme, "default");
+    if (!c || !c->image_count) return;
+    struct wl_cursor_image* img = c->images[0];
+    struct wl_buffer* buf = wl_cursor_image_get_buffer(img);
+    if (!buf) return;
+    wl_pointer_set_cursor(L.pointer, L.pointer_serial, L.cursor_surface, (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+    wl_surface_attach(L.cursor_surface, buf, 0, 0);
+    wl_surface_damage(L.cursor_surface, 0, 0, (int32_t)img->width, (int32_t)img->height);
+    wl_surface_commit(L.cursor_surface);
+}
+
+static uint32_t current_mods(void) {
+    uint32_t m = 0;
+    if (!L.state) return 0;
+    if (xkb_state_mod_name_is_active(L.state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= NHAL_MOD_SHIFT;
+    if (xkb_state_mod_name_is_active(L.state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) m |= NHAL_MOD_CTRL;
+    if (xkb_state_mod_name_is_active(L.state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) m |= NHAL_MOD_ALT;
+    if (xkb_state_mod_name_is_active(L.state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) m |= NHAL_MOD_SUPER;
+    if (xkb_state_mod_name_is_active(L.state, XKB_MOD_NAME_CAPS, XKB_STATE_MODS_LOCKED) > 0) m |= NHAL_MOD_CAPS_LOCK;
+    return m;
+}
+
+static void mouse_event(w_window* w, nhal_event_type type, float x, float y, int button) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.mouse.x = x;
+    e.mouse.y = y;
+    e.mouse.dx = x - w->mx;
+    e.mouse.dy = y - w->my;
+    e.mouse.mods = current_mods();
+    if (button >= 0) {
+        e.mouse.button = (nhal_mouse_button)button;
+        if (type == NHAL_EVENT_MOUSE_DOWN) {
+            w->buttons |= 1u << button;
+            const bool again = w->last_button == (uint32_t)button && e.time - w->last_click < 0.4 &&
+                               (x - w->last_cx) * (x - w->last_cx) + (y - w->last_cy) * (y - w->last_cy) < 25.0f;
+            w->clicks = again ? w->clicks + 1u : 1u;
+            w->last_button = (uint32_t)button;
+            w->last_click = e.time;
+            w->last_cx = x;
+            w->last_cy = y;
+            e.mouse.clicks = w->clicks;
+        } else {
+            w->buttons &= ~(1u << button);
+        }
+    }
+    e.mouse.buttons = w->buttons;
+    w->mx = x;
+    w->my = y;
+    nhal_evq_push(&L.q, &e);
+}
+
+static void ptr_enter(void* d, struct wl_pointer* p, uint32_t serial, struct wl_surface* s, wl_fixed_t x, wl_fixed_t y) {
+    (void)d, (void)p;
+    L.pointer_serial = serial;
+    L.pointer_win = find_surface(s);
+    if (!L.pointer_win) return;
+    apply_cursor();
+    mouse_event(L.pointer_win, NHAL_EVENT_MOUSE_ENTER, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y), -1);
+}
+static void ptr_leave(void* d, struct wl_pointer* p, uint32_t serial, struct wl_surface* s) {
+    (void)d, (void)p, (void)serial, (void)s;
+    if (L.pointer_win) mouse_event(L.pointer_win, NHAL_EVENT_MOUSE_LEAVE, L.pointer_win->mx, L.pointer_win->my, -1);
+    L.pointer_win = NULL;
+}
+static void ptr_motion(void* d, struct wl_pointer* p, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)d, (void)p, (void)time;
+    if (L.pointer_win)
+        mouse_event(L.pointer_win, NHAL_EVENT_MOUSE_MOVE, (float)wl_fixed_to_double(x), (float)wl_fixed_to_double(y), -1);
+}
+static void ptr_button(void* d, struct wl_pointer* p, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
+    (void)d, (void)p, (void)serial, (void)time;
+    if (!L.pointer_win) return;
+    const int b = button == BTN_LEFT ? NHAL_MOUSE_LEFT : button == BTN_MIDDLE ? NHAL_MOUSE_MIDDLE
+                : button == BTN_RIGHT ? NHAL_MOUSE_RIGHT : button == BTN_SIDE ? NHAL_MOUSE_X1
+                : button == BTN_EXTRA ? NHAL_MOUSE_X2 : -1;
+    if (b < 0) return;
+    mouse_event(L.pointer_win, state == WL_POINTER_BUTTON_STATE_PRESSED ? NHAL_EVENT_MOUSE_DOWN : NHAL_EVENT_MOUSE_UP,
+                L.pointer_win->mx, L.pointer_win->my, b);
+}
+static void ptr_axis(void* d, struct wl_pointer* p, uint32_t time, uint32_t axis, wl_fixed_t value) {
+    (void)d, (void)p, (void)time;
+    if (!L.pointer_win) return;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_MOUSE_WHEEL;
+    e.window = L.pointer_win->id;
+    e.time = now_seconds();
+    const float v = (float)wl_fixed_to_double(value) / 10.0f; /* etwa 10 Einheiten je Raste */
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) e.wheel.dy = -v;
+    else e.wheel.dx = v;
+    e.wheel.x = L.pointer_win->mx;
+    e.wheel.y = L.pointer_win->my;
+    e.wheel.mods = current_mods();
+    nhal_evq_push(&L.q, &e);
+}
+static const struct wl_pointer_listener pointer_listener = { ptr_enter, ptr_leave, ptr_motion, ptr_button, ptr_axis };
+
+/* ── Tastatur ──────────────────────────────────────────────────────────── */
+
+static uint32_t mods_of_state(struct xkb_state* st) {
+    struct xkb_state* keep = L.state;
+    L.state = st;
+    const uint32_t m = current_mods();
+    L.state = keep;
+    return m;
+}
+
+/* Taste durch xkb: KEY_DOWN/UP und – wenn gewünscht – Text. st: Zustand für den Text. */
+static void key_event(w_window* w, uint32_t code, bool down, bool repeat, struct xkb_state* st) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = down ? NHAL_EVENT_KEY_DOWN : NHAL_EVENT_KEY_UP;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.key.key = nhal_linux_key_from_evdev(code);
+    e.key.mods = mods_of_state(st);
+    e.key.native = code;
+    e.key.repeat = repeat;
+    nhal_evq_push(&L.q, &e);
+    if (!down || !w->text_input || !st || (e.key.mods & (NHAL_MOD_CTRL | NHAL_MOD_SUPER))) return;
+    char utf8[64];
+    const int n = xkb_state_key_get_utf8(st, code + 8u, utf8, sizeof utf8);
+    if (n <= 0 || (unsigned char)utf8[0] < 0x20 || utf8[0] == 0x7F) return;
+    nhal_input_event t;
+    memset(&t, 0, sizeof t);
+    t.type = NHAL_EVENT_TEXT_INPUT;
+    t.window = w->id;
+    t.time = e.time;
+    t.text.cursor = -1;
+    nhal_evq_push_text(&L.q, t, utf8);
+}
+
+static void set_keymap(struct xkb_keymap* km) {
+    if (!km) return;
+    if (L.state) xkb_state_unref(L.state);
+    if (L.keymap) xkb_keymap_unref(L.keymap);
+    L.keymap = km;
+    L.state = xkb_state_new(km);
+}
+
+static void kbd_keymap(void* d, struct wl_keyboard* k, uint32_t format, int32_t fd, uint32_t size) {
+    (void)d, (void)k;
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !L.xkb) {
+        close(fd);
+        return;
+    }
+    char* map = (char*)mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map != MAP_FAILED) {
+        set_keymap(xkb_keymap_new_from_string(L.xkb, map, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS));
+        munmap(map, size);
+    }
+    close(fd);
+}
+static void kbd_enter(void* d, struct wl_keyboard* k, uint32_t serial, struct wl_surface* s, struct wl_array* keys) {
+    (void)d, (void)k, (void)serial, (void)keys;
+    w_window* w = find_surface(s);
+    L.kbd_win = w;
+    if (!w || w->focused) return;
+    w->focused = true;
+    push_simple(w, NHAL_EVENT_WINDOW_FOCUS);
+}
+static void kbd_leave(void* d, struct wl_keyboard* k, uint32_t serial, struct wl_surface* s) {
+    (void)d, (void)k, (void)serial;
+    w_window* w = find_surface(s);
+    L.repeat_key = 0;
+    if (L.kbd_win == w) L.kbd_win = NULL;
+    if (!w || !w->focused) return;
+    w->focused = false;
+    push_simple(w, NHAL_EVENT_WINDOW_BLUR);
+}
+static void kbd_key(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    (void)d, (void)k, (void)serial, (void)time;
+    if (!L.kbd_win) return;
+    const bool down = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    key_event(L.kbd_win, key, down, false, L.state);
+    if (down && L.rate > 0 && L.keymap && xkb_keymap_key_repeats(L.keymap, key + 8u)) {
+        L.repeat_key = key;
+        L.repeat_next = now_seconds() + (double)L.delay / 1000.0;
+    } else if (!down && L.repeat_key == key) {
+        L.repeat_key = 0;
+    }
+}
+static void kbd_modifiers(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t dep, uint32_t lat, uint32_t lock,
+                          uint32_t group) {
+    (void)d, (void)k, (void)serial;
+    if (L.state) xkb_state_update_mask(L.state, dep, lat, lock, 0, 0, group);
+}
+static void kbd_repeat(void* d, struct wl_keyboard* k, int32_t rate, int32_t delay) {
+    (void)d, (void)k;
+    L.rate = rate;
+    L.delay = delay;
+}
+static const struct wl_keyboard_listener keyboard_listener = { kbd_keymap, kbd_enter, kbd_leave, kbd_key, kbd_modifiers,
+                                                               kbd_repeat };
+
+static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
+    (void)d;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !L.pointer) {
+        L.pointer = wl_seat_get_pointer(s);
+        wl_pointer_add_listener(L.pointer, &pointer_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !L.kbd) {
+        L.kbd = wl_seat_get_keyboard(s);
+        wl_keyboard_add_listener(L.kbd, &keyboard_listener, NULL);
+    }
+}
+static void seat_name(void* d, struct wl_seat* s, const char* name) { (void)d, (void)s, (void)name; }
+static const struct wl_seat_listener seat_listener = { seat_caps, seat_name };
+
+/* ── Registry ──────────────────────────────────────────────────────────── */
+
+static uint32_t min_u(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+static void reg_global(void* d, struct wl_registry* r, uint32_t name, const char* iface, uint32_t version) {
+    (void)d;
+    if (!strcmp(iface, wl_compositor_interface.name)) {
+        L.comp = (struct wl_compositor*)wl_registry_bind(r, name, &wl_compositor_interface, min_u(version, 4));
+    } else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+        L.wm = (struct xdg_wm_base*)wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
+        wl_proxy_add_listener((struct wl_proxy*)L.wm, (void (**)(void))&wm_listener, NULL);
+    } else if (!strcmp(iface, zxdg_decoration_manager_v1_interface.name)) {
+        L.deco_mgr = (struct zxdg_decoration_manager_v1*)wl_registry_bind(r, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (!strcmp(iface, wl_shm_interface.name)) {
+        L.shm = (struct wl_shm*)wl_registry_bind(r, name, &wl_shm_interface, 1);
+    } else if (!strcmp(iface, wl_seat_interface.name) && !L.seat) {
+        L.seat = (struct wl_seat*)wl_registry_bind(r, name, &wl_seat_interface, min_u(version, 4));
+        wl_seat_add_listener(L.seat, &seat_listener, NULL);
+    } else if (!strcmp(iface, wl_output_interface.name)) {
+        for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
+            if (L.out[i].o) continue;
+            L.out[i].o = (struct wl_output*)wl_registry_bind(r, name, &wl_output_interface, min_u(version, 2));
+            L.out[i].name = name;
+            L.out[i].scale = 1;
+            wl_output_add_listener(L.out[i].o, &output_listener, (void*)(uintptr_t)i);
+            break;
+        }
+    }
+}
+static void reg_remove(void* d, struct wl_registry* r, uint32_t name) {
+    (void)d, (void)r;
+    for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
+        if (L.out[i].o && L.out[i].name == name) {
+            wl_output_destroy(L.out[i].o);
+            L.out[i].o = NULL;
+            for (uint32_t k = 0; k < MAX_WINDOWS; ++k) {
+                if (!L.win[k].id) continue;
+                L.win[k].outputs &= ~(1u << i);
+                update_scale(&L.win[k]);
+            }
+        }
+    }
+}
+static const struct wl_registry_listener registry_listener = { reg_global, reg_remove };
+
+static nhal_status ensure_display(void) {
+    if (L.dpy) return nhal_status_ok();
+    L.dpy = wl_display_connect(NULL);
+    if (!L.dpy) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein Wayland-Compositor (WAYLAND_DISPLAY nicht erreichbar)");
+    L.reg = wl_display_get_registry(L.dpy);
+    wl_registry_add_listener(L.reg, &registry_listener, NULL);
+    wl_display_roundtrip(L.dpy); /* Globals */
+    wl_display_roundtrip(L.dpy); /* Fähigkeiten des Seats, Skalierung der Ausgaben, Tastaturbelegung */
+    if (!L.comp || !L.wm) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Compositor ohne wl_compositor oder xdg_wm_base");
+    L.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (L.xkb && !L.keymap) set_keymap(xkb_keymap_new_from_names(L.xkb, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS));
+    if (L.shm) {
+        const char* size = getenv("XCURSOR_SIZE");
+        L.theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), size && atoi(size) > 0 ? atoi(size) : 24, L.shm);
+        L.cursor_surface = wl_compositor_create_surface(L.comp);
+    }
+    return nhal_status_ok();
+}
+
+/* ── Fenster ───────────────────────────────────────────────────────────── */
+
+static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_id ist NULL");
+    *out = 0;
+    nhal_status s = ensure_display();
+    if (s.code) return s;
+    w_window* w = NULL;
+    for (uint32_t i = 0; i < MAX_WINDOWS && !w; ++i) {
+        if (!L.win[i].id) w = &L.win[i];
+    }
+    if (!w) return nhal_status_error(NHAL_ERR_BUSY, "Zu viele Fenster (höchstens 16)");
+    memset(w, 0, sizeof *w);
+    uint32_t id = ++L.next_id;
+    if (!id) id = L.next_id = 1;
+    const uint32_t flags = d ? d->flags : 0;
+    w->id = id;
+    w->width = d && d->width ? d->width : 1280u;
+    w->height = d && d->height ? d->height : 720u;
+    w->scale = 1;
+    w->high_dpi = (flags & NHAL_WINDOW_HIGH_DPI) != 0;
+    w->resizable = (flags & NHAL_WINDOW_RESIZABLE) != 0;
+    w->borderless = (flags & NHAL_WINDOW_BORDERLESS) != 0;
+    w->text_input = true;
+    snprintf(w->title, sizeof w->title, "%s", d && d->title ? d->title : "");
+    w->surface = wl_compositor_create_surface(L.comp);
+    if (!w->surface) {
+        memset(w, 0, sizeof *w);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "wl_compositor_create_surface fehlgeschlagen");
+    }
+    wl_surface_add_listener(w->surface, &surface_listener, (void*)(uintptr_t)id);
+    w->native = (nhal_window_wayland){ L.dpy, w->surface };
+    if (!(flags & NHAL_WINDOW_HIDDEN)) give_role(w);
+    wl_display_flush(L.dpy);
+    *out = id;
+    return nhal_status_ok();
+}
+
+static void win_destroy(uint32_t id) {
+    w_window* w = find(id);
+    if (!w) return;
+    if (L.pointer_win == w) L.pointer_win = NULL;
+    if (L.kbd_win == w) L.kbd_win = NULL;
+    if (w->top) drop_role(w);
+    wl_surface_destroy(w->surface);
+    wl_display_flush(L.dpy);
+    memset(w, 0, sizeof *w);
+}
+
+static nhal_status win_show(uint32_t id, bool visible) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (visible) give_role(w);
+    else if (w->top) drop_role(w);
+    wl_display_flush(L.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_title(uint32_t id, const char* title) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    snprintf(w->title, sizeof w->title, "%s", title ? title : "");
+    if (w->top) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 2, NULL, 1, 0, w->title);
+    wl_display_flush(L.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_size(uint32_t id, uint32_t width, uint32_t height) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
+    w->width = width;
+    w->height = height;
+    if (w->top) set_limits(w);
+    push_resize(w); /* unter Wayland bestimmt der Client die Größe */
+    return nhal_status_ok();
+}
+
+static nhal_status win_size(uint32_t id, nhal_window_size* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    const uint32_t s = (uint32_t)w->scale;
+    *out = (nhal_window_size){ w->width, w->height, w->width * s, w->height * s, (float)w->scale };
+    return nhal_status_ok();
+}
+
+static nhal_status win_native(uint32_t id, nhal_window_native* out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    out->kind = NHAL_WINDOW_NATIVE_WAYLAND;
+    out->handle = &w->native;
+    return nhal_status_ok();
+}
+
+static bool win_focused(uint32_t id) {
+    const w_window* w = find(id);
+    return w && w->focused;
+}
+
+/* Tastenwiederholung, solange eine Taste gehalten wird. */
+static void do_repeat(void) {
+    if (!L.repeat_key || !L.kbd_win || L.rate <= 0) return;
+    const double now = now_seconds(), step = 1.0 / (double)L.rate;
+    for (int n = 0; n < 8 && now >= L.repeat_next; ++n) {
+        key_event(L.kbd_win, L.repeat_key, true, true, L.state);
+        L.repeat_next += step;
+    }
+    if (now >= L.repeat_next) L.repeat_next = now + step;
+}
+
+/* Liest, was der Compositor geschickt hat; wartet höchstens timeout_ms. */
+static void pump(int timeout_ms) {
+    if (!L.dpy) return;
+    while (wl_display_prepare_read(L.dpy) != 0) wl_display_dispatch_pending(L.dpy);
+    wl_display_flush(L.dpy);
+    struct pollfd p = { wl_display_get_fd(L.dpy), POLLIN, 0 };
+    if (poll(&p, 1, timeout_ms) > 0) wl_display_read_events(L.dpy);
+    else wl_display_cancel_read(L.dpy);
+    wl_display_dispatch_pending(L.dpy);
+    do_repeat();
+}
+
+static void win_poll(void) { pump(0); }
+
+static bool win_wait(uint32_t timeout_ms) {
+    const uint32_t before = L.q.count;
+    pump(0);
+    if (L.q.count > before || !L.dpy) return L.q.count > before;
+    int t = timeout_ms > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)timeout_ms;
+    if (L.repeat_key && L.rate > 0) {
+        const double left = (L.repeat_next - now_seconds()) * 1000.0;
+        if (left < (double)t) t = left > 0.0 ? (int)left + 1 : 0;
+    }
+    pump(t);
+    return L.q.count > before;
+}
+
+static bool win_next(nhal_input_event* out) { return nhal_evq_pop(&L.q, out); }
+static uint64_t win_dropped(void) { return L.q.dropped; }
+
+static nhal_status win_text_input(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->text_input = enabled;
+    return nhal_status_ok();
+}
+
+static nhal_status win_cursor(uint32_t id, bool visible) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->cursor_hidden = !visible;
+    if (L.pointer_win == w) apply_cursor();
+    wl_display_flush(L.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_status win_push(const nhal_input_event* ev) {
+    nhal_status s = nhal_evq_check_synthetic(ev);
+    if (s.code) return s;
+    nhal_input_event e = *ev;
+    e.synthetic = true;
+    if (e.time == 0.0) e.time = now_seconds();
+    if (!nhal_evq_push(&L.q, &e)) return nhal_status_error(NHAL_ERR_BUSY, "Warteschlange voll oder String zu lang");
+    return nhal_status_ok();
+}
+
+/* Mit eigenem xkb-Zustand, in dem genau mods gedrückt sind. */
+static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t mods) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (key <= NHAL_KEY_UNKNOWN || key >= NHAL_KEY_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Taste");
+    const unsigned code = nhal_linux_evdev_from_key(key);
+    if (!code) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Taste hat keinen evdev-Code");
+    struct xkb_state* st = L.keymap ? xkb_state_new(L.keymap) : NULL;
+    if (st) {
+        xkb_mod_mask_t dep = 0, lock = 0;
+        const struct { uint32_t bit; const char* name; } m[] = {
+            { NHAL_MOD_SHIFT, XKB_MOD_NAME_SHIFT }, { NHAL_MOD_CTRL, XKB_MOD_NAME_CTRL },
+            { NHAL_MOD_ALT, XKB_MOD_NAME_ALT },     { NHAL_MOD_SUPER, XKB_MOD_NAME_LOGO },
+        };
+        for (size_t i = 0; i < sizeof m / sizeof m[0]; ++i) {
+            const xkb_mod_index_t idx = xkb_keymap_mod_get_index(L.keymap, m[i].name);
+            if ((mods & m[i].bit) && idx != XKB_MOD_INVALID) dep |= 1u << idx;
+        }
+        const xkb_mod_index_t caps = xkb_keymap_mod_get_index(L.keymap, XKB_MOD_NAME_CAPS);
+        if ((mods & NHAL_MOD_CAPS_LOCK) && caps != XKB_MOD_INVALID) lock |= 1u << caps;
+        /* Modifikator-Tasten selbst: Zustand nach dem Ereignis wie bei echten Tasten */
+        nhal_key mk = key;
+        uint32_t bit = mk == NHAL_KEY_LEFT_SHIFT || mk == NHAL_KEY_RIGHT_SHIFT ? NHAL_MOD_SHIFT
+                     : mk == NHAL_KEY_LEFT_CTRL || mk == NHAL_KEY_RIGHT_CTRL   ? NHAL_MOD_CTRL
+                     : mk == NHAL_KEY_LEFT_ALT || mk == NHAL_KEY_RIGHT_ALT     ? NHAL_MOD_ALT
+                                                                               : 0u;
+        if (bit && down) {
+            const char* name = bit == NHAL_MOD_SHIFT ? XKB_MOD_NAME_SHIFT : bit == NHAL_MOD_CTRL ? XKB_MOD_NAME_CTRL : XKB_MOD_NAME_ALT;
+            const xkb_mod_index_t idx = xkb_keymap_mod_get_index(L.keymap, name);
+            if (idx != XKB_MOD_INVALID) dep |= 1u << idx;
+        }
+        xkb_state_update_mask(st, dep, 0, lock, 0, 0, 0);
+    }
+    key_event(w, code, down, false, st);
+    if (st) xkb_state_unref(st);
+    return nhal_status_ok();
+}
+
+static nhal_status feature_init(const nhal_allocator* allocator) {
+    memset(&L, 0, sizeof L);
+    return nhal_evq_init(&L.q, allocator); /* der Compositor wird erst beim ersten Fenster verbunden */
+}
+
+static void feature_shutdown(void) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (L.win[i].id) win_destroy(L.win[i].id);
+    }
+    if (L.dpy) {
+        if (L.cursor_surface) wl_surface_destroy(L.cursor_surface);
+        if (L.theme) wl_cursor_theme_destroy(L.theme);
+        if (L.pointer) wl_pointer_destroy(L.pointer);
+        if (L.kbd) wl_keyboard_destroy(L.kbd);
+        if (L.seat) wl_seat_destroy(L.seat);
+        if (L.shm) wl_shm_destroy(L.shm);
+        for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
+            if (L.out[i].o) wl_output_destroy(L.out[i].o);
+        }
+        if (L.deco_mgr) req_destroy(L.deco_mgr);
+        if (L.wm) req_destroy(L.wm);
+        if (L.comp) wl_compositor_destroy(L.comp);
+        if (L.reg) wl_registry_destroy(L.reg);
+        wl_display_disconnect(L.dpy);
+    }
+    if (L.state) xkb_state_unref(L.state);
+    if (L.keymap) xkb_keymap_unref(L.keymap);
+    if (L.xkb) xkb_context_unref(L.xkb);
+    nhal_evq_free(&L.q);
+    memset(&L, 0, sizeof L);
+}
+
+/* Ist ein Compositor erreichbar? (für die Wahl des Backends) */
+bool nhal_linux_wayland_available(void) {
+    struct wl_display* d = wl_display_connect(NULL);
+    if (!d) return false;
+    wl_display_disconnect(d);
+    return true;
+}
+
+const nhal_window_basic_v1 nhal_linux_wayland_window = {
+    sizeof(nhal_window_basic_v1),
+    win_create, win_destroy, win_show, win_set_title, win_set_size, win_size, win_native, win_focused,
+    win_poll, win_wait, win_next, win_dropped,
+    win_text_input, win_cursor,
+    win_push, win_inject_key,
+};
+
+nhal_status nhal_linux_wayland_init(const nhal_allocator* allocator) { return feature_init(allocator); }
+void nhal_linux_wayland_shutdown(void) { feature_shutdown(); }

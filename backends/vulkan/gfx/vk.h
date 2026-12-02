@@ -14,6 +14,7 @@
 
 #if defined(__linux__)
 #define VK_USE_PLATFORM_XLIB_KHR 1
+#define VK_USE_PLATFORM_WAYLAND_KHR 1
 #endif
 
 #include "common/gfx/validate.h"

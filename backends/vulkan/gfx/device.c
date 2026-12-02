@@ -2028,7 +2028,7 @@ struct nhal_gfx_surface {
     nhal_gfx_texture* depth;
 };
 
-static bool g_have_xlib, g_have_swapchain;
+static bool g_have_xlib, g_have_wayland, g_have_swapchain;
 
 static void release_swapchain(nhal_gfx_surface* sf) {
     if (!sf->swapchain) return;
@@ -2053,22 +2053,37 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     *out = NULL;
     nhal_status s = not_ready();
     if (s.code) return s;
-    if (d->kind != NHAL_GFX_SURFACE_XLIB)
-        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Unter Linux gibt es nur NHAL_GFX_SURFACE_XLIB");
-    if (!g_have_xlib || !g_have_swapchain)
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Vulkan-Treiber ohne VK_KHR_xlib_surface bzw. VK_KHR_swapchain");
+    if (d->kind != NHAL_GFX_SURFACE_XLIB && d->kind != NHAL_GFX_SURFACE_WAYLAND)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Unter Linux gibt es nur NHAL_GFX_SURFACE_XLIB und _WAYLAND");
+    const bool wl = d->kind == NHAL_GFX_SURFACE_WAYLAND;
+    if ((wl ? !g_have_wayland : !g_have_xlib) || !g_have_swapchain)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, wl ? "Vulkan-Treiber ohne VK_KHR_wayland_surface bzw. VK_KHR_swapchain"
+                                                          : "Vulkan-Treiber ohne VK_KHR_xlib_surface bzw. VK_KHR_swapchain");
     nhal_gfx_surface* sf = (nhal_gfx_surface*)nhal_vk_alloc(sizeof *sf);
     if (!sf) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Oberfläche");
-#if defined(VK_USE_PLATFORM_XLIB_KHR)
-    const nhal_gfx_xlib* x = (const nhal_gfx_xlib*)d->handle;
-    VkXlibSurfaceCreateInfoKHR ci = { VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR };
-    ci.dpy = (Display*)x->display;
-    ci.window = (Window)x->window;
-    if (!VK_OK(vkCreateXlibSurfaceKHR(nhal_vk.instance, &ci, NULL, &sf->surface))) {
-        nhal_vk_free(sf, sizeof *sf);
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "vkCreateXlibSurfaceKHR fehlgeschlagen");
+    VkResult made = VK_ERROR_INITIALIZATION_FAILED;
+#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+    if (wl) {
+        const nhal_gfx_wayland* w = (const nhal_gfx_wayland*)d->handle;
+        VkWaylandSurfaceCreateInfoKHR ci = { VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR };
+        ci.display = (struct wl_display*)w->display;
+        ci.surface = (struct wl_surface*)w->surface;
+        made = vkCreateWaylandSurfaceKHR(nhal_vk.instance, &ci, NULL, &sf->surface);
     }
 #endif
+#if defined(VK_USE_PLATFORM_XLIB_KHR)
+    if (!wl) {
+        const nhal_gfx_xlib* x = (const nhal_gfx_xlib*)d->handle;
+        VkXlibSurfaceCreateInfoKHR ci = { VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR };
+        ci.dpy = (Display*)x->display;
+        ci.window = (Window)x->window;
+        made = vkCreateXlibSurfaceKHR(nhal_vk.instance, &ci, NULL, &sf->surface);
+    }
+#endif
+    if (!VK_OK(made)) {
+        nhal_vk_free(sf, sizeof *sf);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Vulkan-Oberfläche ließ sich nicht anlegen");
+    }
     VkBool32 ok = VK_FALSE;
     vkGetPhysicalDeviceSurfaceSupportKHR(nhal_vk.phys, nhal_vk.family, sf->surface, &ok);
     if (!ok) {
@@ -2278,13 +2293,14 @@ static nhal_status make_instance(void) {
     VkExtensionProperties* ext = (VkExtensionProperties*)nhal_vk_alloc((size_t)(n ? n : 1u) * sizeof *ext);
     if (!ext) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher");
     vkEnumerateInstanceExtensionProperties(NULL, &n, ext);
-    const char* names[4];
+    const char* names[5];
     uint32_t count = 0;
-    g_have_xlib = has_ext(ext, n, VK_KHR_SURFACE_EXTENSION_NAME) && has_ext(ext, n, "VK_KHR_xlib_surface");
-    if (g_have_xlib) {
-        names[count++] = VK_KHR_SURFACE_EXTENSION_NAME;
-        names[count++] = "VK_KHR_xlib_surface";
-    }
+    const bool surface = has_ext(ext, n, VK_KHR_SURFACE_EXTENSION_NAME);
+    g_have_xlib = surface && has_ext(ext, n, "VK_KHR_xlib_surface");
+    g_have_wayland = surface && has_ext(ext, n, "VK_KHR_wayland_surface");
+    if (g_have_xlib || g_have_wayland) names[count++] = VK_KHR_SURFACE_EXTENSION_NAME;
+    if (g_have_xlib) names[count++] = "VK_KHR_xlib_surface";
+    if (g_have_wayland) names[count++] = "VK_KHR_wayland_surface";
     const char* env = getenv("NHAL_VULKAN_VALIDATION");
     bool validation = env && env[0] == '1';
     const char* layer = "VK_LAYER_KHRONOS_validation";

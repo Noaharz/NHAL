@@ -29,9 +29,13 @@
  *     nicht selbst tut (Menü mit "Beenden", Dock-Symbol). Touch gibt es auf
  *     dem Mac nicht (das Trackpad liefert Maus und Rad), Stifte über
  *     Grafiktabletts schon.
- *   - Linux: X11 (unter Wayland über XWayland). Datei-Drops, Touch und
- *     Stift gibt es dort noch nicht, scale ist immer 1. Wiederholte Tasten
- *     kommen als KEY_DOWN mit repeat. inject_key geht über XSendEvent.
+ *   - Linux: Wayland (xdg-shell), wenn WAYLAND_DISPLAY gesetzt ist, sonst X11;
+ *     NHAL_WINDOW_BACKEND=wayland|x11 erzwingt eines. native() meldet
+ *     WAYLAND bzw. XLIB. Datei-Drops, Touch und Stift gibt es noch nicht.
+ *     Wiederholte Tasten kommen als KEY_DOWN mit repeat. X11: scale immer 1,
+ *     inject_key über XSendEvent. Wayland: HiDPI über die Ausgaben,
+ *     inject_key durch dieselbe xkb-Übersetzung (ein Client kann sich unter
+ *     Wayland keine Eingaben schicken), HIDDEN nimmt dem Fenster die Rolle.
  *   - Web: ein Fenster ist eine Canvas (vorhandene per CSS-Selektor oder neu
  *     angelegte). Titel setzt document.title. wait_events kann nicht
  *     blockieren. QUIT gibt es nicht. Abgelegte Dateien schreibt NHAL ins
@@ -67,8 +71,15 @@ typedef enum nhal_window_native_kind {
     NHAL_WINDOW_NATIVE_NSVIEW = 2, /* handle: NSView* */
     NHAL_WINDOW_NATIVE_CANVAS = 3, /* handle: const char* CSS-Selektor */
     NHAL_WINDOW_NATIVE_XLIB = 4,   /* handle: const nhal_window_xlib* */
-    NHAL_WINDOW_NATIVE_HWND = 5    /* handle: HWND */
+    NHAL_WINDOW_NATIVE_HWND = 5,   /* handle: HWND */
+    NHAL_WINDOW_NATIVE_WAYLAND = 6 /* handle: const nhal_window_wayland* */
 } nhal_window_native_kind;
+
+/* Wayland: wl_display* und wl_surface*; gleiches Layout wie nhal_gfx_wayland. */
+typedef struct nhal_window_wayland {
+    void* display;
+    void* surface;
+} nhal_window_wayland;
 
 /* X11 (Xlib): Display* und Window; gleiches Layout wie nhal_gfx_xlib. */
 typedef struct nhal_window_xlib {
