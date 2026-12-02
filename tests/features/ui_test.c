@@ -1,0 +1,311 @@
+/*
+ * ui.basic: Eingaben über mehrere Frames – Button (Drücken, Loslassen),
+ * Checkbox, Radio, Slider (Ziehen), Textfeld (Fokus, Tippen mit Umlaut,
+ * Rücktaste, Pfeiltasten, Enter), Fenster ziehen, want_mouse/want_keyboard,
+ * Klick durch ein oberes Fenster. Zum Schluss wird gezeichnet und
+ * pixelweise geprüft (Fensterhintergrund, Haken der Checkbox, leerer Rand).
+ *
+ * Zustandsmaschine wie gfx2d_test, weil im Browser Gerät und Lesen erst in
+ * der Ereignisschleife ankommen.
+ */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
+#endif
+
+#include "nhal/features/ui/basic.h"
+#include "check.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#else
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#endif
+
+enum { W = 320, H = 240, ROW = W * 4 };
+
+static nhal_context* g_ctx;
+static const nhal_gfx_device_v2* G;
+static const nhal_gfx2d_batch_v1* B;
+static const nhal_ui_basic_v1* U;
+static nhal_gfx2d_batch* g_batch;
+static nhal_ui* g_ui;
+static nhal_gfx_texture* g_target;
+static nhal_gfx_buffer* g_rb;
+static uint8_t g_px[ROW * H];
+static int g_step, g_frames, g_pending, g_rc;
+static bool g_finished;
+
+/* Zustand der App */
+static nhal_gfx2d_rect g_win = { 20, 20, 260, 200 };
+static nhal_gfx2d_rect g_top = { 200, 150, 100, 60 };
+static bool g_check, g_show_top;
+static int g_choice;
+static float g_volume = 0.5f;
+static char g_name[32] = "Al";
+static int g_clicks;
+
+/* Rechtecke der Widgets aus dem letzten Frame */
+static nhal_gfx2d_rect r_button, r_check, r_radio2, r_slider, r_text;
+
+static void read_done(void* user, nhal_status s) {
+    (void)user;
+    CHECK_OK(s);
+    --g_pending;
+}
+
+static void finish(void) {
+    if (U) U->destroy(g_ui);
+    if (B) B->destroy(g_batch);
+    if (G) {
+        G->texture_destroy(g_target);
+        G->buffer_destroy(g_rb);
+    }
+    nhal_shutdown(g_ctx);
+    g_rc = check_report("ui_test");
+    g_finished = true;
+#ifdef __EMSCRIPTEN__
+    emscripten_cancel_main_loop();
+#endif
+}
+
+/* Ein Frame der App mit gegebener Eingabe; nur auf der CPU (Batch wird nicht abgeschickt). */
+static void run(float mx, float my, uint32_t buttons, uint32_t keys, const char* text) {
+    const nhal_ui_input in = { (float)W, (float)H, mx, my, buttons, keys, text };
+    B->begin(g_batch, W, H);
+    U->begin_frame(g_ui, &in);
+    U->window_begin(g_ui, "Einstellungen", &g_win, 0);
+    U->label(g_ui, "Hallo, Welt");
+    if (U->button(g_ui, "Klick")) ++g_clicks;
+    r_button = U->last_item(g_ui);
+    U->checkbox(g_ui, "Ton an", &g_check);
+    r_check = U->last_item(g_ui);
+    U->radio(g_ui, "A", &g_choice, 0);
+    U->same_line(g_ui);
+    U->radio(g_ui, "B", &g_choice, 1);
+    r_radio2 = U->last_item(g_ui);
+    U->slider(g_ui, "Lautst.", &g_volume, 0.0f, 1.0f);
+    r_slider = U->last_item(g_ui);
+    U->text_input(g_ui, "Name", g_name, sizeof g_name);
+    r_text = U->last_item(g_ui);
+    U->separator(g_ui);
+    U->progress(g_ui, 0.25f, "25 %");
+    U->window_end(g_ui);
+    if (g_show_top) {
+        U->window_begin(g_ui, "Oben", &g_top, NHAL_UI_WINDOW_NO_MOVE);
+        U->label(g_ui, "x");
+        U->window_end(g_ui);
+    }
+    U->end_frame(g_ui);
+}
+
+static float cx(nhal_gfx2d_rect r) { return r.x + r.w * 0.5f; }
+static float cy(nhal_gfx2d_rect r) { return r.y + r.h * 0.5f; }
+
+/* Klick: ein Frame gedrückt, einer losgelassen. */
+static void click(float x, float y) {
+    run(x, y, NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(x, y, 0, 0, NULL);
+}
+
+static void logic(void) {
+    run(-1, -1, 0, 0, NULL); /* Layout ermitteln */
+    run(-1, -1, 0, 0, NULL);
+    CHECK(!U->want_mouse(g_ui) && !U->want_keyboard(g_ui));
+
+    /* Button: erst beim Loslassen auf dem Button. */
+    run(cx(r_button), cy(r_button), NHAL_UI_MOUSE_LEFT, 0, NULL);
+    CHECK(g_clicks == 0);
+    run(cx(r_button), cy(r_button), 0, 0, NULL);
+    CHECK(g_clicks == 1);
+    CHECK(U->want_mouse(g_ui));
+    /* Drücken auf dem Button, Loslassen daneben: kein Klick. */
+    run(cx(r_button), cy(r_button), NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(r_button.x + r_button.w + 40, cy(r_button), 0, 0, NULL);
+    CHECK(g_clicks == 1);
+
+    click(cx(r_check), cy(r_check));
+    CHECK(g_check);
+    click(cx(r_radio2), cy(r_radio2));
+    CHECK(g_choice == 1);
+
+    /* Slider: ganz rechts ziehen, dann ganz links. */
+    const float sx = r_slider.x + 4, sy = cy(r_slider);
+    run(sx + 30, sy, NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(sx + 1000, sy, NHAL_UI_MOUSE_LEFT, 0, NULL); /* Ziehen auch außerhalb */
+    CHECK(fabsf(g_volume - 1.0f) < 1e-6f);
+    run(sx - 1000, sy, NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(sx - 1000, sy, 0, 0, NULL);
+    CHECK(fabsf(g_volume) < 1e-6f);
+
+    /* Textfeld: fokussieren, tippen, löschen, Cursor bewegen, Enter. */
+    click(r_text.x + 10, cy(r_text));
+    CHECK(U->want_keyboard(g_ui));
+    run(-1, -1, 0, 0, "i ü");
+    CHECK(strcmp(g_name, "Ali ü") == 0);
+    run(-1, -1, 0, NHAL_UI_KEY_BACKSPACE, NULL); /* löscht ü (2 Bytes) */
+    CHECK(strcmp(g_name, "Ali ") == 0);
+    run(-1, -1, 0, NHAL_UI_KEY_HOME, "X");
+    CHECK(strcmp(g_name, "XAli ") == 0);
+    run(-1, -1, 0, NHAL_UI_KEY_END | NHAL_UI_KEY_ENTER, NULL);
+    CHECK(!U->want_keyboard(g_ui));
+    run(-1, -1, 0, 0, "zz"); /* ohne Fokus kein Text */
+    CHECK(strcmp(g_name, "XAli ") == 0);
+    /* Klick daneben beendet die Eingabe ebenfalls. */
+    click(r_text.x + 10, cy(r_text));
+    CHECK(U->want_keyboard(g_ui));
+    click(5, 5);
+    CHECK(!U->want_keyboard(g_ui));
+
+    /* Fenster an der Titelleiste ziehen. */
+    const float tx = g_win.x + 60, ty = g_win.y + 6;
+    run(tx, ty, NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(tx + 15, ty + 10, NHAL_UI_MOUSE_LEFT, 0, NULL);
+    run(tx + 15, ty + 10, 0, 0, NULL);
+    CHECK(fabsf(g_win.x - 35.0f) < 1e-3f && fabsf(g_win.y - 30.0f) < 1e-3f);
+
+    /* Ein oberes Fenster verdeckt die Checkbox: Klick geht nicht durch. */
+    g_top = (nhal_gfx2d_rect){ r_check.x - 4, r_check.y - 4, 120, 60 };
+    g_show_top = true;
+    run(-1, -1, 0, 0, NULL);
+    run(-1, -1, 0, 0, NULL);
+    click(cx(r_check), cy(r_check));
+    CHECK(g_check); /* unverändert */
+    g_show_top = false;
+    run(-1, -1, 0, 0, NULL);
+    run(-1, -1, 0, 0, NULL);
+    CHECK(!U->want_mouse(g_ui));
+    printf("ui_test: Button, Checkbox, Radio, Slider, Textfeld, Fenster ziehen, Verdecken geprüft\n");
+}
+
+static void render(void) {
+    run(-1, -1, 0, 0, NULL);
+    nhal_gfx_commands* c = NULL;
+    CHECK_OK(G->commands_begin(&c));
+    const nhal_gfx_render_pass_desc rp = { .color_count = 1,
+                                           .colors = { { .texture = g_target, .clear_color = { 0, 0, 0, 1 } } } };
+    nhal_gfx_pass* p = G->render_pass_begin(c, &rp);
+    CHECK_OK(B->end(g_batch, p));
+    G->pass_end(p);
+    G->commands_copy_texture_to_buffer(c, g_target, g_rb, 0, ROW);
+    CHECK_OK(G->commands_submit(c, NULL));
+    CHECK_OK(G->buffer_read(g_rb, 0, sizeof g_px, g_px, read_done, NULL));
+    ++g_pending;
+}
+
+static const uint8_t* px(int x, int y) { return &g_px[y * ROW + x * 4]; }
+
+/* NHAL_UI_DUMP=<datei.ppm>: Bild zum Anschauen ablegen (nur Desktop). */
+static void dump(void) {
+#ifndef __EMSCRIPTEN__
+    const char* path = getenv("NHAL_UI_DUMP");
+    FILE* f = path ? fopen(path, "wb") : NULL;
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int i = 0; i < W * H; ++i) fwrite(&g_px[i * 4], 1, 3, f);
+    fclose(f);
+#endif
+}
+
+static void verify(void) {
+    dump();
+    nhal_ui_style st;
+    U->default_style(&st);
+    const uint8_t* outside = px(W - 2, 2);
+    CHECK(outside[0] == 0 && outside[1] == 0 && outside[2] == 0);
+    /* Fensterhintergrund in der Nähe der unteren rechten Ecke (über Schwarz gemischt) */
+    const uint8_t* bg = px((int)(g_win.x + g_win.w - 6), (int)(g_win.y + g_win.h - 6));
+    const float a = (float)(st.window_bg >> 24) / 255.0f;
+    const int er = (int)((float)(st.window_bg & 0xFF) * a + 0.5f);
+    CHECK(bg[0] >= er - 2 && bg[0] <= er + 2);
+    /* Haken der Checkbox: Mitte des Kästchens in Akzentfarbe */
+    const uint8_t* tick = px((int)(r_check.x + r_check.h * 0.5f), (int)(r_check.y + r_check.h * 0.5f));
+    CHECK(tick[0] == (st.accent & 0xFF) && tick[1] == ((st.accent >> 8) & 0xFF) && tick[2] == ((st.accent >> 16) & 0xFF));
+    printf("ui_test: gezeichnet – Rand (%d,%d,%d), Fenster %d, Haken (%d,%d,%d)\n", outside[0], outside[1], outside[2],
+           bg[0], tick[0], tick[1], tick[2]);
+}
+
+static void frame(void) {
+    if (g_finished) return;
+    ++g_frames;
+    G->poll();
+    if (g_step == 0) {
+        const nhal_status s = G->ready();
+        if (s.code == NHAL_ERR_BUSY) {
+            if (g_frames > 1200) {
+                fprintf(stderr, "ui_test: Gerät kam nicht\n");
+                ++g_failures;
+                finish();
+            }
+            return;
+        }
+        if (s.code != NHAL_OK) {
+            printf("ui_test: keine GPU – %s\n", s.reason);
+            finish();
+            return;
+        }
+        const nhal_gfx2d_desc bd = { NHAL_GFX_FORMAT_RGBA8_UNORM, 1, NHAL_GFX_FILTER_NEAREST, 0, 0 };
+        CHECK_OK(B->create(G, &bd, &g_batch));
+        const nhal_ui_desc ud = { B, g_batch, NULL };
+        CHECK_OK(U->create(&ud, &g_ui));
+        const nhal_gfx_texture_desc td = { W, H, NHAL_GFX_FORMAT_RGBA8_UNORM,
+                                           NHAL_GFX_TEXTURE_RENDER_TARGET | NHAL_GFX_TEXTURE_COPY_SRC, 1, 1, 1,
+                                           NHAL_GFX_DIM_2D };
+        CHECK_OK(G->texture_create(&td, &g_target));
+        const nhal_gfx_buffer_desc rd = { sizeof g_px, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC };
+        CHECK_OK(G->buffer_create(&rd, NULL, &g_rb));
+        if (!g_batch || !g_ui || !g_target || !g_rb) {
+            finish();
+            return;
+        }
+        const nhal_ui_desc none = { NULL, NULL, NULL };
+        nhal_ui* bad = NULL;
+        CHECK(U->create(&none, &bad).code == NHAL_ERR_INVALID_ARGUMENT && !bad);
+        logic();
+        render();
+        g_step = 1;
+        g_frames = 0;
+        return;
+    }
+    if (g_pending > 0) {
+        if (g_frames > 1200) {
+            fprintf(stderr, "ui_test: Lesen kam nicht\n");
+            ++g_failures;
+            finish();
+        }
+        return;
+    }
+    verify();
+    finish();
+}
+
+int main(void) {
+    const nhal_request req[2] = { { NHAL_FEATURE_GFX2D_BATCH, 1u, NHAL_REQUIRED }, { NHAL_FEATURE_UI_BASIC, 1u, NHAL_REQUIRED } };
+    const nhal_manifest m = { req, 2 };
+    const nhal_init_info info = { sizeof info, &m, NULL };
+    const nhal_status s = nhal_init(&info, &g_ctx);
+    if (s.code == NHAL_ERR_UNAVAILABLE) {
+        printf("ui_test: keine GPU – %s\n", s.reason);
+        return 0;
+    }
+    CHECK_OK(s);
+    G = nhal_get_gfx_device_v2(g_ctx);
+    B = nhal_get_gfx2d_batch_v1(g_ctx);
+    U = nhal_get_ui_basic_v1(g_ctx);
+    if (!G || !B || !U) return check_report("ui_test");
+    frame();
+#ifdef __EMSCRIPTEN__
+    if (!g_finished) emscripten_set_main_loop(frame, 0, false);
+#else
+    while (!g_finished) {
+        frame();
+        usleep(1000);
+    }
+#endif
+    return g_rc;
+}

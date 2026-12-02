@@ -6,4 +6,4 @@ targets = ["macos", "linux", "windows", "web"]
 
 [features]
 required = ["window.basic", "gfx.device", "input.state", "input.actions"]
-optional = ["input.gamepad", "gfx2d.batch"]
+optional = ["input.gamepad", "gfx2d.batch", "ui.basic"]

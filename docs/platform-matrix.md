@@ -35,6 +35,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | nativ | nativ | extern |
+| `ui.basic` – Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 
 ## Anmerkungen
@@ -134,6 +135,12 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `time.monotonic` auf Linux: CLOCK_MONOTONIC, pausiert im Ruhezustand
 - `time.monotonic` auf Xernel: clock_gettime(CLOCK_MONOTONIC) aus xlibc (SYS_CLOCK_NS, gegen den PIT kalibriert, ab Xernel 0.31.0); Xernel kennt keinen Ruhezustand, die Uhr läuft durch; nur x86_64
 - `time.monotonic` auf Web (WebAssembly): performance.now(); der Browser vergröbert die Auflösung, NHAL misst sie beim Start
+- `ui.basic` auf macOS (Apple Silicon): plattformunabhängig über gfx2d.batch
+- `ui.basic` auf Windows: plattformunabhängig über gfx2d.batch
+- `ui.basic` auf Linux: plattformunabhängig über gfx2d.batch
+- `ui.basic` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `ui.basic` auf Web (WebAssembly): plattformunabhängig über gfx2d.batch
+- `ui.basic` auf Konsolen: über das externe gfx.device-Backend
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
 - `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau
 - `window.basic` auf Linux: X11/Xlib (unter Wayland über XWayland); noch ohne Drops, Touch, Stift und HiDPI

@@ -5,7 +5,8 @@
  * Stick); jump (Leertaste, SOUTH) wechselt die Farbe; cancel (Escape, EAST)
  * oder das Schließen des Fensters beendet. Läuft unverändert auf macOS
  * (Metal), Linux (Vulkan, X11) und im Browser (WebGPU). Ist gfx2d.batch im Build, zeigt ein HUD
- * Text mit der eingebauten Schrift und einen Balken für die Position.
+ * Text mit der eingebauten Schrift und einen Balken für die Position. Mit
+ * ui.basic kommt ein Fenster zum Ziehen dazu: Tempo, HUD an/aus, Farbe, Mitte.
  *
  * Mit NHAL_DEMO_SELFTEST (so baut es tests/CMakeLists.txt) drückt das
  * Programm selbst D über window.basic.inject_key, prüft, dass das Quadrat
@@ -22,6 +23,9 @@
 #include "nhal/features/window/basic.h"
 #if NHAL_HAS_GFX2D_BATCH
 #include "nhal/features/gfx2d/batch.h"
+#endif
+#if NHAL_HAS_UI_BASIC
+#include "nhal/features/ui/basic.h"
 #endif
 
 #include <stdio.h>
@@ -100,6 +104,16 @@ static struct {
     nhal_gfx2d_batch* hud;
     nhal_status hud_status;
 #endif
+#if NHAL_HAS_UI_BASIC
+    const nhal_ui_basic_v1* U; /* optional: Einstellungsfenster */
+    nhal_ui* ui;
+    nhal_gfx2d_rect ui_rect;
+    char ui_text[64];  /* Text der Eingabemethode in diesem Frame */
+    uint32_t ui_keys;  /* NHAL_UI_KEY_* in diesem Frame */
+#endif
+    float tempo; /* Faktor auf die Geschwindigkeit */
+    bool show_hud;
+    float scale; /* Pixel je Punkt */
     uint32_t window;
     nhal_gfx_surface* surface;
     nhal_gfx_shader* shader;
@@ -146,6 +160,12 @@ static nhal_status setup_gfx(void) {
     if (D.B) {
         const nhal_gfx2d_desc hd = { pd.colors[0].format, 1, NHAL_GFX_FILTER_NEAREST, 0, 0 };
         if ((s = D.B->create(D.G, &hd, &D.hud)).code) return s;
+#if NHAL_HAS_UI_BASIC
+        if (D.U) {
+            const nhal_ui_desc ud = { D.B, D.hud, NULL };
+            if ((s = D.U->create(&ud, &D.ui)).code) return s;
+        }
+#endif
     }
 #endif
     D.resized = true;
@@ -156,8 +176,25 @@ static void handle_events(void) {
     D.W->poll_events();
     D.S->begin_frame();
     nhal_input_event e;
+#if NHAL_HAS_UI_BASIC
+    D.ui_text[0] = '\0';
+    D.ui_keys = 0;
+#endif
     while (D.W->next_event(&e)) {
         D.S->feed(&e);
+#if NHAL_HAS_UI_BASIC
+        if (e.type == NHAL_EVENT_TEXT_INPUT && e.text.text) {
+            const size_t used = strlen(D.ui_text);
+            snprintf(D.ui_text + used, sizeof D.ui_text - used, "%s", e.text.text);
+        }
+        if (e.type == NHAL_EVENT_KEY_DOWN) {
+            const nhal_key k = e.key.key;
+            D.ui_keys |= k == NHAL_KEY_BACKSPACE ? NHAL_UI_KEY_BACKSPACE : k == NHAL_KEY_DELETE ? NHAL_UI_KEY_DELETE
+                       : k == NHAL_KEY_LEFT      ? NHAL_UI_KEY_LEFT      : k == NHAL_KEY_RIGHT  ? NHAL_UI_KEY_RIGHT
+                       : k == NHAL_KEY_HOME      ? NHAL_UI_KEY_HOME      : k == NHAL_KEY_END    ? NHAL_UI_KEY_END
+                       : k == NHAL_KEY_ENTER     ? NHAL_UI_KEY_ENTER     : k == NHAL_KEY_ESCAPE ? NHAL_UI_KEY_ESCAPE : 0u;
+        }
+#endif
         if (e.type == NHAL_EVENT_QUIT || e.type == NHAL_EVENT_WINDOW_CLOSE) stop(0);
         if (e.type == NHAL_EVENT_WINDOW_RESIZE) D.resized = true;
     }
@@ -165,12 +202,44 @@ static void handle_events(void) {
     D.A->update(D.S, D.P, 0);
 }
 
+#if NHAL_HAS_UI_BASIC
+/* Einstellungsfenster; die Maus kommt in Punkten und wird in Pixel umgerechnet. */
+static void settings_window(void) {
+    float mx = -1.0f, my = -1.0f;
+    if (D.S->mouse_inside()) {
+        D.S->mouse_position(&mx, &my);
+        mx *= D.scale;
+        my *= D.scale;
+    }
+    const nhal_ui_input in = { (float)D.width, (float)D.height, mx, my,
+                               D.S->mouse_down(NHAL_MOUSE_LEFT) ? NHAL_UI_MOUSE_LEFT : 0u, D.ui_keys, D.ui_text };
+    nhal_ui_style st;
+    D.U->default_style(&st);
+    st.scale = D.height >= 600 ? 3u : 2u;
+    D.U->set_style(D.ui, &st);
+    if (D.ui_rect.w == 0.0f) D.ui_rect = (nhal_gfx2d_rect){ 16.0f, 16.0f + 12.0f * (float)st.scale, 150.0f * (float)st.scale, 100.0f * (float)st.scale };
+    D.U->begin_frame(D.ui, &in);
+    D.U->window_begin(D.ui, "Einstellungen", &D.ui_rect, 0);
+    D.U->slider(D.ui, "Tempo", &D.tempo, 0.2f, 3.0f);
+    D.U->checkbox(D.ui, "HUD", &D.show_hud);
+    D.U->radio(D.ui, "Orange", &D.color, 0);
+    D.U->same_line(D.ui);
+    D.U->radio(D.ui, "Grün", &D.color, 1);
+    D.U->same_line(D.ui);
+    D.U->radio(D.ui, "Blau", &D.color, 2);
+    if (D.U->button(D.ui, "Zur Mitte")) D.x = D.y = 0.0f;
+    D.U->window_end(D.ui);
+    D.U->end_frame(D.ui);
+}
+#endif
+
 static void render(void) {
     if (D.resized) {
         nhal_window_size sz;
         if (D.W->size(D.window, &sz).code == NHAL_OK && sz.pixel_width && sz.pixel_height) {
             D.width = sz.pixel_width;
             D.height = sz.pixel_height;
+            D.scale = sz.width ? (float)sz.pixel_width / (float)sz.width : 1.0f;
             D.G->surface_configure(D.surface, D.width, D.height, true);
         }
         D.resized = false;
@@ -191,10 +260,15 @@ static void render(void) {
     if (D.hud) {
         const float scale = D.height >= 600 ? 3.0f : 2.0f;
         D.B->begin(D.hud, D.width, D.height);
-        D.B->rect(D.hud, 0, 0, (float)D.width, 9.0f * scale + 16.0f, 0xC0201810u);
-        D.B->text(D.hud, D.B->font_builtin(D.hud), 8, 8, scale, 0xFFFFFFFFu, "NHAL – WASD bewegt, Leertaste färbt, Esc beendet");
-        const float bar = (D.x + 1.0f) * 0.5f * (float)D.width;
-        D.B->rect(D.hud, 0, (float)D.height - 6.0f, bar, 6.0f, 0xFF40C0F0u);
+        if (D.show_hud) {
+            D.B->rect(D.hud, 0, 0, (float)D.width, 9.0f * scale + 16.0f, 0xC0201810u);
+            D.B->text(D.hud, D.B->font_builtin(D.hud), 8, 8, scale, 0xFFFFFFFFu, "NHAL – WASD bewegt, Leertaste färbt, Esc beendet");
+            const float bar = (D.x + 1.0f) * 0.5f * (float)D.width;
+            D.B->rect(D.hud, 0, (float)D.height - 6.0f, bar, 6.0f, 0xFF40C0F0u);
+        }
+#if NHAL_HAS_UI_BASIC
+        if (D.ui) settings_window();
+#endif
         D.hud_status = D.B->end(D.hud, p);
     }
 #endif
@@ -258,20 +332,29 @@ static void frame(void) {
             return;
         }
     }
-    const float speed = 1.5f / 60.0f;
-    D.x += D.A->value(D.move_x) * speed;
-    D.y -= D.A->value(D.move_y) * speed; /* move_y oben = −1, NDC oben = +1 */
+    bool typing = false; /* tippt der Nutzer in die UI, bewegt sich das Spiel nicht */
+#if NHAL_HAS_UI_BASIC
+    typing = D.ui && D.U->want_keyboard(D.ui);
+#endif
+    const float speed = 1.5f / 60.0f * D.tempo;
+    if (!typing) {
+        D.x += D.A->value(D.move_x) * speed;
+        D.y -= D.A->value(D.move_y) * speed; /* move_y oben = −1, NDC oben = +1 */
+    }
     if (D.x > 1.0f) D.x = 1.0f;
     if (D.x < -1.0f) D.x = -1.0f;
     if (D.y > 1.0f) D.y = 1.0f;
     if (D.y < -1.0f) D.y = -1.0f;
-    if (D.A->pressed(D.jump)) D.color = (D.color + 1) % 3;
-    if (D.A->pressed(D.cancel)) stop(0);
+    if (!typing && D.A->pressed(D.jump)) D.color = (D.color + 1) % 3;
+    if (!typing && D.A->pressed(D.cancel)) stop(0);
     selftest();
     render();
 }
 
 static void shutdown_all(void) {
+#if NHAL_HAS_UI_BASIC
+    if (D.U) D.U->destroy(D.ui);
+#endif
 #if NHAL_HAS_GFX2D_BATCH
     if (D.B) D.B->destroy(D.hud);
 #endif
@@ -305,6 +388,9 @@ int main(void) {
 #if NHAL_HAS_GFX2D_BATCH
         { NHAL_FEATURE_GFX2D_BATCH, 1u, NHAL_OPTIONAL },
 #endif
+#if NHAL_HAS_UI_BASIC
+        { NHAL_FEATURE_UI_BASIC, 1u, NHAL_OPTIONAL },
+#endif
     };
     const nhal_manifest m = { req, sizeof req / sizeof req[0] };
     const nhal_init_info info = { sizeof info, &m, NULL };
@@ -321,6 +407,12 @@ int main(void) {
 #if NHAL_HAS_GFX2D_BATCH
     D.B = nhal_get_gfx2d_batch_v1(D.ctx);
 #endif
+#if NHAL_HAS_UI_BASIC
+    D.U = nhal_get_ui_basic_v1(D.ctx);
+#endif
+    D.tempo = 1.0f;
+    D.show_hud = true;
+    D.scale = 1.0f;
 
     uint32_t flags = NHAL_WINDOW_RESIZABLE | NHAL_WINDOW_HIGH_DPI;
 #ifdef NHAL_DEMO_SELFTEST

@@ -1,0 +1,33 @@
+id = "ui.basic"
+version = 1
+status = "experimental"
+summary = "Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt"
+requires = ["gfx2d.batch"]
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/ui/basic.c"]
+note = "plattformunabhängig über gfx2d.batch"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/ui/basic.c"]
+note = "plattformunabhängig über gfx2d.batch"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/ui/basic.c"]
+note = "plattformunabhängig über gfx2d.batch"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht zuerst gfx.device auf Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/ui/basic.c"]
+note = "plattformunabhängig über gfx2d.batch"
+
+[platforms.console]
+policy = "external"
+note = "über das externe gfx.device-Backend"

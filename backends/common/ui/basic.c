@@ -1,0 +1,512 @@
+/*
+ * ui.basic – plattformunabhängig auf gfx2d.batch (eingebaute 5×8-Schrift).
+ *
+ * Immediate Mode: Jeder Widget-Aufruf legt sein Rechteck fest, prüft die
+ * Eingabe und zeichnet sofort in den Batch. Zwischen den Frames merkt sich die
+ * UI nur IDs (hot/active/Fokus), die Fensterrechtecke des letzten Frames (für
+ * die Frage, welches Fenster oben unter der Maus liegt) und den Cursor im
+ * Textfeld.
+ */
+#include "nhal/features/ui/basic.h"
+#include "nhal/nhal_backend.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define MAX_WINDOWS 32u
+#define TEXT_MAX 512u
+
+typedef struct win_rect {
+    uint32_t id;
+    nhal_gfx2d_rect r;
+} win_rect;
+
+struct nhal_ui {
+    const nhal_gfx2d_batch_v1* g;
+    nhal_gfx2d_batch* b;
+    const nhal_gfx2d_font* font;
+    nhal_ui_style st;
+    float glyph_h, row;
+
+    nhal_ui_input in;
+    bool mouse_in, down, pressed, released, was_down;
+
+    uint32_t active, focus;
+    size_t caret;
+    bool focus_seen, focus_clicked;
+    float drag_dx, drag_dy;
+
+    win_rect prev[MAX_WINDOWS], cur[MAX_WINDOWS];
+    uint32_t nprev, ncur;
+    uint32_t hover_window; /* oberstes Fenster unter der Maus, 0 = keins */
+    bool want_mouse;
+
+    /* aktuelles Fenster (0 = Bildschirm) */
+    uint32_t win_id;
+    nhal_gfx2d_rect clip;
+    float content_x, content_w, cy;
+    bool same;
+    nhal_gfx2d_rect last;
+};
+
+static const nhal_allocator* g_alloc;
+
+/* ── Hilfen ────────────────────────────────────────────────────────────── */
+
+static uint32_t hash(const char* s, uint32_t seed) {
+    uint32_t h = 2166136261u ^ seed;
+    for (; s && *s; ++s) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h ? h : 1u;
+}
+
+/* Sichtbarer Teil einer Beschriftung (bis "##"). */
+static const char* visible(const char* label, char* buf, size_t cap) {
+    if (!label) return "";
+    const char* cut = strstr(label, "##");
+    if (!cut) return label;
+    size_t n = (size_t)(cut - label);
+    if (n >= cap) n = cap - 1u;
+    memcpy(buf, label, n);
+    buf[n] = '\0';
+    return buf;
+}
+
+static bool inside(const nhal_gfx2d_rect* r, float x, float y) {
+    return x >= r->x && y >= r->y && x < r->x + r->w && y < r->y + r->h;
+}
+
+static nhal_gfx2d_rect intersect(nhal_gfx2d_rect a, nhal_gfx2d_rect b) {
+    const float x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    const float x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    const float y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    nhal_gfx2d_rect r = { x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f };
+    return r;
+}
+
+static float text_w(nhal_ui* ui, const char* s) { return ui->g->measure(ui->b, ui->font, (float)ui->st.scale, s, NULL); }
+
+static void text_at(nhal_ui* ui, float x, float y, uint32_t color, const char* s) {
+    ui->g->text(ui->b, ui->font, x, y, (float)ui->st.scale, color, s);
+}
+
+static void fill(nhal_ui* ui, nhal_gfx2d_rect r, uint32_t color) { ui->g->rect(ui->b, r.x, r.y, r.w, r.h, color); }
+
+static void outline(nhal_ui* ui, nhal_gfx2d_rect r, uint32_t color) {
+    const float t = (float)ui->st.scale * 0.5f > 1.0f ? (float)ui->st.scale * 0.5f : 1.0f;
+    ui->g->rect(ui->b, r.x, r.y, r.w, t, color);
+    ui->g->rect(ui->b, r.x, r.y + r.h - t, r.w, t, color);
+    ui->g->rect(ui->b, r.x, r.y, t, r.h, color);
+    ui->g->rect(ui->b, r.x + r.w - t, r.y, t, r.h, color);
+}
+
+/* Nächstes Widget-Rechteck (w × h) im Layout. */
+static nhal_gfx2d_rect place(nhal_ui* ui, float w, float h) {
+    nhal_gfx2d_rect r;
+    if (ui->same) {
+        r.x = ui->last.x + ui->last.w + ui->st.spacing;
+        r.y = ui->last.y;
+    } else {
+        r.x = ui->content_x;
+        r.y = ui->cy;
+    }
+    r.w = w;
+    r.h = h;
+    const float bottom = r.y + h + ui->st.spacing;
+    if (bottom > ui->cy) ui->cy = bottom;
+    ui->same = false;
+    ui->last = r;
+    return r;
+}
+
+/* Darf das Widget im Rechteck r die Maus sehen? */
+static bool hovered(const nhal_ui* ui, const nhal_gfx2d_rect* r) {
+    if (!ui->mouse_in || !inside(r, ui->in.mouse_x, ui->in.mouse_y)) return false;
+    if (!inside(&ui->clip, ui->in.mouse_x, ui->in.mouse_y)) return false;
+    return ui->hover_window == ui->win_id;
+}
+
+/* Klick-Logik: true, wenn auf dem Widget losgelassen wurde, das gedrückt war. */
+static bool clicked(nhal_ui* ui, uint32_t id, bool hover) {
+    if (hover && ui->pressed && !ui->active) ui->active = id;
+    return ui->released && ui->active == id && hover;
+}
+
+static uint32_t frame_color(const nhal_ui* ui, uint32_t id, bool hover) {
+    if (ui->active == id) return ui->st.frame_active;
+    return hover ? ui->st.frame_hover : ui->st.frame;
+}
+
+static uint32_t widget_id(const nhal_ui* ui, const char* label) { return hash(label, ui->win_id * 2654435761u); }
+
+/* ── Stil, Anlegen ─────────────────────────────────────────────────────── */
+
+static void ui_default_style(nhal_ui_style* s) {
+    if (!s) return;
+    s->scale = 2;
+    s->padding = 8.0f;
+    s->spacing = 6.0f;
+    s->window_bg = 0xF0282420u;
+    s->title_bg = 0xFF3C3430u;
+    s->title_active = 0xFF6A4A30u;
+    s->border = 0xFF5A5450u;
+    s->text = 0xFFF0F0F0u;
+    s->text_dim = 0xFFA0A0A0u;
+    s->frame = 0xFF4A4440u;
+    s->frame_hover = 0xFF5E5650u;
+    s->frame_active = 0xFF786E66u;
+    s->accent = 0xFFE09A3Cu;
+}
+
+static void apply_style(nhal_ui* ui, const nhal_ui_style* s) {
+    if (s) ui->st = *s;
+    else ui_default_style(&ui->st);
+    if (!ui->st.scale) ui->st.scale = 2;
+    float h = 0.0f;
+    ui->g->measure(ui->b, ui->font, (float)ui->st.scale, "Ag", &h);
+    ui->glyph_h = h > 0.0f ? h : 8.0f * (float)ui->st.scale;
+    ui->row = ui->glyph_h + ui->st.padding;
+}
+
+static nhal_status ui_create(const nhal_ui_desc* d, nhal_ui** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!d || !d->gfx2d || !d->batch) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "gfx2d oder batch fehlt");
+    nhal_ui* ui = (nhal_ui*)g_alloc->alloc(g_alloc->user, sizeof *ui, _Alignof(nhal_ui));
+    if (!ui) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die UI");
+    memset(ui, 0, sizeof *ui);
+    ui->g = d->gfx2d;
+    ui->b = d->batch;
+    ui->font = d->gfx2d->font_builtin(d->batch);
+    apply_style(ui, d->style);
+    *out = ui;
+    return nhal_status_ok();
+}
+
+static void ui_destroy(nhal_ui* ui) {
+    if (ui) g_alloc->free(g_alloc->user, ui, sizeof *ui);
+}
+
+static void ui_set_style(nhal_ui* ui, const nhal_ui_style* s) {
+    if (ui) apply_style(ui, s);
+}
+
+/* ── Frame ─────────────────────────────────────────────────────────────── */
+
+static void root_area(nhal_ui* ui) {
+    ui->win_id = 0;
+    ui->clip = (nhal_gfx2d_rect){ 0, 0, ui->in.width, ui->in.height };
+    ui->content_x = ui->st.padding;
+    ui->content_w = ui->in.width - 2.0f * ui->st.padding;
+    ui->cy = ui->st.padding;
+    ui->same = false;
+}
+
+static void ui_begin_frame(nhal_ui* ui, const nhal_ui_input* in) {
+    if (!ui || !in) return;
+    ui->in = *in;
+    ui->mouse_in = in->mouse_x >= 0 && in->mouse_y >= 0 && in->mouse_x < in->width && in->mouse_y < in->height;
+    ui->down = (in->mouse_buttons & NHAL_UI_MOUSE_LEFT) != 0;
+    ui->pressed = ui->down && !ui->was_down;
+    ui->released = !ui->down && ui->was_down;
+    ui->was_down = ui->down;
+    ui->hover_window = 0;
+    for (uint32_t i = 0; i < ui->nprev && ui->mouse_in; ++i) {
+        if (inside(&ui->prev[i].r, in->mouse_x, in->mouse_y)) ui->hover_window = ui->prev[i].id;
+    }
+    ui->ncur = 0;
+    ui->focus_seen = ui->focus_clicked = false;
+    memset(&ui->last, 0, sizeof ui->last);
+    root_area(ui);
+}
+
+static void ui_end_frame(nhal_ui* ui) {
+    if (!ui) return;
+    memcpy(ui->prev, ui->cur, ui->ncur * sizeof ui->cur[0]);
+    ui->nprev = ui->ncur;
+    if (ui->pressed && !ui->focus_clicked) ui->focus = 0; /* Klick daneben beendet die Eingabe */
+    if (!ui->focus_seen) ui->focus = 0;
+    ui->want_mouse = ui->hover_window != 0 || ui->active != 0;
+    if (!ui->down) ui->active = 0;
+}
+
+static bool ui_want_mouse(const nhal_ui* ui) { return ui && (ui->want_mouse || ui->active != 0); }
+static bool ui_want_keyboard(const nhal_ui* ui) { return ui && ui->focus != 0; }
+
+/* ── Fenster ───────────────────────────────────────────────────────────── */
+
+static void ui_window_begin(nhal_ui* ui, const char* title, nhal_gfx2d_rect* rect, uint32_t flags) {
+    if (!ui || !rect) return;
+    const uint32_t id = hash(title, 0x9E3779B9u);
+    const float th = (flags & NHAL_UI_WINDOW_NO_TITLE) ? 0.0f : ui->glyph_h + ui->st.padding;
+    const nhal_gfx2d_rect bar = { rect->x, rect->y, rect->w, th };
+    const bool over_bar = ui->mouse_in && ui->hover_window == id && inside(&bar, ui->in.mouse_x, ui->in.mouse_y);
+    if (!(flags & NHAL_UI_WINDOW_NO_MOVE) && th > 0.0f) {
+        if (over_bar && ui->pressed && !ui->active) {
+            ui->active = id;
+            ui->drag_dx = ui->in.mouse_x - rect->x;
+            ui->drag_dy = ui->in.mouse_y - rect->y;
+        }
+        if (ui->active == id && ui->down) {
+            rect->x = ui->in.mouse_x - ui->drag_dx;
+            rect->y = ui->in.mouse_y - ui->drag_dy;
+        }
+    }
+    if (ui->ncur < MAX_WINDOWS) ui->cur[ui->ncur++] = (win_rect){ id, *rect };
+
+    ui->g->set_clip(ui->b, NULL);
+    fill(ui, *rect, ui->st.window_bg);
+    if (th > 0.0f) {
+        char buf[TEXT_MAX];
+        fill(ui, (nhal_gfx2d_rect){ rect->x, rect->y, rect->w, th }, ui->active == id ? ui->st.title_active : ui->st.title_bg);
+        const nhal_gfx2d_rect tclip = intersect(bar, (nhal_gfx2d_rect){ 0, 0, ui->in.width, ui->in.height });
+        ui->g->set_clip(ui->b, &tclip);
+        text_at(ui, rect->x + ui->st.padding, rect->y + ui->st.padding * 0.5f, ui->st.text, visible(title, buf, sizeof buf));
+        ui->g->set_clip(ui->b, NULL);
+    }
+    outline(ui, *rect, ui->st.border);
+
+    ui->win_id = id;
+    const nhal_gfx2d_rect body = { rect->x, rect->y + th, rect->w, rect->h - th };
+    ui->clip = intersect(body, (nhal_gfx2d_rect){ 0, 0, ui->in.width, ui->in.height });
+    ui->g->set_clip(ui->b, &ui->clip);
+    ui->content_x = rect->x + ui->st.padding;
+    ui->content_w = rect->w - 2.0f * ui->st.padding;
+    ui->cy = rect->y + th + ui->st.padding;
+    ui->same = false;
+}
+
+static void ui_window_end(nhal_ui* ui) {
+    if (!ui) return;
+    ui->g->set_clip(ui->b, NULL);
+    root_area(ui);
+}
+
+/* ── Widgets ───────────────────────────────────────────────────────────── */
+
+static void ui_label(nhal_ui* ui, const char* s) {
+    if (!ui || !s) return;
+    float h = 0.0f;
+    const float w = ui->g->measure(ui->b, ui->font, (float)ui->st.scale, s, &h);
+    const nhal_gfx2d_rect r = place(ui, w, h > ui->glyph_h ? h : ui->glyph_h);
+    text_at(ui, r.x, r.y, ui->st.text, s);
+}
+
+static bool ui_button(nhal_ui* ui, const char* label) {
+    if (!ui) return false;
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    const float tw = text_w(ui, shown);
+    const nhal_gfx2d_rect r = place(ui, tw + 2.0f * ui->st.padding, ui->row);
+    const bool hover = hovered(ui, &r);
+    const bool hit = clicked(ui, id, hover);
+    fill(ui, r, frame_color(ui, id, hover));
+    text_at(ui, r.x + ui->st.padding, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    return hit;
+}
+
+/* Kästchen mit Beschriftung; round = Radio (kleinerer Innenpunkt). */
+static bool box_widget(nhal_ui* ui, const char* label, bool on, bool round) {
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    const float box = ui->row;
+    const float tw = text_w(ui, shown);
+    const nhal_gfx2d_rect r = place(ui, box + (tw > 0 ? ui->st.spacing + tw : 0.0f), ui->row);
+    const bool hover = hovered(ui, &r);
+    const bool hit = clicked(ui, id, hover);
+    const nhal_gfx2d_rect b = { r.x, r.y, box, box };
+    fill(ui, b, frame_color(ui, id, hover));
+    if (on) {
+        const float inset = round ? box * 0.3f : box * 0.2f;
+        fill(ui, (nhal_gfx2d_rect){ b.x + inset, b.y + inset, box - 2.0f * inset, box - 2.0f * inset }, ui->st.accent);
+    }
+    text_at(ui, r.x + box + ui->st.spacing, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    return hit;
+}
+
+static bool ui_checkbox(nhal_ui* ui, const char* label, bool* value) {
+    if (!ui || !value) return false;
+    if (!box_widget(ui, label, *value, false)) return false;
+    *value = !*value;
+    return true;
+}
+
+static bool ui_radio(nhal_ui* ui, const char* label, int* value, int option) {
+    if (!ui || !value) return false;
+    if (!box_widget(ui, label, *value == option, true) || *value == option) return false;
+    *value = option;
+    return true;
+}
+
+static float field_width(const nhal_ui* ui) {
+    const float w = ui->content_w * 0.6f;
+    return w > 6.0f * ui->row ? w : 6.0f * ui->row;
+}
+
+static bool ui_slider(nhal_ui* ui, const char* label, float* value, float min, float max) {
+    if (!ui || !value || !(max > min)) return false;
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    const float fw = field_width(ui);
+    const float tw = text_w(ui, shown);
+    const nhal_gfx2d_rect r = place(ui, fw + (tw > 0 ? ui->st.spacing + tw : 0.0f), ui->row);
+    const nhal_gfx2d_rect track = { r.x, r.y, fw, ui->row };
+    const bool hover = hovered(ui, &track);
+    if (hover && ui->pressed && !ui->active) ui->active = id;
+    bool changed = false;
+    const float knob = ui->row * 0.5f;
+    if (ui->active == id && ui->down) {
+        float t = (ui->in.mouse_x - track.x - knob * 0.5f) / (track.w - knob);
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        const float v = min + t * (max - min);
+        if (v != *value) {
+            *value = v;
+            changed = true;
+        }
+    }
+    float t = (*value - min) / (max - min);
+    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    fill(ui, track, frame_color(ui, id, hover));
+    fill(ui, (nhal_gfx2d_rect){ track.x + t * (track.w - knob), track.y, knob, track.h }, ui->st.accent);
+    char num[32];
+    snprintf(num, sizeof num, "%.2f", (double)*value);
+    text_at(ui, track.x + (track.w - text_w(ui, num)) * 0.5f, r.y + ui->st.padding * 0.5f, ui->st.text, num);
+    text_at(ui, r.x + fw + ui->st.spacing, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    return changed;
+}
+
+static size_t bounded_len(const char* s, size_t max) {
+    size_t n = 0;
+    while (n < max && s[n]) ++n;
+    return n;
+}
+
+/* Länge des UTF-8-Zeichens, das bei s beginnt. */
+static size_t utf8_len(unsigned char c) { return c < 0x80u ? 1u : c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u; }
+
+static size_t utf8_prev(const char* s, size_t at) {
+    if (!at) return 0;
+    --at;
+    while (at && ((unsigned char)s[at] & 0xC0u) == 0x80u) --at;
+    return at;
+}
+
+static bool ui_text_input(nhal_ui* ui, const char* label, char* buf, size_t cap) {
+    if (!ui || !buf || !cap) return false;
+    char lbuf[TEXT_MAX];
+    const char* shown = visible(label, lbuf, sizeof lbuf);
+    const uint32_t id = widget_id(ui, label);
+    const float fw = field_width(ui);
+    const float tw = text_w(ui, shown);
+    const nhal_gfx2d_rect r = place(ui, fw + (tw > 0 ? ui->st.spacing + tw : 0.0f), ui->row);
+    const nhal_gfx2d_rect field = { r.x, r.y, fw, ui->row };
+    const bool hover = hovered(ui, &field);
+    size_t len = bounded_len(buf, cap - 1u);
+    buf[len] = '\0';
+    if (hover && ui->pressed) {
+        ui->focus = id;
+        ui->caret = len;
+        ui->focus_clicked = true;
+    }
+    bool changed = false;
+    if (ui->focus == id) {
+        ui->focus_seen = true;
+        if (ui->caret > len) ui->caret = len;
+        /* erst Tasten, dann Text: Pos1 + "X" setzt X an den Anfang */
+        const uint32_t k = ui->in.keys;
+        if ((k & NHAL_UI_KEY_BACKSPACE) && ui->caret > 0) {
+            const size_t p = utf8_prev(buf, ui->caret);
+            memmove(buf + p, buf + ui->caret, len - ui->caret + 1u);
+            len -= ui->caret - p;
+            ui->caret = p;
+            changed = true;
+        }
+        if ((k & NHAL_UI_KEY_DELETE) && ui->caret < len) {
+            const size_t n = utf8_len((unsigned char)buf[ui->caret]);
+            memmove(buf + ui->caret, buf + ui->caret + n, len - ui->caret - n + 1u);
+            len -= n;
+            changed = true;
+        }
+        if ((k & NHAL_UI_KEY_LEFT) && ui->caret > 0) ui->caret = utf8_prev(buf, ui->caret);
+        if ((k & NHAL_UI_KEY_RIGHT) && ui->caret < len) ui->caret += utf8_len((unsigned char)buf[ui->caret]);
+        if (k & NHAL_UI_KEY_HOME) ui->caret = 0;
+        if (k & NHAL_UI_KEY_END) ui->caret = len;
+        const char* t = ui->in.text;
+        while (t && *t) {
+            const size_t n = utf8_len((unsigned char)*t);
+            if (bounded_len(t, n) < n) break;
+            if ((unsigned char)*t >= 0x20u && len + n < cap) {
+                memmove(buf + ui->caret + n, buf + ui->caret, len - ui->caret + 1u);
+                memcpy(buf + ui->caret, t, n);
+                ui->caret += n;
+                len += n;
+                changed = true;
+            }
+            t += n;
+        }
+        if (k & (NHAL_UI_KEY_ENTER | NHAL_UI_KEY_ESCAPE)) ui->focus = 0;
+    }
+    const bool focused = ui->focus == id;
+    fill(ui, field, focused ? ui->st.frame_active : hover ? ui->st.frame_hover : ui->st.frame);
+    const nhal_gfx2d_rect inner = intersect((nhal_gfx2d_rect){ field.x + 2.0f, field.y, field.w - 4.0f, field.h }, ui->clip);
+    ui->g->set_clip(ui->b, &inner);
+    const float tx = field.x + ui->st.padding, ty = r.y + ui->st.padding * 0.5f;
+    text_at(ui, tx, ty, ui->st.text, buf);
+    if (focused) {
+        char prefix[TEXT_MAX];
+        size_t n = ui->caret < sizeof prefix - 1u ? ui->caret : sizeof prefix - 1u;
+        memcpy(prefix, buf, n);
+        prefix[n] = '\0';
+        const float cx = tx + text_w(ui, prefix);
+        fill(ui, (nhal_gfx2d_rect){ cx, ty, (float)ui->st.scale, ui->glyph_h }, ui->st.accent);
+    }
+    ui->g->set_clip(ui->b, &ui->clip);
+    text_at(ui, r.x + fw + ui->st.spacing, ty, ui->st.text, shown);
+    return changed;
+}
+
+static void ui_progress(nhal_ui* ui, float f, const char* overlay) {
+    if (!ui) return;
+    f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+    const nhal_gfx2d_rect r = place(ui, ui->content_w, ui->row);
+    fill(ui, r, ui->st.frame);
+    fill(ui, (nhal_gfx2d_rect){ r.x, r.y, r.w * f, r.h }, ui->st.accent);
+    if (overlay) text_at(ui, r.x + (r.w - text_w(ui, overlay)) * 0.5f, r.y + ui->st.padding * 0.5f, ui->st.text, overlay);
+}
+
+static void ui_separator(nhal_ui* ui) {
+    if (!ui) return;
+    const nhal_gfx2d_rect r = place(ui, ui->content_w, (float)ui->st.scale);
+    fill(ui, r, ui->st.border);
+}
+
+static void ui_same_line(nhal_ui* ui) {
+    if (ui && ui->last.w > 0.0f) ui->same = true;
+}
+
+static nhal_gfx2d_rect ui_last_item(const nhal_ui* ui) {
+    nhal_gfx2d_rect r = { 0, 0, 0, 0 };
+    return ui ? ui->last : r;
+}
+
+/* ── Feature ───────────────────────────────────────────────────────────── */
+
+static nhal_status feature_init(const nhal_allocator* allocator) {
+    g_alloc = allocator;
+    return nhal_status_ok();
+}
+
+static void feature_shutdown(void) { g_alloc = NULL; }
+
+static const nhal_ui_basic_v1 table = {
+    sizeof(nhal_ui_basic_v1),
+    ui_create, ui_destroy, ui_default_style, ui_set_style,
+    ui_begin_frame, ui_end_frame, ui_want_mouse, ui_want_keyboard,
+    ui_window_begin, ui_window_end,
+    ui_label, ui_button, ui_checkbox, ui_radio, ui_slider, ui_text_input, ui_progress, ui_separator, ui_same_line,
+    ui_last_item,
+};
+
+const nhal_feature_impl nhal_impl_ui_basic = { 1u, feature_init, feature_shutdown, &table };

@@ -12,16 +12,17 @@ Auswahl auf die jeweilige Plattform.
 - Ein **Cloud-Dienst** nimmt Netzwerk, Storage und Compute und lässt
   Gamepad-Haptik und Fenster weg.
 
-> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 27 Features:
+> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 28 Features:
 > System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
 > `fs.async_read`, `fs.async_write`, `thread.scheduler`, `thread.basic`,
 > `net.socket_udp`, `net.socket_tcp`, `ipc.local_socket`, `sys.shell`, `sys.info`,
 > `sys.crash_report`), Fenster und Eingabe (`window.basic`, `input.state`,
 > `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan,
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
-> Indirect, Abfragen –, `gfx.mesh_shader` mit Metal, Vulkan und D3D12,
+> Indirect, Abfragen, Mip-Stufen, Array- und Cube-Texturen, Views, Stencil,
+> Depth-Bias, Vergleichs-Sampler, Fences, Gruppen-Pools –, `gfx.mesh_shader` mit Metal, Vulkan und D3D12,
 > `gfx.raytracing` mit Metal, Vulkan und D3D12, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
-> UI-Dreiecke), Audio (`audio.output`, `audio.mixer`, `audio.decode`) und Rechnen
+> UI-Dreiecke, `ui.basic` als kleines Widget-Toolkit darauf), Audio (`audio.output`, `audio.mixer`, `audio.decode`) und Rechnen
 > (`compute.tensor_basic`). Auf
 > macOS, Linux, Windows und im Web ist jedes Feature gebaut und getestet oder
 > mit Grund abgelehnt ([Linux](backends/linux/README.md),

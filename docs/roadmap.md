@@ -42,8 +42,11 @@
    Rechtecke, Tilemaps mit Culling, Text mit eingebauter 5×8-Schrift (ASCII,
    Umlaute, ß, °, €) und eigenen Bitmap-Schriften, freie Dreiecke mit Textur
    und Clip-Rechteck als Gerät für Immediate-Mode-UIs; plattformunabhängig auf
-   `gfx.device`. `examples/game_input` zeigt damit ein HUD. Offen:
-   TrueType-Rasterung, ein Widget-Toolkit über dem Gerät.
+   `gfx.device`. `examples/game_input` zeigt damit ein HUD.
+   ✅ `ui.basic`: eigenes Immediate-Mode-Toolkit auf `gfx2d.batch` (Fenster
+   zum Ziehen, Text, Button, Checkbox, Radio, Slider, Textfeld mit UTF-8,
+   Fortschritt, Trennlinie, `same_line`); Eingaben reicht die App pro Frame
+   herein. Offen: TrueType-Rasterung, Scrollen, Auswahllisten, Tabellen.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
