@@ -1,5 +1,5 @@
 /*
- * ipc.local_socket – Xernel (ab 0.36.0, geprüft mit 0.37.0) über Endpunkte, Call/Reply und den
+ * ipc.local_socket – Xernel (ab 0.38.0) über Endpunkte, Call/Reply und den
  * Namensdienst.
  *
  * Xernel kennt Nachrichten (ein Wort + bis zu 104 Bytes), keinen Bytestrom.
@@ -19,15 +19,13 @@
  *
  * Unterschiede, die NHAL beschreibt statt versteckt:
  *   - wait() auf der Clientseite fragt im Millisekundentakt nach: Der Client
- *     hat keinen eigenen Endpunkt, auf dem er warten könnte, und CALL hat in
- *     Xernel noch keine Frist.
- *   - Stirbt der Server, während ein Client auf eine Antwort wartet, kann der
- *     Client hängen bleiben (CALL ohne Frist).
- *   - Xernel kann Endpunkte nicht freigeben: Ein Prozess belegt höchstens
- *     einen, auch nach close() und shutdown.
- *   - Stirbt der Server, bleibt sein Name im Namensdienst stehen (Xernel räumt
- *     ihn nicht ab). Ein neuer Server bekommt dann NHAL_ERR_BUSY; einen
- *     verwaisten Namen kann NHAL nicht übernehmen.
+ *     hat keinen eigenen Endpunkt, auf dem er warten könnte.
+ *   - Stirbt der Server, scheitern die Calls des Clients sofort (EPIPE); die
+ *     Verbindung gilt dann als geschlossen. Antwortet ein lebender Server
+ *     5 s lang nicht, gilt sie ebenso als geschlossen.
+ *   - Der Endpunkt lebt so lange wie der Prozess: Ein Prozess belegt
+ *     höchstens einen, auch nach close() und shutdown. Namen toter Server
+ *     räumt der Namensdienst selbst ab.
  *   - Namen gehen mit dem Präfix "nhal." an den Namensdienst (höchstens 64
  *     Bytes); längere NHAL-Namen werden mit einer Prüfsumme gekürzt.
  *   - Höchstens 16 Server und 64 Verbindungen je Prozess.
@@ -50,7 +48,8 @@ enum { OP_CONNECT = 1, OP_DATA, OP_PULL, OP_PROBE, OP_CLOSE, OP_STOP };
 /* Antworten: Bits für PROBE, W_CLOSED für DATA und PULL. */
 enum { P_READ = 1, P_WRITE = 2, P_CLOSED = 4 };
 #define W_CLOSED (1ull << 63)
-#define W_GONE UINT64_MAX /* der Kernel: niemand konnte antworten */
+#define W_GONE UINT64_MAX /* vor Xernel 0.38: niemand konnte antworten */
+#define CALL_TIMEOUT_NS 5000000000ull /* länger antwortet ein lebender Server nie */
 
 typedef struct ring {
     unsigned char* d;
@@ -281,7 +280,7 @@ static bool client_call(nhal_ipc_socket* s, uint64_t op, const void* data, size_
     out->word = op;
     out->len = len;
     if (len) memcpy(out->data, data, len);
-    if (xernel_call(s->slot, out, XERNEL_NO_CAP, NULL) != 0) return false;
+    if (xernel_call_timeout(s->slot, out, XERNEL_NO_CAP, NULL, CALL_TIMEOUT_NS) != 0) return false; /* EPIPE, ETIMEDOUT */
     return out->word != W_GONE;
 }
 
@@ -317,7 +316,7 @@ static nhal_status ls_listen(const char* name, nhal_ipc_socket** server) {
         service_name(name, l->name);
         if (xernel_name_register(l->name, minted) != 0) {
             const int e = errno;
-            st = e == EEXIST  ? nhal_status_error(NHAL_ERR_BUSY, "Unter dem Namen lauscht schon ein Server (oder ein verwaister)")
+            st = e == EEXIST  ? nhal_status_error(NHAL_ERR_BUSY, "Unter dem Namen lauscht schon ein Server")
                  : e == ENOSYS ? nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein Namensdienst erreichbar")
                  : e == ENOSPC ? nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Der Namensdienst ist voll")
                                : nhal_status_error(NHAL_ERR_IO, "Der Namensdienst lehnt den Namen ab");
@@ -388,7 +387,7 @@ static nhal_status ls_connect(const char* name, nhal_ipc_socket** connection) {
     memset(&m, 0, sizeof m);
     m.word = OP_CONNECT;
     xernel_slot_t got = XERNEL_NO_CAP;
-    const int rc = xernel_call(l, &m, XERNEL_NO_CAP, &got);
+    const int rc = xernel_call_timeout(l, &m, XERNEL_NO_CAP, &got, CALL_TIMEOUT_NS);
     xernel_slot_free(l);
     if (rc != 0 || m.word != 0 || got == XERNEL_NO_CAP) {
         if (got != XERNEL_NO_CAP) xernel_slot_free(got);
@@ -400,7 +399,7 @@ static nhal_status ls_connect(const char* name, nhal_ipc_socket** connection) {
         struct xernel_msg bye;
         memset(&bye, 0, sizeof bye);
         bye.word = OP_CLOSE;
-        xernel_call(got, &bye, XERNEL_NO_CAP, NULL);
+        xernel_call_timeout(got, &bye, XERNEL_NO_CAP, NULL, CALL_TIMEOUT_NS);
         xernel_slot_free(got);
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Socket");
     }
