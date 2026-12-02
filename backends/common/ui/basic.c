@@ -14,12 +14,20 @@
 #include <string.h>
 
 #define MAX_WINDOWS 32u
+#define MAX_SCROLL 64u
 #define TEXT_MAX 512u
 
 typedef struct win_rect {
     uint32_t id;
     nhal_gfx2d_rect r;
 } win_rect;
+
+/* Scrollstand eines Fensters oder einer Liste. */
+typedef struct scroll_state {
+    uint32_t id;
+    float offset;  /* Pixel nach unten */
+    float content; /* Höhe des Inhalts im letzten Frame */
+} scroll_state;
 
 struct nhal_ui {
     const nhal_gfx2d_batch_v1* g;
@@ -37,6 +45,10 @@ struct nhal_ui {
     float drag_dx, drag_dy;
 
     win_rect prev[MAX_WINDOWS], cur[MAX_WINDOWS];
+    scroll_state scroll[MAX_SCROLL];
+    bool wheel_used; /* eine Liste hat das Rad in diesem Frame genommen */
+    scroll_state* win_scroll; /* des aktuellen Fensters */
+    nhal_gfx2d_rect body;     /* Inhaltsbereich des aktuellen Fensters */
     uint32_t nprev, ncur;
     uint32_t hover_window; /* oberstes Fenster unter der Maus, 0 = keins */
     bool want_mouse;
@@ -82,6 +94,20 @@ static nhal_gfx2d_rect intersect(nhal_gfx2d_rect a, nhal_gfx2d_rect b) {
     nhal_gfx2d_rect r = { x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f };
     return r;
 }
+
+static scroll_state* scroll_of(nhal_ui* ui, uint32_t id) {
+    scroll_state* free_slot = NULL;
+    for (uint32_t i = 0; i < MAX_SCROLL; ++i) {
+        if (ui->scroll[i].id == id) return &ui->scroll[i];
+        if (!ui->scroll[i].id && !free_slot) free_slot = &ui->scroll[i];
+    }
+    if (!free_slot) free_slot = &ui->scroll[id % MAX_SCROLL]; /* voll: einen verdrängen */
+    memset(free_slot, 0, sizeof *free_slot);
+    free_slot->id = id;
+    return free_slot;
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static float text_w(nhal_ui* ui, const char* s) { return ui->g->measure(ui->b, ui->font, (float)ui->st.scale, s, NULL); }
 
@@ -215,6 +241,8 @@ static void ui_begin_frame(nhal_ui* ui, const nhal_ui_input* in) {
     }
     ui->ncur = 0;
     ui->focus_seen = ui->focus_clicked = false;
+    ui->wheel_used = false;
+    ui->win_scroll = NULL;
     memset(&ui->last, 0, sizeof ui->last);
     root_area(ui);
 }
@@ -267,18 +295,39 @@ static void ui_window_begin(nhal_ui* ui, const char* title, nhal_gfx2d_rect* rec
 
     ui->win_id = id;
     const nhal_gfx2d_rect body = { rect->x, rect->y + th, rect->w, rect->h - th };
+    ui->body = body;
     ui->clip = intersect(body, (nhal_gfx2d_rect){ 0, 0, ui->in.width, ui->in.height });
     ui->g->set_clip(ui->b, &ui->clip);
+    scroll_state* sc = scroll_of(ui, id);
+    sc->offset = clampf(sc->offset, 0.0f, sc->content > body.h ? sc->content - body.h : 0.0f);
+    ui->win_scroll = sc;
+    const bool has_bar = sc->content > body.h;
     ui->content_x = rect->x + ui->st.padding;
-    ui->content_w = rect->w - 2.0f * ui->st.padding;
-    ui->cy = rect->y + th + ui->st.padding;
+    ui->content_w = rect->w - 2.0f * ui->st.padding - (has_bar ? 2.0f * (float)ui->st.scale + ui->st.spacing : 0.0f);
+    ui->cy = rect->y + th + ui->st.padding - sc->offset;
     ui->same = false;
 }
 
 static void ui_window_end(nhal_ui* ui) {
     if (!ui) return;
+    scroll_state* sc = ui->win_scroll;
+    if (sc) {
+        const nhal_gfx2d_rect b = ui->body;
+        sc->content = ui->cy + sc->offset - b.y + ui->st.padding - ui->st.spacing;
+        const float range = sc->content > b.h ? sc->content - b.h : 0.0f;
+        if (range > 0.0f && !ui->wheel_used && ui->in.wheel != 0.0f && ui->hover_window == ui->win_id &&
+            ui->mouse_in && inside(&b, ui->in.mouse_x, ui->in.mouse_y))
+            sc->offset = clampf(sc->offset - ui->in.wheel * ui->row, 0.0f, range);
+        if (range > 0.0f) { /* Leiste am rechten Rand */
+            const float w = 2.0f * (float)ui->st.scale;
+            const float h = b.h * b.h / sc->content;
+            const float y = b.y + (b.h - h) * (sc->offset / range);
+            fill(ui, (nhal_gfx2d_rect){ b.x + b.w - w - 2.0f, y, w, h }, ui->st.frame_active);
+        }
+    }
     ui->g->set_clip(ui->b, NULL);
     root_area(ui);
+    ui->win_scroll = NULL;
 }
 
 /* ── Widgets ───────────────────────────────────────────────────────────── */
@@ -486,6 +535,57 @@ static void ui_same_line(nhal_ui* ui) {
     if (ui && ui->last.w > 0.0f) ui->same = true;
 }
 
+static bool ui_listbox(nhal_ui* ui, const char* label, const char* const* items, int count, int* selected, int rows) {
+    if (!ui || !selected || count < 0 || (count && !items)) return false;
+    if (rows < 1) rows = 5;
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    const float line = ui->glyph_h + ui->st.padding * 0.5f;
+    const float fw = field_width(ui);
+    const float tw = text_w(ui, shown);
+    const nhal_gfx2d_rect r = place(ui, fw + (tw > 0 ? ui->st.spacing + tw : 0.0f), line * (float)rows + 4.0f);
+    const nhal_gfx2d_rect box = { r.x, r.y, fw, r.h };
+    const bool hover = hovered(ui, &box);
+    scroll_state* sc = scroll_of(ui, id);
+    sc->content = line * (float)count;
+    const float range = sc->content > box.h - 4.0f ? sc->content - (box.h - 4.0f) : 0.0f;
+    if (hover && ui->in.wheel != 0.0f && range > 0.0f) {
+        sc->offset -= ui->in.wheel * line;
+        ui->wheel_used = true;
+    }
+    sc->offset = clampf(sc->offset, 0.0f, range);
+    bool changed = false;
+    const bool hit = clicked(ui, id, hover);
+    if (hit) {
+        const int i = (int)((ui->in.mouse_y - box.y - 2.0f + sc->offset) / line);
+        if (i >= 0 && i < count && i != *selected) {
+            *selected = i;
+            changed = true;
+        }
+    }
+    fill(ui, box, ui->st.frame);
+    const nhal_gfx2d_rect inner = intersect((nhal_gfx2d_rect){ box.x, box.y + 2.0f, box.w, box.h - 4.0f }, ui->clip);
+    ui->g->set_clip(ui->b, &inner);
+    const int first = (int)(sc->offset / line);
+    for (int i = first; i < count && i <= first + rows; ++i) {
+        const float y = box.y + 2.0f + (float)i * line - sc->offset;
+        if (i == *selected) fill(ui, (nhal_gfx2d_rect){ box.x, y, box.w, line }, ui->st.accent);
+        else if (hover && ui->in.mouse_y >= y && ui->in.mouse_y < y + line)
+            fill(ui, (nhal_gfx2d_rect){ box.x, y, box.w, line }, ui->st.frame_hover);
+        text_at(ui, box.x + ui->st.padding, y + ui->st.padding * 0.25f, ui->st.text, items[i] ? items[i] : "");
+    }
+    if (range > 0.0f) {
+        const float w = 2.0f * (float)ui->st.scale, ih = box.h - 4.0f;
+        const float h = ih * ih / sc->content;
+        fill(ui, (nhal_gfx2d_rect){ box.x + box.w - w - 2.0f, box.y + 2.0f + (ih - h) * (sc->offset / range), w, h },
+             ui->st.frame_active);
+    }
+    ui->g->set_clip(ui->b, &ui->clip);
+    text_at(ui, r.x + fw + ui->st.spacing, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    return changed;
+}
+
 static nhal_gfx2d_rect ui_last_item(const nhal_ui* ui) {
     nhal_gfx2d_rect r = { 0, 0, 0, 0 };
     return ui ? ui->last : r;
@@ -506,7 +606,7 @@ static const nhal_ui_basic_v1 table = {
     ui_begin_frame, ui_end_frame, ui_want_mouse, ui_want_keyboard,
     ui_window_begin, ui_window_end,
     ui_label, ui_button, ui_checkbox, ui_radio, ui_slider, ui_text_input, ui_progress, ui_separator, ui_same_line,
-    ui_last_item,
+    ui_last_item, ui_listbox,
 };
 
 const nhal_feature_impl nhal_impl_ui_basic = { 1u, feature_init, feature_shutdown, &table };

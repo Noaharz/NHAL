@@ -27,7 +27,7 @@
 #endif
 #endif
 
-enum { W = 320, H = 240, ROW = W * 4 };
+enum { W = 320, H = 420, ROW = W * 4 };
 
 static nhal_context* g_ctx;
 static const nhal_gfx_device_v2* G;
@@ -42,16 +42,19 @@ static int g_step, g_frames, g_pending, g_rc;
 static bool g_finished;
 
 /* Zustand der App */
-static nhal_gfx2d_rect g_win = { 20, 20, 260, 200 };
+static nhal_gfx2d_rect g_win = { 20, 20, 260, 380 };
 static nhal_gfx2d_rect g_top = { 200, 150, 100, 60 };
 static bool g_check, g_show_top;
 static int g_choice;
 static float g_volume = 0.5f;
 static char g_name[32] = "Al";
 static int g_clicks;
+static int g_pick = -1;
+static float g_wheel;
+static const char* const k_items[8] = { "Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs", "Sieben", "Acht" };
 
 /* Rechtecke der Widgets aus dem letzten Frame */
-static nhal_gfx2d_rect r_button, r_check, r_radio2, r_slider, r_text;
+static nhal_gfx2d_rect r_button, r_check, r_radio2, r_slider, r_text, r_list, r_label;
 
 static void read_done(void* user, nhal_status s) {
     (void)user;
@@ -76,11 +79,14 @@ static void finish(void) {
 
 /* Ein Frame der App mit gegebener Eingabe; nur auf der CPU (Batch wird nicht abgeschickt). */
 static void run(float mx, float my, uint32_t buttons, uint32_t keys, const char* text) {
-    const nhal_ui_input in = { (float)W, (float)H, mx, my, buttons, keys, text };
+    const nhal_ui_input in = { (float)W, (float)H, mx, my, buttons, keys, text, g_wheel };
     B->begin(g_batch, W, H);
     U->begin_frame(g_ui, &in);
     U->window_begin(g_ui, "Einstellungen", &g_win, 0);
     U->label(g_ui, "Hallo, Welt");
+    r_label = U->last_item(g_ui);
+    U->listbox(g_ui, "Liste", k_items, 8, &g_pick, 3);
+    r_list = U->last_item(g_ui);
     if (U->button(g_ui, "Klick")) ++g_clicks;
     r_button = U->last_item(g_ui);
     U->checkbox(g_ui, "Ton an", &g_check);
@@ -180,7 +186,34 @@ static void logic(void) {
     run(-1, -1, 0, 0, NULL);
     run(-1, -1, 0, 0, NULL);
     CHECK(!U->want_mouse(g_ui));
-    printf("ui_test: Button, Checkbox, Radio, Slider, Textfeld, Fenster ziehen, Verdecken geprüft\n");
+
+    /* Liste: Rad scrollt nur die Liste, Klick wählt die Zeile unter der Maus. */
+    const float by = r_button.y;
+    g_wheel = -1.0f;
+    run(cx(r_list), r_list.y + 4, 0, 0, NULL);
+    g_wheel = 0.0f;
+    run(cx(r_list), r_list.y + 4, 0, 0, NULL);
+    CHECK(fabsf(r_button.y - by) < 1e-3f); /* Fenster blieb stehen */
+    click(r_list.x + 10, r_list.y + 4);
+    CHECK(g_pick == 1); /* erste sichtbare Zeile ist jetzt „Zwei“ */
+
+    /* Fenster: Rad über dem Inhalt scrollt, Leiste erscheint; zurück nach oben. */
+    const float full = g_win.h;
+    g_win.h = 150.0f; /* Inhalt höher als das Fenster */
+    run(-1, -1, 0, 0, NULL);
+    run(-1, -1, 0, 0, NULL);
+    g_wheel = -2.0f;
+    run(cx(r_label), cy(r_label), 0, 0, NULL);
+    g_wheel = 0.0f;
+    run(cx(r_label), cy(r_label), 0, 0, NULL);
+    CHECK(r_button.y < by - 10.0f);
+    g_wheel = 10.0f;
+    run(g_win.x + g_win.w - 20, g_win.y + 40, 0, 0, NULL); /* rechts neben der Liste */
+    g_wheel = 0.0f;
+    run(-1, -1, 0, 0, NULL);
+    CHECK(fabsf(r_button.y - by) < 1e-3f);
+    g_win.h = full;
+    printf("ui_test: Button, Checkbox, Radio, Slider, Textfeld, Liste, Scrollen, Fenster ziehen, Verdecken geprüft\n");
 }
 
 static void render(void) {

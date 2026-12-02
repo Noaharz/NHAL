@@ -23,8 +23,9 @@
  *
  * Layout: Widgets stehen untereinander; same_line() setzt das nächste rechts
  * daneben. Fenster werden in Aufrufreihenfolge gezeichnet (das letzte liegt
- * oben) und lassen sich an der Titelleiste ziehen. Was nicht ins Fenster
- * passt, wird abgeschnitten (kein Scrollen).
+ * oben) und lassen sich an der Titelleiste ziehen. Ist der Inhalt höher als
+ * das Fenster, scrollt das Mausrad ihn (mit Leiste am rechten Rand); die
+ * Höhe des Inhalts gilt jeweils aus dem letzten Frame.
  *
  * Farben: 0xAABBGGRR wie gfx2d.batch.
  */
@@ -59,6 +60,7 @@ typedef struct nhal_ui_input {
     uint32_t mouse_buttons; /* gerade gedrückt: NHAL_UI_MOUSE_* */
     uint32_t keys;          /* NHAL_UI_KEY_* in diesem Frame */
     const char* text;       /* in diesem Frame getippter Text (UTF-8), NULL = keiner */
+    float wheel;            /* Mausrad in Zeilen, positiv = nach oben */
 } nhal_ui_input;
 
 typedef struct nhal_ui_style {
@@ -113,6 +115,9 @@ typedef struct nhal_ui_basic_v1 {
     void (*same_line)(nhal_ui* ui);
     /* Rechteck des zuletzt gesetzten Widgets (z. B. für Tooltips). */
     nhal_gfx2d_rect (*last_item)(const nhal_ui* ui);
+    /* Liste mit rows sichtbaren Zeilen, scrollt mit dem Mausrad; Klick wählt.
+     * *selected: Index oder −1. true = Auswahl geändert. */
+    bool (*listbox)(nhal_ui* ui, const char* label, const char* const* items, int count, int* selected, int rows);
 } nhal_ui_basic_v1;
 
 static inline const nhal_ui_basic_v1* nhal_get_ui_basic_v1(const nhal_context* ctx) {

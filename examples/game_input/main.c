@@ -211,8 +211,10 @@ static void settings_window(void) {
         mx *= D.scale;
         my *= D.scale;
     }
+    float wheel_x = 0.0f, wheel_y = 0.0f;
+    D.S->wheel(&wheel_x, &wheel_y);
     const nhal_ui_input in = { (float)D.width, (float)D.height, mx, my,
-                               D.S->mouse_down(NHAL_MOUSE_LEFT) ? NHAL_UI_MOUSE_LEFT : 0u, D.ui_keys, D.ui_text };
+                               D.S->mouse_down(NHAL_MOUSE_LEFT) ? NHAL_UI_MOUSE_LEFT : 0u, D.ui_keys, D.ui_text, wheel_y };
     nhal_ui_style st;
     D.U->default_style(&st);
     st.scale = D.height >= 600 ? 3u : 2u;
