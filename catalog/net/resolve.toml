@@ -1,0 +1,32 @@
+id = "net.resolve"
+version = 1
+status = "experimental"
+summary = "Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/net/resolve.c"]
+note = "getaddrinfo"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/net/resolve.c"]
+link = ["ws2_32"]
+note = "getaddrinfo aus Winsock 2"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/net/resolve.c"]
+note = "getaddrinfo"
+
+[platforms.xernel]
+policy = "planned"
+note = "wartet wie net.* auf den Netzstack-Server von Xernel"
+
+[platforms.web]
+policy = "reject"
+note = "Ein Browser löst Namen nur beim Verbinden selbst auf (fetch, WebSocket)"
+
+[platforms.console]
+policy = "external"

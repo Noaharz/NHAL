@@ -27,6 +27,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `mem.frame` – Linearer Frame-Allocator mit Marken und Reset | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
+| `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -99,6 +100,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `ipc.local_socket` auf Linux: Unix-Domain-Socket in $XDG_RUNTIME_DIR (sonst /tmp), Rechte 0600
 - `ipc.local_socket` auf Xernel: Endpunkt, Call/Reply und Namensdienst (nhal.<name>); Empfangs-Thread beim Server, wait() beim Client im Millisekundentakt
 - `ipc.local_socket` auf Web (WebAssembly): Ein Browser kann keine lokalen Sockets öffnen
+- `net.resolve` auf macOS (Apple Silicon): getaddrinfo
+- `net.resolve` auf Windows: getaddrinfo aus Winsock 2
+- `net.resolve` auf Linux: getaddrinfo
+- `net.resolve` auf Xernel: wartet wie net.* auf den Netzstack-Server von Xernel
+- `net.resolve` auf Web (WebAssembly): Ein Browser löst Namen nur beim Verbinden selbst auf (fetch, WebSocket)
 - `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
 - `net.socket_tcp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist
 - `net.socket_tcp` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)

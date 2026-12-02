@@ -1,7 +1,7 @@
 /*
  * Gemeinsame Adresstypen für net.socket_udp und net.socket_tcp.
- * Adressen sind numerisch (IPv4 "1.2.3.4:5", IPv6 "[::1]:5"); Namen auflösen
- * gehört nicht zu diesen Features.
+ * Adressen sind numerisch (IPv4 "1.2.3.4:5", IPv6 "[::1]:5"); Namen löst
+ * net.resolve auf.
  */
 #ifndef NHAL_FEATURES_NET_ADDRESS_H
 #define NHAL_FEATURES_NET_ADDRESS_H
