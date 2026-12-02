@@ -19,6 +19,7 @@
  */
 #include "nhal/features/gfx/device.h"
 #include "common/gfx/validate.h"
+#include "common/gfx/mipgen.h"
 
 #include <emscripten.h>
 #include <string.h>
@@ -1510,6 +1511,25 @@ static nhal_status surface_present(nhal_gfx_surface* sf) {
 
 /* ── Feature ───────────────────────────────────────────────────────────── */
 
+/* ── Mip-Stufen erzeugen (gemeinsam, siehe common/gfx/mipgen.h) ───────── */
+
+static nhal_gfx_mipgen g_mipgen;
+static const nhal_gfx_mipgen_ops k_mipgen_ops = {
+    shader_create, shader_destroy, sampler_create, sampler_destroy, render_pipeline_create, pipeline_destroy,
+    texture_view_create, texture_destroy, render_pass_begin, pass_set_pipeline, pass_set_texture, pass_set_sampler,
+    pass_draw, pass_end,
+};
+
+static void commands_generate_mipmaps(nhal_gfx_commands* c, nhal_gfx_texture* t) {
+    if (!c) return;
+    if (!t) {
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt"));
+        return;
+    }
+    const nhal_status s = nhal_gfx_mipgen_run(&g_mipgen, &k_mipgen_ops, c, t, &t->sub, t->format, t->usage, t->samples);
+    if (s.code) record(c, s);
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     g_alloc = allocator;
     g_reads = NULL;
@@ -1520,6 +1540,7 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 }
 
 static void feature_shutdown(void) {
+    nhal_gfx_mipgen_free(&g_mipgen, &k_mipgen_ops);
     while (g_reads) {
         read_request* r = g_reads;
         g_reads = r->next;
@@ -1550,7 +1571,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

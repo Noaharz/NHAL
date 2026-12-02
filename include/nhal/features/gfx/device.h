@@ -96,8 +96,8 @@
  *   texture_desc.mip_levels (bis 1 + log2 der größten Kante), array_layers
  *   (bis 256) und dimension (2D, 2D_ARRAY, CUBE mit 6 Layern) legen den
  *   Aufbau fest. texture_write() schreibt Stufe 0 von Layer 0,
- *   texture_write_level() eine beliebige Stufe eines Layers. Mip-Stufen
- *   erzeugt NHAL nicht selbst.
+ *   texture_write_level() eine beliebige Stufe eines Layers.
+ *   commands_generate_mipmaps() füllt die übrigen Stufen aus Stufe 0.
  *   texture_view_create() zeigt auf einen Ausschnitt (Stufen, Layer), mit
  *   anderer Dimension (z. B. Cube über 6 Layer) oder als sRGB-/UNORM-
  *   Gegenstück des Formats. Eine View ist ein nhal_gfx_texture und geht überall,
@@ -759,6 +759,9 @@ typedef struct nhal_gfx_device_v2 {
     nhal_status (*surface_configure_ex)(nhal_gfx_surface* surface, const nhal_gfx_surface_config* config);
     /* Tiefentextur der aktuellen Größe; NULL ohne depth_format. Gilt bis zum nächsten configure. */
     nhal_gfx_texture* (*surface_depth)(nhal_gfx_surface* surface);
+    /* Füllt Stufe 1.. aller Layer aus Stufe 0 (linear verkleinert); außerhalb eines Passes.
+     * Farbtextur ohne MSAA mit Usage SAMPLED | RENDER_TARGET, keine View. */
+    void (*commands_generate_mipmaps)(nhal_gfx_commands* commands, nhal_gfx_texture* texture);
 } nhal_gfx_device_v2;
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {

@@ -181,6 +181,9 @@ static nhal_gfx_fence* g_fence;
 static nhal_gfx_sampler *g_nearest, *g_cmp;
 static nhal_gfx_texture *g_arr, *g_cube, *g_srgb, *g_color, *g_ds, *g_depth;
 static nhal_gfx_texture *g_v_arr, *g_v_l1m1, *g_v_l2m1, *g_v_cube, *g_v_srgb;
+static nhal_gfx_texture *g_mip, *g_v_mip1, *g_v_mip3; /* erzeugte Mip-Stufen */
+static nhal_gfx_buffer *g_rb_mip1, *g_rb_mip3;
+static uint8_t g_mip1_px[ROW * 4], g_mip3_px[ROW];
 static nhal_gfx_buffer *g_out, *g_bbuf, *g_rb_l2m1, *g_rb_l1m1, *g_rb_srgb, *g_rb_color, *g_rb_out, *g_rb_b;
 
 static uint8_t g_l2m1[ROW * 8], g_l1m1[ROW * 8], g_srgb_px[ROW * 4], g_color_px[ROW * S];
@@ -219,9 +222,11 @@ static void finish(void) {
         drain_errors();
         nhal_gfx_buffer* bufs[] = { g_out, g_bbuf, g_rb_l2m1, g_rb_l1m1, g_rb_srgb, g_rb_color, g_rb_out, g_rb_b };
         for (size_t i = 0; i < sizeof bufs / sizeof bufs[0]; ++i) G->buffer_destroy(bufs[i]);
-        nhal_gfx_texture* views[] = { g_v_arr, g_v_l1m1, g_v_l2m1, g_v_cube, g_v_srgb };
+        nhal_gfx_texture* views[] = { g_v_arr, g_v_l1m1, g_v_l2m1, g_v_cube, g_v_srgb, g_v_mip1, g_v_mip3 };
         for (size_t i = 0; i < sizeof views / sizeof views[0]; ++i) G->texture_destroy(views[i]);
-        nhal_gfx_texture* texs[] = { g_arr, g_cube, g_srgb, g_color, g_ds, g_depth };
+        nhal_gfx_texture* texs[] = { g_arr, g_cube, g_srgb, g_color, g_ds, g_depth, g_mip };
+        G->buffer_destroy(g_rb_mip1);
+        G->buffer_destroy(g_rb_mip3);
         for (size_t i = 0; i < sizeof texs / sizeof texs[0]; ++i) G->texture_destroy(texs[i]);
         G->group_pool_destroy(g_pool);
         G->group_layout_destroy(g_blayout);
@@ -311,6 +316,23 @@ static void setup(void) {
                                        NHAL_GFX_DIM_2D };
     g_srgb = make_texture(&sd);
     g_v_srgb = make_view(g_srgb, NHAL_GFX_FORMAT_RGBA8_SRGB, NHAL_GFX_DIM_DEFAULT, 0, 0, 0, 0);
+
+    /* Mip-Stufen erzeugen: 8×8, links rot, rechts blau, 4 Stufen. */
+    const nhal_gfx_texture_desc md = { 8, 8, NHAL_GFX_FORMAT_RGBA8_UNORM,
+                                       NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_RENDER_TARGET |
+                                           NHAL_GFX_TEXTURE_COPY_DST | NHAL_GFX_TEXTURE_COPY_SRC,
+                                       1, 4, 1, NHAL_GFX_DIM_2D };
+    g_mip = make_texture(&md);
+    for (uint32_t i = 0; i < 64 && g_mip; ++i) {
+        const bool left = (i % 8u) < 4u;
+        px[i * 4 + 0] = left ? 255 : 0;
+        px[i * 4 + 1] = 0;
+        px[i * 4 + 2] = left ? 0 : 255;
+        px[i * 4 + 3] = 255;
+    }
+    if (g_mip) CHECK_OK(G->texture_write(g_mip, px, 32));
+    g_v_mip1 = make_view(g_mip, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT, 1, 1, 0, 1);
+    g_v_mip3 = make_view(g_mip, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT, 3, 1, 0, 1);
 
     /* Stencil-Szene und Schattenkarte. */
     const nhal_gfx_texture_desc cold = { S, S, NHAL_GFX_FORMAT_RGBA8_UNORM,
@@ -406,6 +428,8 @@ static void setup(void) {
     g_rb_color = make_buffer(ROW * S, rb);
     g_rb_out = make_buffer(256, rb);
     g_rb_b = make_buffer(NB * 4, rb);
+    g_rb_mip1 = make_buffer(ROW * 4, rb);
+    g_rb_mip3 = make_buffer(ROW, rb);
 
     /* Gruppen-Pool: zwei Plätze. */
     const nhal_gfx_group_pool_desc pd = { 2 };
@@ -417,7 +441,7 @@ static bool all_created(void) {
     return g_rsh && g_csh && g_mark && g_fill_pl && g_shadow && g_probe && g_fill && g_twice && g_blayout && g_pool &&
            g_fence && g_nearest && g_cmp && g_arr && g_cube && g_srgb && g_color && g_ds && g_depth && g_v_arr &&
            g_v_l1m1 && g_v_l2m1 && g_v_cube && g_v_srgb && g_out && g_bbuf && g_rb_l2m1 && g_rb_l1m1 && g_rb_srgb &&
-           g_rb_color && g_rb_out && g_rb_b;
+           g_rb_color && g_rb_out && g_rb_b && g_mip && g_v_mip1 && g_v_mip3 && g_rb_mip1 && g_rb_mip3;
 }
 
 /* ── Prüfungen vor der GPU ─────────────────────────────────────────────── */
@@ -568,7 +592,12 @@ static void record_work(void) {
     G->pass_dispatch(p, 1, 1, 1);
     G->pass_end(p);
 
-    /* 6. Zurück in Puffer: Stufen über Views, Rest direkt. */
+    /* 6. Mip-Stufen aus Stufe 0 erzeugen. */
+    G->commands_generate_mipmaps(c, g_mip);
+
+    /* 7. Zurück in Puffer: Stufen über Views, Rest direkt. */
+    G->commands_copy_texture_to_buffer(c, g_v_mip1, g_rb_mip1, 0, ROW);
+    G->commands_copy_texture_to_buffer(c, g_v_mip3, g_rb_mip3, 0, ROW);
     G->commands_copy_texture_to_buffer(c, g_v_l2m1, g_rb_l2m1, 0, ROW);
     G->commands_copy_texture_to_buffer(c, g_v_l1m1, g_rb_l1m1, 0, ROW);
     G->commands_copy_texture_to_buffer(c, g_srgb, g_rb_srgb, 0, ROW);
@@ -588,6 +617,7 @@ static void record_work(void) {
         { g_rb_l2m1, g_l2m1, sizeof g_l2m1 }, { g_rb_l1m1, g_l1m1, sizeof g_l1m1 },
         { g_rb_srgb, g_srgb_px, sizeof g_srgb_px }, { g_rb_color, g_color_px, sizeof g_color_px },
         { g_rb_out, g_probe_out, 256 }, { g_rb_b, g_b, sizeof g_b },
+        { g_rb_mip1, g_mip1_px, sizeof g_mip1_px }, { g_rb_mip3, g_mip3_px, sizeof g_mip3_px },
     };
     for (size_t i = 0; i < sizeof reads / sizeof reads[0]; ++i) {
         CHECK_OK(G->buffer_read(reads[i].b, 0, reads[i].size, reads[i].dst, read_done, NULL));
@@ -652,6 +682,14 @@ static void verify(void) {
     CHECK(right[0] == 0 && right[1] == 0 && right[2] == 255);
     printf("gfx3_test: Stencil links (%d,%d,%d), rechts (%d,%d,%d)\n", left[0], left[1], left[2], right[0], right[1],
            right[2]);
+
+    /* Stufe 1 (4×4): links rot, rechts blau; Stufe 3 (1×1): halb und halb. */
+    CHECK(g_mip1_px[0] == 255 && g_mip1_px[2] == 0 && g_mip1_px[3 * 4 + 0] == 0 && g_mip1_px[3 * 4 + 2] == 255);
+    CHECK(near_byte(g_mip3_px[0], 128, 2) && g_mip3_px[1] == 0 && near_byte(g_mip3_px[2], 128, 2));
+    printf("gfx3_test: Mip-Stufen erzeugt – Stufe 1 (%d,%d,%d)…(%d,%d,%d), Stufe 3 (%d,%d,%d)\n", g_mip1_px[0],
+           g_mip1_px[1], g_mip1_px[2], g_mip1_px[12], g_mip1_px[13], g_mip1_px[14], g_mip3_px[0], g_mip3_px[1],
+           g_mip3_px[2]);
+    CHECK(G->struct_size >= sizeof *G);
 
     int bad = 0;
     for (int i = 0; i < NB; ++i) bad += g_b[i] != (float)(2 * (i + 1));

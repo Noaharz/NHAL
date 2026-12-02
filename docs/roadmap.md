@@ -23,7 +23,8 @@
    DEPTH24_STENCIL8, Stencil-Test, Depth-Bias, Tiefentexturen mit
    Vergleichs-Sampler; Oberflächen mit sRGB und mitgeführter Tiefe; Fences,
    Gruppen-Pools, manuelle Barrieren im Compute-Pass.
-   Offen: Mip-Stufen erzeugen, Anisotropie, MSAA mit Stencil-Resolve.
+   ✅ Mip-Stufen erzeugen (`commands_generate_mipmaps`, gemeinsam über Views
+   und einen Render-Pass je Stufe). Offen: Anisotropie, MSAA mit Stencil-Resolve.
    ✅ `gfx.raytracing`: BLAS/TLAS und Ray Queries auf Metal; im Web
    abgelehnt (WebGPU kennt kein Raytracing). Offen: Updates/Refit,
    Intersection-Funktionen, eigene Instanz-IDs.
