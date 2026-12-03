@@ -29,6 +29,7 @@ static bool read_exact(nhal_tcp_socket* s, uint8_t* buf, size_t n) {
     return true;
 }
 
+#if !defined(NHAL_PLATFORM_XERNEL) /* Loopback braucht listen/accept, die Xernel noch nicht hat */
 static bool write_all(nhal_tcp_socket* s, const uint8_t* data, size_t n, nhal_tcp_socket* drain, uint8_t* sink,
                       size_t* drained) {
     size_t done = 0;
@@ -145,6 +146,45 @@ static void roundtrip(const char* bind_text) {
     printf("tcp_test: %s geprüft\n", bind_text);
 }
 
+#endif
+
+#if defined(NHAL_PLATFORM_XERNEL)
+/* Xernel: nur Clients. QEMU stellt unter 10.0.2.100:9 einen Echo-Server bereit. */
+static void xernel_echo(void) {
+    nhal_net_address any, echo;
+    CHECK_OK(T->parse_address("0.0.0.0:0", &any));
+    nhal_tcp_socket* srv = NULL;
+    CHECK(T->listen(&any, 0, &srv).code == NHAL_ERR_UNSUPPORTED && !srv);
+    CHECK_OK(T->parse_address("10.0.2.100:9", &echo));
+    char text[32];
+    CHECK(T->format_address(&echo, text, sizeof text) > 0 && strcmp(text, "10.0.2.100:9") == 0);
+    nhal_tcp_socket* c = NULL;
+    const nhal_status s = T->connect(&echo, &c);
+    if (s.code == NHAL_ERR_UNAVAILABLE) {
+        printf("tcp_test: kein Netz in dieser Umgebung – %s\n", s.reason);
+        return;
+    }
+    CHECK_OK(s);
+    if (!c) return;
+    CHECK_OK(T->connected(c));
+    uint8_t buf[64];
+    size_t n = 0;
+    CHECK(T->recv(c, buf, sizeof buf, &n).code == NHAL_ERR_BUSY && n == 0); /* noch nichts da */
+    enum { BIG = 20000 };
+    static uint8_t out[BIG], in[BIG];
+    for (int i = 0; i < BIG; ++i) out[i] = (uint8_t)(i * 7 + 3);
+    size_t sent = 0;
+    CHECK_OK(T->send(c, out, BIG, &sent));
+    CHECK(sent == BIG);
+    CHECK(read_exact(c, in, BIG) && memcmp(in, out, BIG) == 0);
+    nhal_net_address peer;
+    CHECK_OK(T->peer_address(c, &peer));
+    CHECK(peer.port == 9 && peer.bytes[3] == 100);
+    T->close(c);
+    printf("tcp_test: Echo über Xernels Netz-Server (20000 Bytes) geprüft\n");
+}
+#endif
+
 int main(void) {
     const nhal_request req = { NHAL_FEATURE_NET_SOCKET_TCP, 1u, NHAL_REQUIRED };
     const nhal_manifest m = { &req, 1 };
@@ -157,8 +197,12 @@ int main(void) {
     CHECK(T->parse_address("1.2.3.4", &a).code == NHAL_ERR_INVALID_ARGUMENT);
     nhal_tcp_socket* bad = NULL;
     CHECK(T->connect(NULL, &bad).code == NHAL_ERR_INVALID_ARGUMENT && !bad);
+#if defined(NHAL_PLATFORM_XERNEL)
+    xernel_echo();
+#else
     roundtrip("127.0.0.1:0");
     roundtrip("[::1]:0");
+#endif
     nhal_shutdown(ctx);
     return check_report("tcp_test");
 }

@@ -19,8 +19,9 @@ policy = "native"
 sources = ["backends/posix/net/socket_tcp.c"]
 
 [platforms.xernel]
-policy = "planned"
-note = "Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist"
+policy = "native"
+sources = ["backends/xernel/net/socket_tcp.c"]
+note = "Sockets von xlibc (Netz-Server, ab Xernel 0.42): nur Clients über IPv4; connect wartet, recv/wait lesen mit kurzer Frist vor"
 
 [platforms.web]
 policy = "reject"

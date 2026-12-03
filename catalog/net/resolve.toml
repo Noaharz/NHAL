@@ -21,8 +21,9 @@ sources = ["backends/common/net/resolve.c"]
 note = "getaddrinfo"
 
 [platforms.xernel]
-policy = "planned"
-note = "wartet wie net.* auf den Netzstack-Server von Xernel"
+policy = "native"
+sources = ["backends/xernel/net/resolve.c"]
+note = "nur numerische IPv4-Adressen und localhost – Xernel hat noch keinen DNS-Client"
 
 [platforms.web]
 policy = "reject"

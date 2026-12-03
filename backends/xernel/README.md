@@ -34,9 +34,11 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | – | `mem.pool`, `mem.frame`, `audio.mixer`, `audio.decode`, `input.state`, `input.actions`, `compute.tensor_basic` (plattformunabhängig, laufen nativ) |
 | `clock_gettime(CLOCK_MONOTONIC)`, `clock_getres` (ab Xernel 0.31.0, `SYS_CLOCK_NS`) | `time.monotonic` über das POSIX-Backend; in QEMU 17 ns Auflösung. Xernel kennt keinen Ruhezustand, die Uhr läuft durch |
 | `uname`, `sysconf(_SC_PAGESIZE, _SC_NPROCESSORS_ONLN, _SC_PHYS_PAGES)` (ab Xernel 0.32.0) | `sys.info` über das POSIX-Backend; CPU-Name aus `uname.version` |
-| Dateien in xlibc (`open`, `pread`, `pwrite`, `stat`, `opendir` …, ab 0.33.0) | `fs.file` über das POSIX-Backend. Flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein `rename` |
-| `pthread.h`, `nanosleep` (ab 0.36.0) | `thread.basic`, `thread.scheduler`, `fs.async_read`, `fs.async_write`. Höchstens 16 Threads je Prozess, alle auf einer CPU; Zeitlimits bis zu einem Timer-Tick (16 ms) länger als verlangt |
+| Dateien in xlibc (`open`, `pread`, `pwrite`, `stat`, `opendir` …, ab 0.33.0) | `fs.file` über das POSIX-Backend. Ramdisk flüchtig, `/data` dauerhaft (ab 0.41.0, Blocktreiber); Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein `rename` |
+| `pthread.h`, `nanosleep` (ab 0.36.0) | `thread.basic`, `thread.scheduler`, `fs.async_read`, `fs.async_write`. Höchstens 16 Threads je Prozess, ab 0.48.0 auf allen CPU-Kernen; Zeitlimits bis zu einem Timer-Tick (16 ms) länger als verlangt |
 | `<xernel/ipc.h>`: Endpunkte, Call/Reply, Marken, Namensdienst | `ipc.local_socket` (eigenes Backend): Server mit Endpunkt und Empfangs-Thread unter `nhal.<name>`, Client holt und schickt Daten per Call (104 Bytes je Nachricht), Puffer 64 KiB je Richtung. `wait()` beim Client fragt im Millisekundentakt. Calls mit Frist (ab 0.38.0): Stirbt der Server, gilt die Verbindung sofort als geschlossen; Namen toter Server räumt Xernel ab. Ein Endpunkt je Prozess; höchstens 16 Server und 64 Verbindungen je Prozess |
+| Sockets in xlibc (`socket`, `connect`, `send`, `recv`, `SO_RCVTIMEO`; Netz-Server ab 0.42.0) | `net.socket_tcp` (eigenes Backend): nur Clients über IPv4; `connect` wartet, bis die Verbindung steht; `recv`/`wait` lesen mit kurzer Frist in einen Vorlesepuffer; `listen`/`accept`, `shutdown_send`, `set_nodelay` UNSUPPORTED. `net.resolve`: nur numerische IPv4-Adressen und `localhost` (kein DNS) |
+| Umgebung `XERNEL_DATA_DIR=/data` (init) | `sys.shell` (eigenes Backend): Nutzerdaten unter `/data/<app>`, Programm- und Ressourcenordner `/`; `open` UNSUPPORTED |
 | `<xernel/crashd.h>` (ab 0.35.0) | `sys.crash_report` (eigenes Backend): Berichte von crashd in `/var/crash/<app>-<pid>.txt`, ohne Stack-Abzug; überleben keinen Neustart |
 
 ## Tests in QEMU
@@ -45,16 +47,20 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 System (`cargo run --package xtask --release -- run --test --app <elf>`): das
 echte init startet Namensdienst, Dateiserver und crashd, dann die App.
 `crash_test` läuft zweimal in derselben Sitzung (Lauf 1 stürzt absichtlich ab).
+`tcp_test` spricht mit dem Echo-Server, den QEMU im Test-Netz unter
+`10.0.2.100:9` bereitstellt. Apps bekommen beim Start nur begrenzt Speicher:
+große statische Puffer (mehrere MiB) lassen den Start scheitern.
 
 ## Was noch fehlt (und warum)
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `net.*` | Der TCP/IP-Stack läuft noch in init | Netzstack-Server mit Socket-API in xlibc |
+| `net.socket_udp`, TCP-Server | Der Netz-Server kennt nur TCP-Clients | UDP-Sockets, `bind`/`listen`/`accept` in xlibc |
+| Namen auflösen (DNS) | kein DNS-Client | Resolver im Netz-Server oder in xlibc |
 | Fenster, Grafik, Audio-Ausgabe, Gamepads | keine Treiber bzw. Server | eigene große Kapitel in Xernel |
 
-Alles nur auf x86_64; aarch64 und riscv64 haben in Xernel noch keinen Timer,
-Kontextwechsel und User-Mode.
+Geprüft auf x86_64. Xernel läuft seit 0.39.0 auch auf AArch64; die
+NHAL-Toolchain für Xernel baut bisher nur x86_64.
 
 Hinweis: `printf` in xlibc kann Gleitkomma erst ab Xernel 0.37.0; davor
 werden `%f`, `%.1f` wörtlich ausgegeben. In NHAL betrifft das nur Testausgaben.

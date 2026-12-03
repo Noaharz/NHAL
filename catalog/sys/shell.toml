@@ -22,8 +22,9 @@ sources = ["backends/linux/sys/shell.c"]
 note = "/proc/self/exe, $XDG_DATA_HOME (sonst ~/.local/share), xdg-open"
 
 [platforms.xernel]
-policy = "planned"
-note = "braucht Dateien und Prozessstart in Xernel"
+policy = "native"
+sources = ["backends/xernel/sys/shell.c"]
+note = "Programm- und Ressourcenordner \"/\" (Boot-Image), Nutzerdaten unter $XERNEL_DATA_DIR (/data, dauerhaft ab Xernel 0.41); open gibt es nicht"
 
 [platforms.web]
 policy = "native"

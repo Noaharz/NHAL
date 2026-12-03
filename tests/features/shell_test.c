@@ -59,7 +59,7 @@ int main(void) {
 
     CHECK(Sh->open(NULL).code == NHAL_ERR_INVALID_ARGUMENT);
     CHECK(Sh->open("").code == NHAL_ERR_INVALID_ARGUMENT);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(NHAL_PLATFORM_XERNEL)
     CHECK(Sh->open("/etc/gibt-es-nicht").code == NHAL_ERR_UNSUPPORTED);
 #else
     CHECK(Sh->open("/gibt/es/sicher/nicht.nhal").code == NHAL_ERR_NOT_FOUND);

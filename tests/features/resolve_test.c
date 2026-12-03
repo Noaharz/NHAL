@@ -36,8 +36,12 @@ int main(void) {
 
     CHECK_OK(R->resolve("192.0.2.7", 53, 0, a, 8, &n));
     CHECK(n == 1 && a[0].family == NHAL_NET_IPV4 && a[0].bytes[0] == 192 && a[0].bytes[3] == 7 && a[0].port == 53);
+#if defined(NHAL_PLATFORM_XERNEL)
+    CHECK(R->resolve("2001:db8::5", 0, 0, a, 8, &n).code == NHAL_ERR_UNSUPPORTED); /* Xernel: nur IPv4 */
+#else
     CHECK_OK(R->resolve("2001:db8::5", 0, 0, a, 8, &n));
     CHECK(n == 1 && a[0].family == NHAL_NET_IPV6 && a[0].bytes[0] == 0x20 && a[0].bytes[15] == 5);
+#endif
 
     /* Kapazität 1: höchstens eine Adresse */
     CHECK_OK(R->resolve("localhost", 0, 0, a, 1, &n));

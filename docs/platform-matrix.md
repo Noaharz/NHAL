@@ -27,12 +27,12 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `mem.frame` – Linearer Frame-Allocator mit Marken und Reset | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
-| `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
-| `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
+| `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
-| `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | nativ | nativ | extern |
@@ -103,13 +103,13 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.resolve` auf macOS (Apple Silicon): getaddrinfo
 - `net.resolve` auf Windows: getaddrinfo aus Winsock 2
 - `net.resolve` auf Linux: getaddrinfo
-- `net.resolve` auf Xernel: wartet wie net.* auf den Netzstack-Server von Xernel
+- `net.resolve` auf Xernel: nur numerische IPv4-Adressen und localhost – Xernel hat noch keinen DNS-Client
 - `net.resolve` auf Web (WebAssembly): Ein Browser löst Namen nur beim Verbinden selbst auf (fetch, WebSocket)
 - `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
-- `net.socket_tcp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist
+- `net.socket_tcp` auf Xernel: Sockets von xlibc (Netz-Server, ab Xernel 0.42): nur Clients über IPv4; connect wartet, recv/wait lesen mit kurzer Frist vor
 - `net.socket_tcp` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)
 - `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
-- `net.socket_udp` auf Xernel: Xernel hat einen eigenen TCP/IP-Stack (noch in init); NHAL folgt, sobald die Socket-API über IPC aus init herausgezogen ist
+- `net.socket_udp` auf Xernel: Xernels Netz-Server (0.42) kennt noch kein UDP; NHAL folgt, sobald xlibc UDP-Sockets hat
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
 - `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
@@ -124,7 +124,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `sys.shell` auf macOS (Apple Silicon): NSBundle, Application Support, NSWorkspace
 - `sys.shell` auf Windows: GetModuleFileNameW, %APPDATA%, ShellExecuteW
 - `sys.shell` auf Linux: /proc/self/exe, $XDG_DATA_HOME (sonst ~/.local/share), xdg-open
-- `sys.shell` auf Xernel: braucht Dateien und Prozessstart in Xernel
+- `sys.shell` auf Xernel: Programm- und Ressourcenordner "/" (Boot-Image), Nutzerdaten unter $XERNEL_DATA_DIR (/data, dauerhaft ab Xernel 0.41); open gibt es nicht
 - `sys.shell` auf Web (WebAssembly): Ordner im virtuellen FS (flüchtig); open() nur für URLs, neuer Tab
 - `thread.basic` auf macOS (Apple Silicon): pthreads; Zeitlimit relativ (pthread_cond_timedwait_relative_np)
 - `thread.basic` auf Windows: Win32-Threads, SRWLOCK, CONDITION_VARIABLE; Namen über SetThreadDescription
