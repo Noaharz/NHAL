@@ -1,4 +1,4 @@
-// Rohe C-Schnittstelle (nhal_core.h, time.monotonic, sys.info). Layout wie in C.
+// Rohe C-Schnittstelle (nhal_core.h, time.monotonic, sys.info, fs.file, compute.tensor_basic). Layout wie in C.
 // Die gemeinsame Bibliothek heißt nhal_shared (CMake: -DNHAL_BUILD_SHARED=ON).
 using System.Runtime.InteropServices;
 
@@ -75,6 +75,61 @@ public unsafe struct SysInfoV1
 {
     public uint StructSize;
     public delegate* unmanaged[Cdecl]<SysInfoData*, Status> Get;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct FileStat
+{
+    public byte Exists;
+    public byte IsDir;
+    public ulong Size;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct DirEntry
+{
+    public nint Name;
+    public byte IsDir;
+    public ulong Size;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct FsFileV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, uint, nint*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Read;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, Status> Write;
+    public delegate* unmanaged[Cdecl]<nint, long, int, ulong*, Status> Seek;
+    public delegate* unmanaged[Cdecl]<nint, ulong*, Status> Size;
+    public delegate* unmanaged[Cdecl]<nint, Status> Sync;
+    public delegate* unmanaged[Cdecl]<byte*, FileStat*, Status> Stat;
+    public delegate* unmanaged[Cdecl]<byte*, delegate* unmanaged[Cdecl]<nint, DirEntry*, byte>, nint, Status> ListDir;
+    public delegate* unmanaged[Cdecl]<byte*, Status> MakeDir;
+    public delegate* unmanaged[Cdecl]<byte*, Status> Remove;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Tensor
+{
+    public float* Data;
+    public uint Rank;
+    public fixed uint Shape[4];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TensorBasicV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Tensor*, uint, Status> Matmul;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Tensor*, Status> Add;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Tensor*, Status> Mul;
+    public delegate* unmanaged[Cdecl]<Tensor*, float, Tensor*, Status> Scale;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Relu;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Softmax;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> SumLast;
+    public delegate* unmanaged[Cdecl]<Tensor*, ulong> ElementCount;
 }
 
 public static unsafe partial class Api

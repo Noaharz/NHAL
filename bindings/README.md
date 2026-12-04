@@ -4,7 +4,8 @@ Dünne Hüllen um die C-Schnittstelle. Sie folgen demselben Modell wie C:
 Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
 holen. Höchstens ein aktiver Kontext pro Prozess.
 
-Abgedeckt sind bisher der Kern, `time.monotonic` und `sys.info`. Weitere
+Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `fs.file`
+(Dateien und Ordner) und `compute.tensor_basic` (float32-Tensoren). Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 
@@ -41,4 +42,5 @@ var t = ctx.Clock!.NowNs;
 
 ## Geprüft
 
-macOS (arm64): beide Testprogramme grün. Linux, Windows und Web noch nicht.
+Beide Testprogramme laufen in der CI (Job `bindings`) auf macOS, Linux und
+Windows, mit dem kleinen Manifest `bindings/nhal.toml`. Web noch nicht.

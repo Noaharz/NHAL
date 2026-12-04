@@ -130,3 +130,76 @@ pub struct nhal_sys_info_v1 {
     pub struct_size: u32,
     pub get: unsafe extern "C" fn(*mut nhal_sys_info_data) -> nhal_status,
 }
+
+/* fs.file v1 */
+#[repr(C)]
+pub struct nhal_file {
+    _private: [u8; 0],
+}
+
+pub const NHAL_FILE_READ: u32 = 1 << 0;
+pub const NHAL_FILE_WRITE: u32 = 1 << 1;
+pub const NHAL_FILE_CREATE: u32 = 1 << 2;
+pub const NHAL_FILE_TRUNCATE: u32 = 1 << 3;
+pub const NHAL_FILE_APPEND: u32 = 1 << 4;
+pub const NHAL_FILE_EXCLUSIVE: u32 = 1 << 5;
+
+pub type nhal_seek_origin = c_int;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct nhal_file_stat {
+    pub exists: bool,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[repr(C)]
+pub struct nhal_dir_entry {
+    pub name: *const c_char,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub type nhal_dir_fn = unsafe extern "C" fn(user: *mut c_void, entry: *const nhal_dir_entry) -> bool;
+
+#[repr(C)]
+pub struct nhal_fs_file_v1 {
+    pub struct_size: u32,
+    pub open: unsafe extern "C" fn(*const c_char, u32, *mut *mut nhal_file) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_file),
+    pub read: unsafe extern "C" fn(*mut nhal_file, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub write: unsafe extern "C" fn(*mut nhal_file, *const c_void, usize) -> nhal_status,
+    pub seek: unsafe extern "C" fn(*mut nhal_file, i64, nhal_seek_origin, *mut u64) -> nhal_status,
+    pub size: unsafe extern "C" fn(*mut nhal_file, *mut u64) -> nhal_status,
+    pub sync: unsafe extern "C" fn(*mut nhal_file) -> nhal_status,
+    pub stat: unsafe extern "C" fn(*const c_char, *mut nhal_file_stat) -> nhal_status,
+    pub list_dir: unsafe extern "C" fn(*const c_char, nhal_dir_fn, *mut c_void) -> nhal_status,
+    pub make_dir: unsafe extern "C" fn(*const c_char) -> nhal_status,
+    pub remove: unsafe extern "C" fn(*const c_char) -> nhal_status,
+}
+
+/* compute.tensor_basic v1 */
+pub const NHAL_TENSOR_MAX_RANK: usize = 4;
+pub const NHAL_TENSOR_TRANSPOSE_A: u32 = 1 << 0;
+pub const NHAL_TENSOR_TRANSPOSE_B: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct nhal_tensor {
+    pub data: *mut f32,
+    pub rank: u32,
+    pub shape: [u32; NHAL_TENSOR_MAX_RANK],
+}
+
+#[repr(C)]
+pub struct nhal_compute_tensor_basic_v1 {
+    pub struct_size: u32,
+    pub matmul: unsafe extern "C" fn(*const nhal_tensor, *const nhal_tensor, *mut nhal_tensor, u32) -> nhal_status,
+    pub add: unsafe extern "C" fn(*const nhal_tensor, *const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub mul: unsafe extern "C" fn(*const nhal_tensor, *const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub scale: unsafe extern "C" fn(*const nhal_tensor, f32, *mut nhal_tensor) -> nhal_status,
+    pub relu: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub softmax: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub sum_last: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub element_count: unsafe extern "C" fn(*const nhal_tensor) -> u64,
+}

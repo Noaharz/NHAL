@@ -5,8 +5,9 @@
 //! Feature, kommt ein [`Error`] mit dem Grund. Es gibt höchstens einen
 //! aktiven Kontext pro Prozess (sonst `Code::Busy`).
 //!
-//! Abgedeckt sind der Kern, `time.monotonic` und `sys.info`; weitere
-//! Features folgen demselben Muster ([`Feature`] + sichere Hülle).
+//! Abgedeckt sind der Kern, `time.monotonic`, `sys.info`, `fs.file` und
+//! `compute.tensor_basic`; weitere Features folgen demselben Muster
+//! ([`Feature`] + sichere Hülle).
 
 pub mod sys;
 
@@ -266,4 +267,278 @@ pub struct SystemInfo {
     pub memory_is_estimate: bool,
     pub page_size: u32,
     pub cache_line: u32,
+}
+
+/* ── fs.file ────────────────────────────────────────────────────────────── */
+
+pub struct FsFile;
+impl Feature for FsFile {
+    const NAME: &'static str = "fs.file";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_fs_file_v1;
+}
+
+/// Öffnen wie `NHAL_FILE_*` (kombinierbar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFlags(pub u32);
+impl OpenFlags {
+    pub const READ: OpenFlags = OpenFlags(sys::NHAL_FILE_READ);
+    pub const WRITE: OpenFlags = OpenFlags(sys::NHAL_FILE_WRITE);
+    pub const CREATE: OpenFlags = OpenFlags(sys::NHAL_FILE_CREATE);
+    pub const TRUNCATE: OpenFlags = OpenFlags(sys::NHAL_FILE_TRUNCATE);
+    pub const APPEND: OpenFlags = OpenFlags(sys::NHAL_FILE_APPEND);
+    pub const EXCLUSIVE: OpenFlags = OpenFlags(sys::NHAL_FILE_EXCLUSIVE);
+}
+impl std::ops::BitOr for OpenFlags {
+    type Output = OpenFlags;
+    fn bitor(self, o: OpenFlags) -> OpenFlags {
+        OpenFlags(self.0 | o.0)
+    }
+}
+
+/// Bezugspunkt für `File::seek`.
+#[derive(Clone, Copy, Debug)]
+pub enum SeekFrom {
+    Start(i64),
+    Current(i64),
+    End(i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+fn c_path(path: &str) -> Result<std::ffi::CString, Error> {
+    std::ffi::CString::new(path).map_err(|_| Error {
+        code: Code::InvalidArgument,
+        feature: Some(FsFile::NAME.to_string()),
+        reason: "Pfad enthält ein Nullbyte".to_string(),
+    })
+}
+
+/// Dateien und Ordner aus fs.file; gültig, solange der Kontext lebt.
+#[derive(Clone, Copy)]
+pub struct Files<'a> {
+    table: &'a sys::nhal_fs_file_v1,
+}
+
+impl<'a> Files<'a> {
+    pub fn open(&self, path: &str, flags: OpenFlags) -> Result<File<'a>, Error> {
+        let p = c_path(path)?;
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.open)(p.as_ptr(), flags.0, &mut raw) })?;
+        Ok(File { table: self.table, raw })
+    }
+
+    /// Ganze Datei lesen.
+    pub fn read_all(&self, path: &str) -> Result<Vec<u8>, Error> {
+        let mut f = self.open(path, OpenFlags::READ)?;
+        let mut out = vec![0u8; f.size()? as usize];
+        let mut have = 0;
+        while have < out.len() {
+            let n = f.read(&mut out[have..])?;
+            if n == 0 {
+                break;
+            }
+            have += n;
+        }
+        out.truncate(have);
+        Ok(out)
+    }
+
+    /// Datei anlegen bzw. ersetzen.
+    pub fn write_all(&self, path: &str, data: &[u8]) -> Result<(), Error> {
+        let mut f = self.open(path, OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE)?;
+        f.write(data)
+    }
+
+    /// Gibt es den Pfad nicht, ist das kein Fehler (`exists == false`).
+    pub fn stat(&self, path: &str) -> Result<sys::nhal_file_stat, Error> {
+        let p = c_path(path)?;
+        let mut st = sys::nhal_file_stat::default();
+        check(unsafe { (self.table.stat)(p.as_ptr(), &mut st) })?;
+        Ok(st)
+    }
+
+    pub fn list_dir(&self, path: &str) -> Result<Vec<DirEntry>, Error> {
+        unsafe extern "C" fn collect(user: *mut std::os::raw::c_void, e: *const sys::nhal_dir_entry) -> bool {
+            let v = unsafe { &mut *(user as *mut Vec<DirEntry>) };
+            let e = unsafe { &*e };
+            v.push(DirEntry { name: text(e.name), is_dir: e.is_dir, size: e.size });
+            true
+        }
+        let p = c_path(path)?;
+        let mut v: Vec<DirEntry> = Vec::new();
+        check(unsafe { (self.table.list_dir)(p.as_ptr(), collect, &mut v as *mut _ as *mut _) })?;
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(v)
+    }
+
+    pub fn make_dir(&self, path: &str) -> Result<(), Error> {
+        let p = c_path(path)?;
+        check(unsafe { (self.table.make_dir)(p.as_ptr()) })
+    }
+
+    pub fn remove(&self, path: &str) -> Result<(), Error> {
+        let p = c_path(path)?;
+        check(unsafe { (self.table.remove)(p.as_ptr()) })
+    }
+}
+
+/// Offene Datei; `Drop` schließt sie.
+pub struct File<'a> {
+    table: &'a sys::nhal_fs_file_v1,
+    raw: *mut sys::nhal_file,
+}
+
+impl File<'_> {
+    /// Liest bis zu `buf.len()` Bytes; 0 = Ende.
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let mut done = 0usize;
+        check(unsafe { (self.table.read)(self.raw, buf.as_mut_ptr().cast(), buf.len(), &mut done) })?;
+        Ok(done)
+    }
+    pub fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        check(unsafe { (self.table.write)(self.raw, data.as_ptr().cast(), data.len()) })
+    }
+    pub fn seek(&mut self, to: SeekFrom) -> Result<u64, Error> {
+        let (off, origin) = match to {
+            SeekFrom::Start(o) => (o, 0),
+            SeekFrom::Current(o) => (o, 1),
+            SeekFrom::End(o) => (o, 2),
+        };
+        let mut pos = 0u64;
+        check(unsafe { (self.table.seek)(self.raw, off, origin, &mut pos) })?;
+        Ok(pos)
+    }
+    pub fn size(&mut self) -> Result<u64, Error> {
+        let mut s = 0u64;
+        check(unsafe { (self.table.size)(self.raw, &mut s) })?;
+        Ok(s)
+    }
+    pub fn sync(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.sync)(self.raw) })
+    }
+}
+
+impl Drop for File<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── compute.tensor_basic ───────────────────────────────────────────────── */
+
+pub struct TensorBasic;
+impl Feature for TensorBasic {
+    const NAME: &'static str = "compute.tensor_basic";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_compute_tensor_basic_v1;
+}
+
+/// float32-Tensor mit eigener Form (Rang 1–4), dicht und zeilenweise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tensor {
+    pub shape: Vec<u32>,
+    pub data: Vec<f32>,
+}
+
+impl Tensor {
+    pub fn new(shape: &[u32], data: Vec<f32>) -> Tensor {
+        Tensor { shape: shape.to_vec(), data }
+    }
+    pub fn zeros(shape: &[u32]) -> Tensor {
+        let n = shape.iter().map(|&s| s as usize).product();
+        Tensor { shape: shape.to_vec(), data: vec![0.0; n] }
+    }
+    fn raw(&self) -> sys::nhal_tensor {
+        let mut shape = [0u32; sys::NHAL_TENSOR_MAX_RANK];
+        for (i, s) in self.shape.iter().take(sys::NHAL_TENSOR_MAX_RANK).enumerate() {
+            shape[i] = *s;
+        }
+        sys::nhal_tensor { data: self.data.as_ptr() as *mut f32, rank: self.shape.len() as u32, shape }
+    }
+    fn raw_mut(&mut self) -> sys::nhal_tensor {
+        let mut r = self.raw();
+        r.data = self.data.as_mut_ptr();
+        r
+    }
+}
+
+/// Rechenarten aus compute.tensor_basic; das Ergebnis ist ein neuer Tensor.
+#[derive(Clone, Copy)]
+pub struct Tensors<'a> {
+    table: &'a sys::nhal_compute_tensor_basic_v1,
+}
+
+impl Tensors<'_> {
+    pub fn matmul(&self, a: &Tensor, b: &Tensor, transpose_a: bool, transpose_b: bool) -> Result<Tensor, Error> {
+        let m = if transpose_a { a.shape.get(1) } else { a.shape.first() }.copied().unwrap_or(0);
+        let n = if transpose_b { b.shape.first() } else { b.shape.get(1) }.copied().unwrap_or(0);
+        let mut out = Tensor::zeros(&[m, n]);
+        let flags = (if transpose_a { sys::NHAL_TENSOR_TRANSPOSE_A } else { 0 })
+            | (if transpose_b { sys::NHAL_TENSOR_TRANSPOSE_B } else { 0 });
+        let (ra, rb, mut ro) = (a.raw(), b.raw(), out.raw_mut());
+        check(unsafe { (self.table.matmul)(&ra, &rb, &mut ro, flags) })?;
+        Ok(out)
+    }
+    fn binary(
+        &self,
+        f: unsafe extern "C" fn(*const sys::nhal_tensor, *const sys::nhal_tensor, *mut sys::nhal_tensor) -> sys::nhal_status,
+        a: &Tensor,
+        b: &Tensor,
+    ) -> Result<Tensor, Error> {
+        let mut out = Tensor::zeros(&a.shape);
+        let (ra, rb, mut ro) = (a.raw(), b.raw(), out.raw_mut());
+        check(unsafe { f(&ra, &rb, &mut ro) })?;
+        Ok(out)
+    }
+    fn unary(
+        &self,
+        f: unsafe extern "C" fn(*const sys::nhal_tensor, *mut sys::nhal_tensor) -> sys::nhal_status,
+        a: &Tensor,
+        shape: &[u32],
+    ) -> Result<Tensor, Error> {
+        let mut out = Tensor::zeros(shape);
+        let (ra, mut ro) = (a.raw(), out.raw_mut());
+        check(unsafe { f(&ra, &mut ro) })?;
+        Ok(out)
+    }
+    pub fn add(&self, a: &Tensor, b: &Tensor) -> Result<Tensor, Error> {
+        self.binary(self.table.add, a, b)
+    }
+    pub fn mul(&self, a: &Tensor, b: &Tensor) -> Result<Tensor, Error> {
+        self.binary(self.table.mul, a, b)
+    }
+    pub fn scale(&self, a: &Tensor, factor: f32) -> Result<Tensor, Error> {
+        let mut out = Tensor::zeros(&a.shape);
+        let (ra, mut ro) = (a.raw(), out.raw_mut());
+        check(unsafe { (self.table.scale)(&ra, factor, &mut ro) })?;
+        Ok(out)
+    }
+    pub fn relu(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.unary(self.table.relu, a, &a.shape)
+    }
+    pub fn softmax(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.unary(self.table.softmax, a, &a.shape)
+    }
+    /// Summe über die letzte Achse.
+    pub fn sum_last(&self, a: &Tensor) -> Result<Tensor, Error> {
+        let shape: Vec<u32> = if a.shape.len() > 1 { a.shape[..a.shape.len() - 1].to_vec() } else { vec![1] };
+        self.unary(self.table.sum_last, a, &shape)
+    }
+}
+
+impl Context {
+    /// Dateien aus fs.file, falls aktiv.
+    pub fn files(&self) -> Option<Files<'_>> {
+        self.table::<FsFile>().map(|t| Files { table: t })
+    }
+    /// Tensor-Rechenarten aus compute.tensor_basic, falls aktiv.
+    pub fn tensors(&self) -> Option<Tensors<'_>> {
+        self.table::<TensorBasic>().map(|t| Tensors { table: t })
+    }
 }

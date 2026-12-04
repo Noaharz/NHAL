@@ -1,6 +1,6 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
-use nhal::{Code, Context, Request, SysInfo, TimeMonotonic};
+use nhal::{Code, Context, FsFile, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic, TimeMonotonic};
 
 #[test]
 fn context_features_and_errors() {
@@ -16,6 +16,8 @@ fn context_features_and_errors() {
     let ctx = Context::new(&[
         Request::required::<TimeMonotonic>(),
         Request::optional::<SysInfo>(),
+        Request::optional::<FsFile>(),
+        Request::optional::<TensorBasic>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -38,6 +40,43 @@ fn context_features_and_errors() {
         let si = si.expect("sys.info liefert Daten");
         assert!(!si.os_name.is_empty() && si.logical_cores >= 1 && si.memory_bytes > 0);
         println!("{} {} {}, {} Kerne", si.os_name, si.os_version, si.arch, si.logical_cores);
+    }
+    if let Some(fs) = ctx.files() {
+        let dir = std::env::temp_dir().join(format!("nhal-rust-{}", std::process::id()));
+        let dir = dir.to_str().unwrap().to_string();
+        fs.make_dir(&dir).expect("Ordner anlegen");
+        let file = format!("{dir}/daten.bin");
+        fs.write_all(&file, b"Hallo aus Rust").expect("schreiben");
+        assert_eq!(fs.read_all(&file).unwrap(), b"Hallo aus Rust");
+        let st = fs.stat(&file).unwrap();
+        assert!(st.exists && !st.is_dir && st.size == 14);
+        let mut f = fs.open(&file, OpenFlags::READ | OpenFlags::WRITE).unwrap();
+        assert_eq!(f.seek(SeekFrom::Start(6)).unwrap(), 6);
+        let mut buf = [0u8; 3];
+        assert_eq!(f.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"aus");
+        drop(f);
+        let names: Vec<String> = fs.list_dir(&dir).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, vec!["daten.bin".to_string()]);
+        assert_eq!(fs.open(&format!("{dir}/fehlt"), OpenFlags::READ).err().unwrap().code, Code::NotFound);
+        fs.remove(&file).unwrap();
+        fs.remove(&dir).unwrap();
+        assert!(!fs.stat(&dir).unwrap().exists);
+        println!("fs.file: schreiben, lesen, seek, stat, list_dir, remove");
+    }
+    if let Some(t) = ctx.tensors() {
+        let a = Tensor::new(&[2, 3], vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let b = Tensor::new(&[3, 2], vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let c = t.matmul(&a, &b, false, false).unwrap();
+        assert_eq!(c, Tensor::new(&[2, 2], vec![4.0, 5.0, 10.0, 11.0]));
+        let bias = Tensor::new(&[2], vec![-4.0, -6.0]);
+        let r = t.relu(&t.add(&c, &bias).unwrap()).unwrap();
+        assert_eq!(r.data, vec![0.0, 0.0, 6.0, 5.0]);
+        let s = t.softmax(&Tensor::new(&[2], vec![0.0, 0.0])).unwrap();
+        assert!((s.data[0] - 0.5).abs() < 1e-6);
+        assert_eq!(t.sum_last(&a).unwrap(), Tensor::new(&[2], vec![6.0, 15.0]));
+        assert_eq!(t.matmul(&a, &a, false, false).err().unwrap().code, Code::InvalidArgument);
+        println!("compute.tensor_basic: matmul, add, relu, softmax, sum_last");
     }
     drop(ctx);
 
