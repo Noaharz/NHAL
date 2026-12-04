@@ -16,6 +16,8 @@
 #define MAX_WINDOWS 32u
 #define MAX_SCROLL 64u
 #define TEXT_MAX 512u
+#define MAX_TREE_STATES 256u
+#define MAX_TREE_DEPTH 16u
 
 typedef struct win_rect {
     uint32_t id;
@@ -28,6 +30,20 @@ typedef struct scroll_state {
     float offset;  /* Pixel nach unten */
     float content; /* Höhe des Inhalts im letzten Frame */
 } scroll_state;
+
+typedef struct tree_state {
+    uint32_t id;
+    bool open;
+} tree_state;
+
+typedef struct table_state {
+    bool on;
+    int cols, col;
+    float x[NHAL_UI_TABLE_MAX_COLUMNS + 1]; /* Spaltengrenzen */
+    float top, row_top, row_bottom;
+    float saved_x, saved_w;
+    nhal_gfx2d_rect saved_clip;
+} table_state;
 
 struct nhal_ui {
     const nhal_gfx2d_batch_v1* g;
@@ -59,6 +75,11 @@ struct nhal_ui {
     float content_x, content_w, cy;
     bool same;
     nhal_gfx2d_rect last;
+
+    tree_state trees[MAX_TREE_STATES];
+    uint32_t tree_stack[MAX_TREE_DEPTH];
+    uint32_t tree_depth;
+    table_state table;
 };
 
 static const nhal_allocator* g_alloc;
@@ -162,7 +183,11 @@ static uint32_t frame_color(const nhal_ui* ui, uint32_t id, bool hover) {
     return hover ? ui->st.frame_hover : ui->st.frame;
 }
 
-static uint32_t widget_id(const nhal_ui* ui, const char* label) { return hash(label, ui->win_id * 2654435761u); }
+/* Innerhalb eines Baums hängt die ID vom Elternknoten ab. */
+static uint32_t widget_id(const nhal_ui* ui, const char* label) {
+    const uint32_t parent = ui->tree_depth ? ui->tree_stack[ui->tree_depth - 1u] : 0u;
+    return hash(label, ui->win_id * 2654435761u ^ parent);
+}
 
 /* ── Stil, Anlegen ─────────────────────────────────────────────────────── */
 
@@ -225,6 +250,8 @@ static void root_area(nhal_ui* ui) {
     ui->content_w = ui->in.width - 2.0f * ui->st.padding;
     ui->cy = ui->st.padding;
     ui->same = false;
+    ui->tree_depth = 0;
+    ui->table.on = false;
 }
 
 static void ui_begin_frame(nhal_ui* ui, const nhal_ui_input* in) {
@@ -302,6 +329,8 @@ static void ui_window_begin(nhal_ui* ui, const char* title, nhal_gfx2d_rect* rec
     sc->offset = clampf(sc->offset, 0.0f, sc->content > body.h ? sc->content - body.h : 0.0f);
     ui->win_scroll = sc;
     const bool has_bar = sc->content > body.h;
+    ui->tree_depth = 0;
+    ui->table.on = false;
     ui->content_x = rect->x + ui->st.padding;
     ui->content_w = rect->w - 2.0f * ui->st.padding - (has_bar ? 2.0f * (float)ui->st.scale + ui->st.spacing : 0.0f);
     ui->cy = rect->y + th + ui->st.padding - sc->offset;
@@ -586,6 +615,155 @@ static bool ui_listbox(nhal_ui* ui, const char* label, const char* const* items,
     return changed;
 }
 
+/* ── Bäume ──────────────────────────────────────────────────────────── */
+
+static tree_state* tree_of(nhal_ui* ui, uint32_t id, bool default_open) {
+    tree_state* free_slot = NULL;
+    for (uint32_t i = 0; i < MAX_TREE_STATES; ++i) {
+        if (ui->trees[i].id == id) return &ui->trees[i];
+        if (!ui->trees[i].id && !free_slot) free_slot = &ui->trees[i];
+    }
+    if (!free_slot) free_slot = &ui->trees[id % MAX_TREE_STATES]; /* voll: einen verdrängen */
+    free_slot->id = id;
+    free_slot->open = default_open;
+    return free_slot;
+}
+
+static float tree_indent(const nhal_ui* ui) { return ui->glyph_h; }
+
+static bool ui_tree_node(nhal_ui* ui, const char* label, uint32_t flags) {
+    if (!ui) return false;
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    tree_state* t = tree_of(ui, id, (flags & NHAL_UI_TREE_DEFAULT_OPEN) != 0);
+    const nhal_gfx2d_rect r = place(ui, ui->content_w, ui->row);
+    const bool hover = hovered(ui, &r);
+    if (clicked(ui, id, hover)) t->open = !t->open;
+    if (hover || ui->active == id) fill(ui, r, frame_color(ui, id, hover));
+    /* Pfeil als Quadrat bzw. Balken: zu = ausgefülltes Kästchen, offen = flacher Balken */
+    const float s = (float)ui->st.scale, m = ui->glyph_h * 0.5f;
+    const float mx = r.x + ui->st.padding * 0.5f, my = r.y + (r.h - m) * 0.5f;
+    if (t->open) fill(ui, (nhal_gfx2d_rect){ mx, my + m * 0.5f - s * 0.5f, m, s }, ui->st.text);
+    else {
+        fill(ui, (nhal_gfx2d_rect){ mx, my + m * 0.5f - s * 0.5f, m, s }, ui->st.text);
+        fill(ui, (nhal_gfx2d_rect){ mx + m * 0.5f - s * 0.5f, my, s, m }, ui->st.text);
+    }
+    text_at(ui, mx + m + ui->st.padding * 0.5f, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    if (t->open) {
+        if (ui->tree_depth < MAX_TREE_DEPTH) ui->tree_stack[ui->tree_depth] = id;
+        ++ui->tree_depth;
+        ui->content_x += tree_indent(ui);
+        ui->content_w -= tree_indent(ui);
+    }
+    return t->open;
+}
+
+static void ui_tree_pop(nhal_ui* ui) {
+    if (!ui || !ui->tree_depth) return;
+    --ui->tree_depth;
+    ui->content_x -= tree_indent(ui);
+    ui->content_w += tree_indent(ui);
+}
+
+static bool ui_selectable(nhal_ui* ui, const char* label, bool selected) {
+    if (!ui) return false;
+    char buf[TEXT_MAX];
+    const char* shown = visible(label, buf, sizeof buf);
+    const uint32_t id = widget_id(ui, label);
+    const nhal_gfx2d_rect r = place(ui, ui->content_w, ui->row);
+    const bool hover = hovered(ui, &r);
+    const bool hit = clicked(ui, id, hover);
+    if (selected) fill(ui, r, ui->st.accent);
+    else if (hover || ui->active == id) fill(ui, r, frame_color(ui, id, hover));
+    text_at(ui, r.x + ui->st.padding * 0.5f, r.y + ui->st.padding * 0.5f, ui->st.text, shown);
+    return hit;
+}
+
+/* ── Tabellen ─────────────────────────────────────────────────────────── */
+
+static void ui_table_begin(nhal_ui* ui, const char* label, int columns, const float* widths) {
+    (void)label;
+    if (!ui || ui->table.on || columns < 1 || columns > NHAL_UI_TABLE_MAX_COLUMNS) return;
+    table_state* t = &ui->table;
+    float fixed = 0.0f;
+    int flexible = 0;
+    for (int i = 0; i < columns; ++i) {
+        const float w = widths ? widths[i] : 0.0f;
+        if (w > 0.0f) fixed += w;
+        else ++flexible;
+    }
+    const float rest = ui->content_w > fixed ? ui->content_w - fixed : 0.0f;
+    t->x[0] = ui->content_x;
+    for (int i = 0; i < columns; ++i) {
+        const float w = widths && widths[i] > 0.0f ? widths[i] : rest / (float)(flexible ? flexible : 1);
+        t->x[i + 1] = t->x[i] + w;
+    }
+    t->cols = columns;
+    t->col = -1;
+    t->saved_x = ui->content_x;
+    t->saved_w = ui->content_w;
+    t->saved_clip = ui->clip;
+    t->top = t->row_top = t->row_bottom = ui->cy;
+    t->on = true;
+    ui->same = false;
+}
+
+static void ui_table_next_column(nhal_ui* ui) {
+    if (!ui || !ui->table.on) return;
+    table_state* t = &ui->table;
+    if (t->col >= 0 && ui->cy > t->row_bottom) t->row_bottom = ui->cy;
+    if (t->col + 1 >= t->cols) { /* neue Zeile mit Trennlinie */
+        ui->g->set_clip(ui->b, &t->saved_clip);
+        const float s = (float)ui->st.scale * 0.5f > 1.0f ? (float)ui->st.scale * 0.5f : 1.0f;
+        fill(ui, (nhal_gfx2d_rect){ t->x[0], t->row_bottom - ui->st.spacing * 0.5f - s * 0.5f, t->x[t->cols] - t->x[0], s },
+             ui->st.border);
+        t->row_top = t->row_bottom;
+        t->col = 0;
+    } else {
+        ++t->col;
+    }
+    ui->content_x = t->x[t->col] + ui->st.padding * 0.5f;
+    ui->content_w = t->x[t->col + 1] - t->x[t->col] - ui->st.padding;
+    /* Zelle auf ihre Spalte beschneiden (Linien zeichnet die Tabelle ohne diese Grenze) */
+    const nhal_gfx2d_rect col = { t->x[t->col], t->saved_clip.y, t->x[t->col + 1] - t->x[t->col], t->saved_clip.h };
+    ui->clip = intersect(col, t->saved_clip);
+    ui->g->set_clip(ui->b, &ui->clip);
+    ui->cy = t->row_top;
+    ui->same = false;
+}
+
+static void ui_table_header(nhal_ui* ui, const char* const* names) {
+    if (!ui || !ui->table.on) return;
+    table_state* t = &ui->table;
+    for (int c = 0; c < t->cols; ++c) {
+        ui_table_next_column(ui);
+        const nhal_gfx2d_rect cell = { t->x[t->col], t->row_top, t->x[t->col + 1] - t->x[t->col], ui->row };
+        fill(ui, cell, ui->st.title_bg);
+        place(ui, ui->content_w, ui->row);
+        if (names && names[c]) text_at(ui, ui->content_x, t->row_top + ui->st.padding * 0.5f, ui->st.text, names[c]);
+    }
+    t->col = t->cols - 1; /* die nächste Zelle beginnt eine neue Zeile */
+}
+
+static void ui_table_end(nhal_ui* ui) {
+    if (!ui || !ui->table.on) return;
+    table_state* t = &ui->table;
+    if (t->col >= 0 && ui->cy > t->row_bottom) t->row_bottom = ui->cy;
+    ui->clip = t->saved_clip;
+    ui->g->set_clip(ui->b, &ui->clip);
+    const float s = (float)ui->st.scale * 0.5f > 1.0f ? (float)ui->st.scale * 0.5f : 1.0f;
+    const float h = t->row_bottom - ui->st.spacing - t->top;
+    for (int c = 1; c < t->cols && h > 0.0f; ++c)
+        fill(ui, (nhal_gfx2d_rect){ t->x[c] - s * 0.5f, t->top, s, h }, ui->st.border);
+    ui->content_x = t->saved_x;
+    ui->content_w = t->saved_w;
+    ui->cy = t->row_bottom;
+    ui->same = false;
+    ui->last = (nhal_gfx2d_rect){ t->x[0], t->top, t->x[t->cols] - t->x[0], h > 0.0f ? h : 0.0f };
+    t->on = false;
+}
+
 static nhal_gfx2d_rect ui_last_item(const nhal_ui* ui) {
     nhal_gfx2d_rect r = { 0, 0, 0, 0 };
     return ui ? ui->last : r;
@@ -607,6 +785,8 @@ static const nhal_ui_basic_v1 table = {
     ui_window_begin, ui_window_end,
     ui_label, ui_button, ui_checkbox, ui_radio, ui_slider, ui_text_input, ui_progress, ui_separator, ui_same_line,
     ui_last_item, ui_listbox,
+    ui_tree_node, ui_tree_pop, ui_selectable,
+    ui_table_begin, ui_table_header, ui_table_next_column, ui_table_end,
 };
 
 const nhal_feature_impl nhal_impl_ui_basic = { 1u, feature_init, feature_shutdown, &table };

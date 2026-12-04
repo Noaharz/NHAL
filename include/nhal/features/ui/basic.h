@@ -80,6 +80,8 @@ typedef struct nhal_ui_desc {
 } nhal_ui_desc;
 
 enum { NHAL_UI_WINDOW_NO_MOVE = 1u << 0, NHAL_UI_WINDOW_NO_TITLE = 1u << 1 };
+enum { NHAL_UI_TREE_DEFAULT_OPEN = 1u << 0 }; /* beim ersten Erscheinen offen */
+#define NHAL_UI_TABLE_MAX_COLUMNS 16
 
 typedef struct nhal_ui_basic_v1 {
     uint32_t struct_size;
@@ -118,6 +120,26 @@ typedef struct nhal_ui_basic_v1 {
     /* Liste mit rows sichtbaren Zeilen, scrollt mit dem Mausrad; Klick wählt.
      * *selected: Index oder −1. true = Auswahl geändert. */
     bool (*listbox)(nhal_ui* ui, const char* label, const char* const* items, int count, int* selected, int rows);
+
+    /* ── Bäume, Tabellen, auswählbare Zeilen (hinten angefügt) ──────────── */
+    /* Aufklappbarer Knoten über die ganze Breite; Klick klappt um, der Zustand
+     * bleibt über die Frames. true = offen: Dann folgen die eingerückten Kinder
+     * und danach tree_pop(). IDs der Kinder hängen vom Elternknoten ab, gleiche
+     * Namen in verschiedenen Ästen stören sich also nicht. Bis 16 Ebenen. */
+    bool (*tree_node)(nhal_ui* ui, const char* label, uint32_t flags);
+    void (*tree_pop)(nhal_ui* ui);
+    /* Zeile über die ganze Breite (in Tabellen: der Zelle), hervorgehoben,
+     * wenn selected. true = angeklickt; die Auswahl verwaltet die App. */
+    bool (*selectable)(nhal_ui* ui, const char* label, bool selected);
+    /* Tabelle mit columns Spalten (1–NHAL_UI_TABLE_MAX_COLUMNS). widths: Pixel
+     * je Spalte, 0 = Rest gleich verteilt; NULL = alle gleich breit. Jede Zelle
+     * beginnt mit table_next_column(); nach der letzten Spalte folgt eine neue
+     * Zeile, so hoch wie ihre höchste Zelle. Keine verschachtelten Tabellen. */
+    void (*table_begin)(nhal_ui* ui, const char* label, int columns, const float* widths);
+    /* Kopfzeile aus columns Namen (füllt eine ganze Zeile). */
+    void (*table_header)(nhal_ui* ui, const char* const* names);
+    void (*table_next_column)(nhal_ui* ui);
+    void (*table_end)(nhal_ui* ui);
 } nhal_ui_basic_v1;
 
 static inline const nhal_ui_basic_v1* nhal_get_ui_basic_v1(const nhal_context* ctx) {

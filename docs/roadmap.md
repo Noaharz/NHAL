@@ -47,8 +47,9 @@
    ✅ `ui.basic`: eigenes Immediate-Mode-Toolkit auf `gfx2d.batch` (Fenster
    zum Ziehen, Text, Button, Checkbox, Radio, Slider, Textfeld mit UTF-8,
    Fortschritt, Trennlinie, `same_line`, Auswahlliste, Scrollen von Fenstern
-   und Listen mit dem Mausrad); Eingaben reicht die App pro Frame herein.
-   Offen: TrueType-Rasterung, Tabellen, Baumansichten.
+   und Listen mit dem Mausrad, Baumknoten, auswählbare Zeilen, Tabellen mit
+   Kopfzeile und festen oder verteilten Spalten); Eingaben reicht die App pro
+   Frame herein. Offen: TrueType-Rasterung.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

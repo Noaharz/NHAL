@@ -1,7 +1,7 @@
 id = "ui.basic"
 version = 1
 status = "experimental"
-summary = "Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt"
+summary = "Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt, Listen, Bäume, Tabellen"
 requires = ["gfx2d.batch"]
 
 [platforms.macos]

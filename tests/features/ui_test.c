@@ -2,7 +2,8 @@
  * ui.basic: Eingaben über mehrere Frames – Button (Drücken, Loslassen),
  * Checkbox, Radio, Slider (Ziehen), Textfeld (Fokus, Tippen mit Umlaut,
  * Rücktaste, Pfeiltasten, Enter), Fenster ziehen, want_mouse/want_keyboard,
- * Klick durch ein oberes Fenster. Zum Schluss wird gezeichnet und
+ * Klick durch ein oberes Fenster; Baum (Aufklappen, Einrücken, IDs je Ast),
+ * auswählbare Zeilen und Tabelle (Spalten, Zeilenhöhe). Zum Schluss wird gezeichnet und
  * pixelweise geprüft (Fensterhintergrund, Haken der Checkbox, leerer Rand).
  *
  * Zustandsmaschine wie gfx2d_test, weil im Browser Gerät und Lesen erst in
@@ -54,6 +55,52 @@ static float g_wheel;
 static const char* const k_items[8] = { "Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs", "Sieben", "Acht" };
 
 /* Rechtecke der Widgets aus dem letzten Frame */
+/* Ansicht 1: Baum und Tabelle */
+static int g_view;
+static bool g_open_root, g_open_sub;
+static int g_sel = -1, g_row_sel = -1;
+static nhal_gfx2d_rect r_root, r_leaf, r_sub, r_deep, r_cell[2][3], r_table;
+static const char* const k_cols[3] = { "Name", "Größe", "Typ" };
+
+static void run_data(void) {
+    U->window_begin(g_ui, "Daten", &g_win, 0);
+    g_open_root = U->tree_node(g_ui, "Ordner", 0);
+    r_root = U->last_item(g_ui);
+    if (g_open_root) {
+        if (U->selectable(g_ui, "Datei A", g_sel == 0)) g_sel = 0;
+        r_leaf = U->last_item(g_ui);
+        g_open_sub = U->tree_node(g_ui, "Unter", NHAL_UI_TREE_DEFAULT_OPEN);
+        r_sub = U->last_item(g_ui);
+        if (g_open_sub) {
+            if (U->selectable(g_ui, "Datei A", g_sel == 1)) g_sel = 1; /* gleicher Name, anderer Ast */
+            r_deep = U->last_item(g_ui);
+            U->tree_pop(g_ui);
+        }
+        U->tree_pop(g_ui);
+    }
+    const float widths[3] = { 0.0f, 60.0f, 0.0f };
+    U->table_begin(g_ui, "Tabelle", 3, widths);
+    U->table_header(g_ui, k_cols);
+    static const char* const names[2] = { "a.txt##r0", "b.png##r1" };
+    static const char* const sizes[2] = { "12", "3400" };
+    for (int r = 0; r < 2; ++r) {
+        U->table_next_column(g_ui);
+        if (U->selectable(g_ui, names[r], g_row_sel == r)) g_row_sel = r;
+        r_cell[r][0] = U->last_item(g_ui);
+        U->table_next_column(g_ui);
+        U->label(g_ui, sizes[r]);
+        r_cell[r][1] = U->last_item(g_ui);
+        U->table_next_column(g_ui);
+        U->label(g_ui, r ? "Bild" : "Text");
+        if (r == 1) U->label(g_ui, "(2 Zeilen)"); /* höhere Zelle */
+        r_cell[r][2] = U->last_item(g_ui);
+    }
+    U->table_end(g_ui);
+    r_table = U->last_item(g_ui);
+    U->label(g_ui, "nach der Tabelle");
+    U->window_end(g_ui);
+}
+
 static nhal_gfx2d_rect r_button, r_check, r_radio2, r_slider, r_text, r_list, r_label;
 
 static void read_done(void* user, nhal_status s) {
@@ -82,6 +129,11 @@ static void run(float mx, float my, uint32_t buttons, uint32_t keys, const char*
     const nhal_ui_input in = { (float)W, (float)H, mx, my, buttons, keys, text, g_wheel };
     B->begin(g_batch, W, H);
     U->begin_frame(g_ui, &in);
+    if (g_view == 1) {
+        run_data();
+        U->end_frame(g_ui);
+        return;
+    }
     U->window_begin(g_ui, "Einstellungen", &g_win, 0);
     U->label(g_ui, "Hallo, Welt");
     r_label = U->last_item(g_ui);
@@ -213,6 +265,39 @@ static void logic(void) {
     run(-1, -1, 0, 0, NULL);
     CHECK(fabsf(r_button.y - by) < 1e-3f);
     g_win.h = full;
+
+    /* Baum und Tabelle */
+    g_view = 1;
+    run(-1, -1, 0, 0, NULL);
+    run(-1, -1, 0, 0, NULL);
+    CHECK(!g_open_root);
+    const float table_y = r_table.y;
+    click(cx(r_root), cy(r_root));
+    run(-1, -1, 0, 0, NULL);
+    CHECK(g_open_root && g_open_sub); /* Unterknoten beim ersten Mal offen */
+    CHECK(r_leaf.x > r_root.x + 4.0f && r_deep.x > r_leaf.x + 4.0f); /* eingerückt */
+    CHECK(r_table.y > table_y + 3.0f * r_root.h); /* Tabelle rutscht nach unten */
+    click(cx(r_deep), cy(r_deep));
+    CHECK(g_sel == 1); /* gleicher Name im Unterast hat eigene ID */
+    click(cx(r_leaf), cy(r_leaf));
+    CHECK(g_sel == 0);
+    click(cx(r_sub), cy(r_sub));
+    run(-1, -1, 0, 0, NULL);
+    CHECK(!g_open_sub && g_open_root);
+    /* Tabelle: Spalten nebeneinander, mittlere 60 px, Zeile so hoch wie die höchste Zelle */
+    CHECK(r_cell[0][1].x > r_cell[0][0].x && r_cell[0][2].x > r_cell[0][1].x);
+    CHECK(fabsf((r_cell[0][2].x - r_cell[0][1].x) - 60.0f) < 1e-3f);
+    CHECK(fabsf(r_cell[0][0].y - r_cell[0][2].y) < 1e-3f);
+    CHECK(r_cell[1][0].y > r_cell[0][0].y + r_cell[0][0].h);
+    CHECK(r_cell[1][2].y > r_cell[1][0].y); /* zweites Label in der höheren Zelle */
+    CHECK(r_table.h >= r_cell[1][2].y + r_cell[1][2].h - r_table.y - 1.0f);
+    click(cx(r_cell[1][0]), cy(r_cell[1][0]));
+    CHECK(g_row_sel == 1);
+    {
+        const char* v = getenv("NHAL_UI_VIEW");
+        g_view = v && v[0] == '1';
+    }
+    printf("ui_test: Baum (Aufklappen, Einrücken, IDs je Ast), auswählbare Zeilen, Tabelle geprüft\n");
     printf("ui_test: Button, Checkbox, Radio, Slider, Textfeld, Liste, Scrollen, Fenster ziehen, Verdecken geprüft\n");
 }
 
@@ -256,6 +341,12 @@ static void verify(void) {
     const float a = (float)(st.window_bg >> 24) / 255.0f;
     const int er = (int)((float)(st.window_bg & 0xFF) * a + 0.5f);
     CHECK(bg[0] >= er - 2 && bg[0] <= er + 2);
+    if (g_view == 1) { /* NHAL_UI_VIEW=1: Baum und Tabelle zum Anschauen */
+        const uint8_t* sel = px((int)cx(r_cell[1][0]) + 30, (int)cy(r_cell[1][0]) - 2);
+        CHECK(sel[0] == (st.accent & 0xFF) && sel[1] == ((st.accent >> 8) & 0xFF));
+        printf("ui_test: Ansicht Baum/Tabelle gezeichnet\n");
+        return;
+    }
     /* Haken der Checkbox: Mitte des Kästchens in Akzentfarbe */
     const uint8_t* tick = px((int)(r_check.x + r_check.h * 0.5f), (int)(r_check.y + r_check.h * 0.5f));
     CHECK(tick[0] == (st.accent & 0xFF) && tick[1] == ((st.accent >> 8) & 0xFF) && tick[2] == ((st.accent >> 16) & 0xFF));

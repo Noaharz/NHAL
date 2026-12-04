@@ -38,7 +38,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `thread.scheduler` – Task-Scheduler mit Abhängigkeiten und Prioritäten | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `time.monotonic` – Monotone Uhr mit Nanosekunden-Werten | 1 | stable | nativ | nativ | nativ | nativ | nativ | extern |
-| `ui.basic` – Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `ui.basic` – Kleines Immediate-Mode-Toolkit auf gfx2d.batch: Fenster, Text, Buttons, Checkboxen, Radio, Slider, Textfelder, Fortschritt, Listen, Bäume, Tabellen | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `window.basic` – Fenster und Ereignisse: Tastatur, Maus, Text/IME, Drops, Touch, Stift, Fokus, Größe | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 
 ## Anmerkungen
