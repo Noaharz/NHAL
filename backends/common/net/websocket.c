@@ -5,7 +5,8 @@
  * Handshake schicken und prüfen (Sec-WebSocket-Accept mit SHA-1), Frames
  * lesen, Fragmente zusammensetzen, Ping/Close beantworten, Ausgehendes
  * schreiben. Jeder Aufruf der Tabelle pumpt einmal.
- * Noch ohne TLS (wss://) und ohne Erweiterungen (permessage-deflate).
+ * wss:// über die TLS-Bibliothek des Systems (common/net/tls.h).
+ * Ohne Erweiterungen (permessage-deflate).
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -56,6 +57,8 @@ static const nhal_allocator* g_alloc;
 #if defined(_WIN32)
 static bool g_wsa;
 #endif
+
+#include "common/net/tls.h"
 
 /* ── SHA-1 und Base64 (nur für den Handshake) ──────────────────────────── */
 
@@ -148,6 +151,10 @@ typedef struct msg {
 
 struct nhal_ws {
     sock_t fd;
+    nhal_tls* tls;
+    bool use_tls, tls_ready;
+    char host[256];
+    char ca_file[1024];
     nhal_ws_state state;
     bool tcp_connecting, close_sent;
     uint16_t code;
@@ -169,6 +176,8 @@ static uint32_t next_rand(nhal_ws* ws) {
 }
 
 static void drop_socket(nhal_ws* ws, uint16_t code) {
+    if (ws->tls) tls_free(ws->tls);
+    ws->tls = NULL;
     if (ws->fd != BAD_SOCK) sock_close(ws->fd);
     ws->fd = BAD_SOCK;
     if (!ws->code) ws->code = code;
@@ -217,15 +226,31 @@ static void send_close(nhal_ws* ws, uint16_t code, const char* reason) {
     ws->close_sent = true;
 }
 
+/* Senden/Empfangen über TCP oder TLS: >0 Bytes, 0 = würde blockieren, -1 = Ende/Fehler. */
+static long io_send(nhal_ws* ws, const void* p, size_t n) {
+    if (ws->use_tls) return tls_write(ws->tls, p, n);
+    const int chunk = n > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)n;
+    const int r = (int)send(ws->fd, (const char*)p, (size_t)chunk, SEND_FLAGS);
+    if (r > 0) return r;
+    return (r < 0 && WOULD_BLOCK(sock_err())) ? 0 : -1;
+}
+
+static long io_recv(nhal_ws* ws, void* p, size_t n) {
+    if (ws->use_tls) return tls_read(ws->tls, p, n);
+    const int r = (int)recv(ws->fd, (char*)p, (size_t)n, 0);
+    if (r > 0) return r;
+    return (r < 0 && WOULD_BLOCK(sock_err())) ? 0 : -1;
+}
+
 static void flush_out(nhal_ws* ws) {
+    if (ws->use_tls && !ws->tls_ready) return;
     while (ws->out.len && ws->fd != BAD_SOCK) {
-        const int chunk = ws->out.len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)ws->out.len;
-        const int n = (int)send(ws->fd, (const char*)ws->out.d, (size_t)chunk, SEND_FLAGS);
+        const long n = io_send(ws, ws->out.d, ws->out.len);
         if (n > 0) {
             buf_eat(&ws->out, (size_t)n);
             continue;
         }
-        if (n < 0 && WOULD_BLOCK(sock_err())) return;
+        if (n == 0) return;
         drop_socket(ws, 1006);
         return;
     }
@@ -384,12 +409,27 @@ static void pump(nhal_ws* ws) {
             return;
         }
         ws->tcp_connecting = false;
+        if (ws->use_tls && tls_new(ws->fd, ws->host, ws->ca_file[0] ? ws->ca_file : NULL, &ws->tls).code) {
+            drop_socket(ws, 1015); /* TLS ließ sich nicht einrichten */
+            return;
+        }
+        if (!ws->use_tls) buf_add(&ws->out, ws->request, strlen(ws->request));
+    }
+    if (ws->use_tls && !ws->tls_ready) {
+        const int h = tls_handshake(ws->tls);
+        if (h < 0) {
+            drop_socket(ws, 1015); /* TLS-Handshake gescheitert (Zertifikat, Name, Protokoll) */
+            return;
+        }
+        if (h == 0) return;
+        ws->tls_ready = true;
         buf_add(&ws->out, ws->request, strlen(ws->request));
     }
     flush_out(ws);
     unsigned char tmp[16384];
+    bool ended = false; /* Gegenstelle hat die Verbindung beendet */
     while (ws->fd != BAD_SOCK) {
-        const int n = (int)recv(ws->fd, (char*)tmp, sizeof tmp, 0);
+        const long n = io_recv(ws, tmp, sizeof tmp);
         if (n > 0) {
             if (!buf_add(&ws->in, tmp, (size_t)n)) {
                 protocol_error(ws, 1011);
@@ -397,26 +437,36 @@ static void pump(nhal_ws* ws) {
             }
             continue;
         }
-        if (n < 0 && WOULD_BLOCK(sock_err())) break;
-        drop_socket(ws, 1006); /* ohne Close-Nachricht beendet */
+        ended = n < 0;
         break;
     }
+    /* Erst auswerten, was schon da ist (etwa die Close-Nachricht vor dem Ende). */
     if (ws->state == NHAL_WS_CONNECTING && ws->fd != BAD_SOCK) parse_handshake(ws);
     if (ws->state == NHAL_WS_OPEN || ws->state == NHAL_WS_CLOSING) parse_frames(ws);
+    if (ended && ws->fd != BAD_SOCK) {
+        drop_socket(ws, 1006); /* ohne Close-Nachricht beendet */
+        return;
+    }
     flush_out(ws);
 }
 
 /* ── URL und Verbindung ────────────────────────────────────────────────── */
 
-static nhal_status ws_connect(const char* url, nhal_ws** out) {
+static nhal_status ws_connect_ex(const char* url, const nhal_ws_options* opt, nhal_ws** out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
     *out = NULL;
     if (!url) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "url ist NULL");
+    const char* ca = opt ? opt->ca_file : NULL;
+    if (ca && strlen(ca) >= 1024) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "ca_file: Pfad zu lang");
     const char* p;
+    bool tls = false;
     if (!strncmp(url, "ws://", 5)) p = url + 5;
-    else if (!strncmp(url, "wss://", 6)) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "wss:// (TLS) gibt es hier noch nicht");
-    else return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "URL muss mit ws:// beginnen");
-    char host[256], port[8] = "80";
+    else if (!strncmp(url, "wss://", 6)) {
+        p = url + 6;
+        tls = true;
+    } else return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "URL muss mit ws:// oder wss:// beginnen");
+    char host[256], port[8];
+    strcpy(port, tls ? "443" : "80");
     const char* rest;
     if (*p == '[') {
         const char* e = strchr(p, ']');
@@ -479,6 +529,9 @@ static nhal_status ws_connect(const char* url, nhal_ws** out) {
     }
     memset(ws, 0, sizeof *ws);
     ws->fd = fd;
+    ws->use_tls = tls;
+    snprintf(ws->host, sizeof ws->host, "%s", host);
+    if (ca) snprintf(ws->ca_file, sizeof ws->ca_file, "%s", ca);
     ws->state = NHAL_WS_CONNECTING;
     ws->tcp_connecting = true;
     ws->rng = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)ws ^ 0xA5A5A5A5u;
@@ -495,12 +548,14 @@ static nhal_status ws_connect(const char* url, nhal_ws** out) {
     snprintf(ws->request, sizeof ws->request,
              "GET %s%s HTTP/1.1\r\nHost: %s%s%s%s%s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
              "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
-             *path == '/' ? "" : "/", path, v6 ? "[" : "", host, v6 ? "]" : "", strcmp(port, "80") ? ":" : "",
-             strcmp(port, "80") ? port : "", key);
+             *path == '/' ? "" : "/", path, v6 ? "[" : "", host, v6 ? "]" : "", strcmp(port, tls ? "443" : "80") ? ":" : "",
+             strcmp(port, tls ? "443" : "80") ? port : "", key);
     pump(ws);
     *out = ws;
     return nhal_status_ok();
 }
+
+static nhal_status ws_connect(const char* url, nhal_ws** out) { return ws_connect_ex(url, NULL, out); }
 
 /* ── Tabelle ───────────────────────────────────────────────────────────── */
 
@@ -576,6 +631,7 @@ static uint16_t ws_close_code(nhal_ws* ws) { return ws ? ws->code : 0; }
 
 static void ws_destroy(nhal_ws* ws) {
     if (!ws) return;
+    if (ws->tls) tls_free(ws->tls);
     if (ws->fd != BAD_SOCK) sock_close(ws->fd);
     while (ws->head) {
         msg* m = ws->head;
@@ -614,6 +670,7 @@ static void feature_shutdown(void) {
 
 static const nhal_net_websocket_v1 table = {
     sizeof(nhal_net_websocket_v1), ws_connect, ws_state, ws_send, ws_recv, ws_wait, ws_close, ws_close_code, ws_destroy,
+    ws_connect_ex,
 };
 
 const nhal_feature_impl nhal_impl_net_websocket = { 1u, feature_init, feature_shutdown, &table };

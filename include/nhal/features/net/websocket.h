@@ -23,7 +23,9 @@
  * Plattformabhängig:
  *   - macOS, Linux, Windows: eigener Client über TCP; der Rechnername wird in
  *     connect() aufgelöst (das kann bei langsamem DNS kurz blockieren).
- *     wss:// (TLS) gibt es noch nicht: NHAL_ERR_UNSUPPORTED.
+ *     wss:// über die TLS-Bibliothek des Systems: SecureTransport (macOS),
+ *     OpenSSL 3 zur Laufzeit geladen (Linux; fehlt sie, UNAVAILABLE),
+ *     SChannel (Windows). Geprüft werden Zertifikatskette und Rechnername.
  *   - Web: WebSocket des Browsers (ws:// und wss://); wait() blockiert nicht.
  */
 #ifndef NHAL_FEATURES_NET_WEBSOCKET_H
@@ -52,6 +54,12 @@ typedef struct nhal_ws_message {
 
 #define NHAL_WS_MAX_MESSAGE (16u << 20) /* größere Nachrichten beenden die Verbindung (1009) */
 
+typedef struct nhal_ws_options {
+    /* PEM-Datei mit zusätzlich vertrauenswürdigen Zertifikaten (z. B. eigener
+     * Testserver); NULL = nur die des Systems. Im Web nicht möglich. */
+    const char* ca_file;
+} nhal_ws_options;
+
 typedef struct nhal_net_websocket_v1 {
     uint32_t struct_size;
     nhal_status (*connect)(const char* url, nhal_ws** out);
@@ -66,6 +74,8 @@ typedef struct nhal_net_websocket_v1 {
     /* Code aus der Close-Nachricht der Gegenstelle, 1006 ohne, 0 solange offen. */
     uint16_t (*close_code)(nhal_ws* ws);
     void (*destroy)(nhal_ws* ws);
+    /* Wie connect, mit Optionen (options darf NULL sein). */
+    nhal_status (*connect_ex)(const char* url, const nhal_ws_options* options, nhal_ws** out);
 } nhal_net_websocket_v1;
 
 static inline const nhal_net_websocket_v1* nhal_get_net_websocket_v1(const nhal_context* ctx) {

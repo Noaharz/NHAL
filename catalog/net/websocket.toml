@@ -7,18 +7,20 @@ requires = []
 [platforms.macos]
 policy = "native"
 sources = ["backends/common/net/websocket.c"]
-note = "eigener Client über TCP; noch ohne wss:// (TLS)"
+link = ["-Wl,-framework,Security", "-Wl,-framework,CoreFoundation"]
+note = "eigener Client über TCP; wss:// über SecureTransport"
 
 [platforms.windows]
 policy = "native"
 sources = ["backends/common/net/websocket.c"]
-link = ["ws2_32"]
-note = "eigener Client über Winsock; noch ohne wss:// (TLS)"
+link = ["ws2_32", "secur32", "crypt32"]
+note = "eigener Client über Winsock; wss:// über SChannel"
 
 [platforms.linux]
 policy = "native"
 sources = ["backends/common/net/websocket.c"]
-note = "eigener Client über TCP; noch ohne wss:// (TLS)"
+link = ["-ldl"]
+note = "eigener Client über TCP; wss:// über OpenSSL 3, zur Laufzeit geladen"
 
 [platforms.xernel]
 policy = "planned"

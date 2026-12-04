@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""wss_echo – WebSocket-Echo über TLS für den Test von net.websocket.
+
+Erzeugt mit dem openssl-Werkzeug ein frisches, selbst signiertes Zertifikat
+für "localhost" (nur für diesen Lauf, im Temp-Ordner), startet einen Echo-
+Server auf einem freien Port (IPv4 und IPv6) und ruft das Testprogramm mit
+  NHAL_WSS_URL=wss://localhost:<port>/echo   NHAL_WSS_CA=<zertifikat.pem>
+auf. Ohne openssl läuft das Programm ohne diese Variablen (wss übersprungen).
+
+Aufruf: wss_echo.py <testprogramm> [argumente …]
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def make_cert(folder: str) -> tuple[str, str] | None:
+    tool = shutil.which("openssl")
+    if not tool:
+        return None
+    cert, key = os.path.join(folder, "cert.pem"), os.path.join(folder, "key.pem")
+    conf = os.path.join(folder, "req.cnf")
+    with open(conf, "w", encoding="ascii") as f:
+        f.write("[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n"
+                "[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n"
+                "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\nextendedKeyUsage=serverAuth\n")
+    r = subprocess.run([tool, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
+                        "-keyout", key, "-out", cert, "-config", conf],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return (cert, key) if r.returncode == 0 else None
+
+
+def recv_exact(conn, n: int) -> bytes:
+    data = b""
+    while len(data) < n:
+        part = conn.recv(n - len(data))
+        if not part:
+            raise ConnectionError
+        data += part
+    return data
+
+
+def frame(b0: int, payload: bytes) -> bytes:
+    n = len(payload)
+    if n < 126:
+        head = bytes([b0, n])
+    elif n < 65536:
+        head = bytes([b0, 126]) + struct.pack(">H", n)
+    else:
+        head = bytes([b0, 127]) + struct.pack(">Q", n)
+    return head + payload
+
+
+def serve_one(conn) -> None:
+    try:
+        req = b""
+        while b"\r\n\r\n" not in req:
+            part = conn.recv(4096)
+            if not part:
+                return
+            req += part
+        key = b""
+        for line in req.split(b"\r\n"):
+            if line.lower().startswith(b"sec-websocket-key:"):
+                key = line.split(b":", 1)[1].strip()
+        acc = base64.b64encode(hashlib.sha1(key + GUID).digest())
+        conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+        while True:
+            b0, b1 = recv_exact(conn, 2)
+            n = b1 & 127
+            if n == 126:
+                n = struct.unpack(">H", recv_exact(conn, 2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", recv_exact(conn, 8))[0]
+            mask = recv_exact(conn, 4)
+            data = bytes(c ^ mask[i & 3] for i, c in enumerate(recv_exact(conn, n)))
+            op = b0 & 15
+            if op == 8:
+                conn.sendall(frame(0x88, data[:2]))
+                return
+            if op in (1, 2):
+                conn.sendall(frame(0x80 | op, data))
+    except (OSError, ConnectionError, ValueError):
+        pass
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    env = dict(os.environ)
+    with tempfile.TemporaryDirectory() as folder:
+        made = make_cert(folder)
+        if made:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(*made)
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            sock.bind(("::", 0))
+            sock.listen(8)
+            port = sock.getsockname()[1]
+
+            def accept_loop() -> None:
+                while True:
+                    try:
+                        raw, _ = sock.accept()
+                    except OSError:
+                        return
+                    def handle(raw=raw) -> None:
+                        try:
+                            serve_one(ctx.wrap_socket(raw, server_side=True))
+                        except (OSError, ssl.SSLError):
+                            raw.close()
+                    threading.Thread(target=handle, daemon=True).start()
+
+            threading.Thread(target=accept_loop, daemon=True).start()
+            env["NHAL_WSS_URL"] = f"wss://localhost:{port}/echo"
+            env["NHAL_WSS_CA"] = made[0]
+        else:
+            print("wss_echo: kein openssl-Werkzeug – wss:// wird übersprungen", flush=True)
+        return subprocess.run(sys.argv[1:], env=env).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

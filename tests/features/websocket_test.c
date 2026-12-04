@@ -237,7 +237,7 @@ static void start(void) {
     nhal_ws* bad = NULL;
     CHECK(WS->connect("http://x/", &bad).code == NHAL_ERR_INVALID_ARGUMENT && !bad);
 #ifndef __EMSCRIPTEN__
-    CHECK(WS->connect("wss://127.0.0.1/", &bad).code == NHAL_ERR_UNSUPPORTED && !bad);
+    CHECK(WS->connect("ftp://127.0.0.1/", &bad).code == NHAL_ERR_INVALID_ARGUMENT && !bad);
     nhal_net_address any;
     CHECK_OK(T->parse_address("127.0.0.1:0", &any));
     CHECK_OK(T->listen(&any, 0, &g_srv));
@@ -337,11 +337,73 @@ static void frame(void) {
 #ifndef __EMSCRIPTEN__
         CHECK(g_got_fragment && g_got_pong && g_server_saw_code == 1000);
         printf("websocket_test: Handshake, Ping/Pong, Fragmente, Text, 70000 Bytes binär, Abschneiden, Close 1000 geprüft\n");
+        if (getenv("NHAL_WSS_URL") && getenv("NHAL_WSS_CA")) {
+            WS->destroy(g_ws);
+            g_ws = NULL;
+            /* ohne eigene Wurzel muss der selbst signierte Server scheitern */
+            CHECK_OK(WS->connect(getenv("NHAL_WSS_URL"), &g_ws));
+            g_step = 6;
+            g_frames = 0;
+            return;
+        }
+        printf("websocket_test: wss:// übersprungen (ohne tools/wss_echo.py)\n");
 #else
         printf("websocket_test: Text, 70000 Bytes binär, Abschneiden, Close 1000 im Browser geprüft\n");
 #endif
         finish();
         return;
+#ifndef __EMSCRIPTEN__
+    case 6: /* Zertifikat ohne eigene Wurzel abgelehnt */
+        if (!g_ws || WS->state(g_ws) != NHAL_WS_CLOSED) {
+            if (g_ws) CHECK(WS->state(g_ws) != NHAL_WS_OPEN);
+            too_long("Ablehnung ohne ca_file");
+            return;
+        }
+        CHECK(WS->close_code(g_ws) == 1015);
+        WS->destroy(g_ws);
+        g_ws = NULL;
+        {
+            const nhal_ws_options o = { getenv("NHAL_WSS_CA") };
+            CHECK_OK(WS->connect_ex(getenv("NHAL_WSS_URL"), &o, &g_ws));
+        }
+        g_step = 7;
+        g_frames = 0;
+        return;
+    case 7: /* über TLS offen */
+        if (!g_ws || WS->state(g_ws) == NHAL_WS_CLOSED) {
+            fprintf(stderr, "websocket_test: wss:// gescheitert (Code %u)\n", g_ws ? WS->close_code(g_ws) : 0);
+            ++g_failures;
+            finish();
+            return;
+        }
+        if (WS->state(g_ws) != NHAL_WS_OPEN) {
+            too_long("wss OPEN");
+            return;
+        }
+        CHECK_OK(WS->send(g_ws, g_big, BIG, false));
+        g_step = 8;
+        g_frames = 0;
+        return;
+    case 8:
+        if (!next(&m, sizeof g_back)) {
+            too_long("wss-Echo");
+            return;
+        }
+        CHECK(!m.text && m.size == BIG && memcmp(g_back, g_big, BIG) == 0);
+        CHECK_OK(WS->close(g_ws, 1000, NULL));
+        g_step = 9;
+        g_frames = 0;
+        return;
+    case 9:
+        if (WS->state(g_ws) != NHAL_WS_CLOSED) {
+            too_long("wss CLOSED");
+            return;
+        }
+        CHECK(WS->close_code(g_ws) == 1000);
+        printf("websocket_test: wss:// – fremdes Zertifikat abgelehnt (1015), mit ca_file 70000 Bytes Echo, Close 1000\n");
+        finish();
+        return;
+#endif
     }
 }
 

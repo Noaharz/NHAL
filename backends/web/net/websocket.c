@@ -93,6 +93,13 @@ static nhal_status ws_connect(const char* url, nhal_ws** out) {
     return nhal_status_ok();
 }
 
+static nhal_status ws_connect_ex(const char* url, const nhal_ws_options* opt, nhal_ws** out) {
+    if (out) *out = NULL;
+    if (opt && opt->ca_file)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Im Browser gelten nur die Zertifikate des Browsers (kein ca_file)");
+    return ws_connect(url, out);
+}
+
 static nhal_ws_state ws_state(nhal_ws* ws) { return ws ? (nhal_ws_state)ws_js_state(ws->id) : NHAL_WS_CLOSED; }
 
 static nhal_status ws_send(nhal_ws* ws, const void* data, size_t size, bool text) {
@@ -155,6 +162,7 @@ static void feature_shutdown(void) { g_alloc = NULL; }
 
 static const nhal_net_websocket_v1 table = {
     sizeof(nhal_net_websocket_v1), ws_connect, ws_state, ws_send, ws_recv, ws_wait, ws_close, ws_close_code, ws_destroy,
+    ws_connect_ex,
 };
 
 const nhal_feature_impl nhal_impl_net_websocket = { 1u, feature_init, feature_shutdown, &table };
