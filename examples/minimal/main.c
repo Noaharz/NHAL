@@ -22,8 +22,7 @@ int main(void) {
         return 1;
     }
 
-    printf("NHAL %d.%d.%d auf %s\n", NHAL_VERSION_MAJOR, NHAL_VERSION_MINOR, NHAL_VERSION_PATCH,
-           nhal_platform_name());
+    printf("NHAL %s auf %s\n", NHAL_VERSION_STRING, nhal_platform_name());
     for (size_t i = 0; i < nhal_feature_count(); ++i) {
         nhal_feature_info info;
         nhal_feature_at(ctx, i, &info);

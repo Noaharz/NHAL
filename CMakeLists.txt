@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(nhal VERSION 0.1.0 DESCRIPTION "Modulares Hardware Abstraction Layer" LANGUAGES C)
+project(nhal VERSION 0.0.1 DESCRIPTION "Modulares Hardware Abstraction Layer" LANGUAGES C)
 
 # ── Optionen ─────────────────────────────────────────────────────────────────
 # Normalerweise ruft man tools/nhal.py (./nhal) auf, das diese Variablen
