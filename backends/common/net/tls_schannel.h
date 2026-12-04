@@ -55,7 +55,7 @@ static bool sch_flush(nhal_tls* t) {
 }
 
 static bool sch_queue(nhal_tls* t, const void* p, size_t n) {
-    if (t->out_len + n > TLS_OUT_CAP) return false;
+    if (t->out_len + n > (size_t)TLS_OUT_CAP) return false;
     memcpy(t->out + t->out_len, p, n);
     t->out_len += n;
     return true;
@@ -63,7 +63,7 @@ static bool sch_queue(nhal_tls* t, const void* p, size_t n) {
 
 /* Liest, was der Socket hat, ans Ende von enc. -1 = Ende/Fehler, sonst Bytes. */
 static int sch_fill(nhal_tls* t) {
-    if (t->enc_len >= TLS_ENC_CAP) return 0;
+    if (t->enc_len >= (size_t)TLS_ENC_CAP) return 0;
     const int n = recv(t->fd, (char*)t->enc + t->enc_len, (int)(TLS_ENC_CAP - t->enc_len), 0);
     if (n > 0) {
         t->enc_len += (size_t)n;
@@ -217,7 +217,7 @@ static long tls_write(nhal_tls* t, const void* p, size_t n) {
     if (!sch_flush(t)) return t->eof ? -1 : 0;
     const size_t chunk = n < t->sizes.cbMaximumMessage ? n : t->sizes.cbMaximumMessage;
     const size_t total = t->sizes.cbHeader + chunk + t->sizes.cbTrailer;
-    if (total > TLS_OUT_CAP) return -1;
+    if (total > (size_t)TLS_OUT_CAP) return -1;
     unsigned char* b = t->out;
     memcpy(b + t->sizes.cbHeader, p, chunk);
     SecBuffer bufs[4] = { { t->sizes.cbHeader, SECBUFFER_STREAM_HEADER, b },
@@ -253,7 +253,7 @@ static long tls_read(nhal_tls* t, void* p, size_t n) {
                 size_t extra = 0;
                 unsigned char* extra_at = NULL;
                 for (int i = 0; i < 4; ++i) {
-                    if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer <= TLS_ENC_CAP) {
+                    if (bufs[i].BufferType == SECBUFFER_DATA && bufs[i].cbBuffer <= (ULONG)TLS_ENC_CAP) {
                         memcpy(t->plain, bufs[i].pvBuffer, bufs[i].cbBuffer);
                         t->plain_off = 0;
                         t->plain_len = bufs[i].cbBuffer;

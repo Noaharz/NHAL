@@ -23,6 +23,7 @@ typedef SOCKET sock_t;
 #define poll_fd WSAPOLLFD
 #define do_poll(p, n, ms) WSAPoll((p), (n), (ms))
 #define SEND_FLAGS 0
+#define IO_LEN(n) ((int)(n))
 #else
 #include "posix/net/address.h"
 #include <fcntl.h>
@@ -30,6 +31,7 @@ typedef SOCKET sock_t;
 #include <poll.h>
 #include <unistd.h>
 typedef int sock_t;
+#define IO_LEN(n) ((size_t)(n))
 #define BAD_SOCK (-1)
 #define sock_close close
 #define sock_err() errno
@@ -230,14 +232,14 @@ static void send_close(nhal_ws* ws, uint16_t code, const char* reason) {
 static long io_send(nhal_ws* ws, const void* p, size_t n) {
     if (ws->use_tls) return tls_write(ws->tls, p, n);
     const int chunk = n > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)n;
-    const int r = (int)send(ws->fd, (const char*)p, (size_t)chunk, SEND_FLAGS);
+    const int r = (int)send(ws->fd, (const char*)p, IO_LEN(chunk), SEND_FLAGS);
     if (r > 0) return r;
     return (r < 0 && WOULD_BLOCK(sock_err())) ? 0 : -1;
 }
 
 static long io_recv(nhal_ws* ws, void* p, size_t n) {
     if (ws->use_tls) return tls_read(ws->tls, p, n);
-    const int r = (int)recv(ws->fd, (char*)p, (size_t)n, 0);
+    const int r = (int)recv(ws->fd, (char*)p, IO_LEN(n > 0x7FFFFFFFu ? 0x7FFFFFFFu : n), 0);
     if (r > 0) return r;
     return (r < 0 && WOULD_BLOCK(sock_err())) ? 0 : -1;
 }

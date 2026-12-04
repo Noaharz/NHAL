@@ -21,7 +21,7 @@
 typedef struct nhal_tls nhal_tls;
 
 /* PEM-Datei lesen (höchstens 1 MiB). Ergebnis mit tls_free_mem freigeben. */
-static char* tls_read_file(const char* path, size_t* size) {
+static inline char* tls_read_file(const char* path, size_t* size) {
     FILE* f = fopen(path, "rb");
     if (!f) return NULL;
     char* d = (char*)g_alloc->alloc(g_alloc->user, (1u << 20) + 1u, 16);
@@ -32,12 +32,12 @@ static char* tls_read_file(const char* path, size_t* size) {
     *size = n;
     return d;
 }
-static void tls_free_mem(char* d) {
+static inline void tls_free_mem(char* d) {
     if (d) g_alloc->free(g_alloc->user, d, (1u << 20) + 1u);
 }
 
 /* Nächstes Zertifikat aus PEM als DER; *pos wandert weiter. 0 = keins mehr. */
-static size_t tls_next_der(const char* pem, size_t* pos, unsigned char* out, size_t cap) {
+static inline size_t tls_next_der(const char* pem, size_t* pos, unsigned char* out, size_t cap) {
     static const char begin[] = "-----BEGIN CERTIFICATE-----";
     const char* b = strstr(pem + *pos, begin);
     if (!b) return 0;
