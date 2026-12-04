@@ -13,6 +13,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `compute.tensor_basic` – Grundrechenarten auf float32-Tensoren (CPU) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
+| `compute.tensor_gpu` – Tensor-Rechenarten wie compute.tensor_basic, aber auf der GPU (Compute-Shader über gfx.device) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -49,6 +50,12 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `audio.output` auf Linux: ALSA (Gerät default, meist PipeWire/PulseAudio dahinter), render() auf einem eigenen Thread
 - `audio.output` auf Xernel: braucht einen Audio-Treiber in Xernel
 - `audio.output` auf Web (WebAssembly): Web Audio (AudioWorklet, ohne SharedArrayBuffer), render() im Hauptthread mit zwei Blöcken Vorlauf; startet erst nach einer Nutzeraktion
+- `compute.tensor_gpu` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
+- `compute.tensor_gpu` auf Windows: plattformunabhängig über gfx.device (D3D12)
+- `compute.tensor_gpu` auf Linux: plattformunabhängig über gfx.device (Vulkan)
+- `compute.tensor_gpu` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `compute.tensor_gpu` auf Web (WebAssembly): plattformunabhängig über gfx.device (WebGPU)
+- `compute.tensor_gpu` auf Konsolen: über das externe gfx.device-Backend
 - `fs.async_read` auf macOS (Apple Silicon): genau zwei Lese-Threads, pread
 - `fs.async_read` auf Windows: genau zwei Lese-Threads, ReadFile mit Offset
 - `fs.async_read` auf Linux: genau zwei Lese-Threads, pread

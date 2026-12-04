@@ -30,7 +30,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx3|gfx2d|ui|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx3|gfx2d|ui|tensor_gpu|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build
@@ -63,7 +63,7 @@ jobs:
       - name: Testen (unter Xvfb)
         run: |
           xvfb-run -a ctest --test-dir build --output-on-failure
-          xvfb-run -a ctest --test-dir build -V -R "^(gfx2|gfx3)$" | grep -E "gfx[23]_test:"
+          xvfb-run -a ctest --test-dir build -V -R "^(gfx2|gfx3|tensor_gpu)$" | grep -E "(gfx[23]|tensor_gpu)_test:"
       - name: Testen (unter Wayland, weston headless)
         shell: bash
         run: |

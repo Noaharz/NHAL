@@ -1,0 +1,33 @@
+id = "compute.tensor_gpu"
+version = 1
+status = "experimental"
+summary = "Tensor-Rechenarten wie compute.tensor_basic, aber auf der GPU (Compute-Shader über gfx.device)"
+requires = ["gfx.device"]
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/compute/tensor_gpu.c"]
+note = "plattformunabhängig über gfx.device (Metal)"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/compute/tensor_gpu.c"]
+note = "plattformunabhängig über gfx.device (D3D12)"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/compute/tensor_gpu.c"]
+note = "plattformunabhängig über gfx.device (Vulkan)"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht zuerst gfx.device auf Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/compute/tensor_gpu.c"]
+note = "plattformunabhängig über gfx.device (WebGPU)"
+
+[platforms.console]
+policy = "external"
+note = "über das externe gfx.device-Backend"
