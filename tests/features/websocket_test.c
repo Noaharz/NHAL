@@ -23,9 +23,6 @@
 #include "nhal/features/net/socket_tcp.h"
 #ifndef _WIN32
 #include <unistd.h>
-#else
-#include <windows.h>
-#define usleep(us) Sleep((DWORD)((us) / 1000u ? (us) / 1000u : 1u))
 #endif
 #endif
 
