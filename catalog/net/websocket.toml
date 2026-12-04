@@ -1,0 +1,33 @@
+id = "net.websocket"
+version = 1
+status = "experimental"
+summary = "WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/net/websocket.c"]
+note = "eigener Client über TCP; noch ohne wss:// (TLS)"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/net/websocket.c"]
+link = ["ws2_32"]
+note = "eigener Client über Winsock; noch ohne wss:// (TLS)"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/net/websocket.c"]
+note = "eigener Client über TCP; noch ohne wss:// (TLS)"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht nicht blockierendes recv oder poll auf Sockets in Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/web/net/websocket.c"]
+note = "WebSocket des Browsers (ws:// und wss://); wait blockiert nicht"
+
+[platforms.console]
+policy = "external"

@@ -30,6 +30,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -111,6 +112,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
 - `net.socket_udp` auf Xernel: Xernels Netz-Server (0.42) kennt noch kein UDP; NHAL folgt, sobald xlibc UDP-Sockets hat
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
+- `net.websocket` auf macOS (Apple Silicon): eigener Client über TCP; noch ohne wss:// (TLS)
+- `net.websocket` auf Windows: eigener Client über Winsock; noch ohne wss:// (TLS)
+- `net.websocket` auf Linux: eigener Client über TCP; noch ohne wss:// (TLS)
+- `net.websocket` auf Xernel: braucht nicht blockierendes recv oder poll auf Sockets in Xernel
+- `net.websocket` auf Web (WebAssembly): WebSocket des Browsers (ws:// und wss://); wait blockiert nicht
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
 - `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
 - `sys.crash_report` auf Linux: Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)

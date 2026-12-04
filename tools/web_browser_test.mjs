@@ -12,6 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -29,6 +30,46 @@ function findChrome() {
     win32: ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"],
   }[process.platform] || [];
   return candidates.find((p) => existsSync(p));
+}
+
+// WebSocket-Echo unter /echo für net.websocket (RFC 6455, ohne Erweiterungen).
+function echoSocket(req, sock) {
+  const key = req.headers["sec-websocket-key"];
+  if (new URL(req.url, "http://x").pathname !== "/echo" || !key) { sock.destroy(); return; }
+  const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+             `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  const frame = (b0, data) => {
+    const n = data.length;
+    const head = n < 126 ? Buffer.from([b0, n])
+               : n < 65536 ? Buffer.from([b0, 126, n >> 8, n & 255])
+               : Buffer.concat([Buffer.from([b0, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
+    sock.write(Buffer.concat([head, data]));
+  };
+  let buf = Buffer.alloc(0), parts = [], firstOp = 0;
+  sock.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    for (;;) {
+      if (buf.length < 2) return;
+      const fin = (buf[0] & 0x80) !== 0, op = buf[0] & 15;
+      let len = buf[1] & 127, at = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); at = 4; }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); at = 10; }
+      if (buf.length < at + 4 + len) return;
+      const mask = buf.subarray(at, at + 4);
+      const data = Buffer.from(buf.subarray(at + 4, at + 4 + len));
+      for (let i = 0; i < len; ++i) data[i] ^= mask[i & 3];
+      buf = buf.subarray(at + 4 + len);
+      if (op === 8) { frame(0x88, data.subarray(0, 2)); sock.end(); return; }
+      if (op === 9) { frame(0x8a, data); continue; }
+      if (op === 1 || op === 2) { firstOp = op; parts = []; }
+      if (op <= 2) {
+        parts.push(data);
+        if (fin) frame(0x80 | firstOp, Buffer.concat(parts));
+      }
+    }
+  });
+  sock.on("error", () => {});
 }
 
 function serve(root) {
@@ -57,6 +98,7 @@ function serve(root) {
     res.writeHead(200, { "Content-Type": type, "Content-Length": size });
     createReadStream(path).pipe(res);
   });
+  server.on("upgrade", (req, sock) => echoSocket(req, sock));
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server)));
 }
 
