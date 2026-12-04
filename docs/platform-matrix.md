@@ -125,7 +125,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.websocket` auf Xernel: braucht nicht blockierendes recv oder poll auf Sockets in Xernel
 - `net.websocket` auf Web (WebAssembly): WebSocket des Browsers (ws:// und wss://); wait blockiert nicht
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace()
-- `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump
+- `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, dazu ein Minidump (dbghelp.dll)
 - `sys.crash_report` auf Linux: Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)
 - `sys.crash_report` auf Xernel: Systemdienst crashd (ab Xernel 0.35.0): Berichte in /var/crash/<app>-<pid>.txt mit Art, Adresse, ip, Code und Vektor, ohne Stack-Abzug; Ramdisk, überleben keinen Neustart
 - `sys.crash_report` auf Web (WebAssembly): window error/unhandledrejection; Bericht im virtuellen FS und im localStorage (für previous nach dem Neuladen)

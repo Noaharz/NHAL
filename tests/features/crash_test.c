@@ -71,7 +71,10 @@ static void each_entry(void (*fn)(const char* name, void* user), void* user) {
 #endif
 }
 
-static void count_one(const char* name, void* user) { *(int*)user += strstr(name, "-crash-") != NULL; }
+static void count_one(const char* name, void* user) {
+    const size_t n = strlen(name);
+    *(int*)user += strstr(name, "-crash-") != NULL && n > 4 && !strcmp(name + n - 4, ".txt"); /* nur Berichte, keine Dumps */
+}
 
 static int count_reports(void) {
     int n = 0;
@@ -233,6 +236,20 @@ int main(int argc, char** argv) {
     CHECK_OK(C->previous(path, sizeof path));
     CHECK(file_contains(path, "SIGSEGV") && file_contains(path, "app: crash-test 1.2"));
     CHECK(file_contains(path, "stack:"));
+#if defined(_WIN32)
+    { /* Minidump neben dem Bericht, beginnt mit "MDMP" */
+        CHECK(file_contains(path, "minidump: "));
+        char dmp[512];
+        snprintf(dmp, sizeof dmp, "%s", path);
+        const size_t n = strlen(dmp);
+        if (n > 4) strcpy(dmp + n - 4, ".dmp");
+        FILE* f = fopen(dmp, "rb");
+        char sig[4] = { 0 };
+        CHECK(f && fread(sig, 1, 4, f) == 4 && !memcmp(sig, "MDMP", 4));
+        if (f) fclose(f);
+        printf("crash_test: Minidump %s geprüft\n", dmp);
+    }
+#endif
     printf("crash_test: Bericht des abgestürzten Kindprozesses gefunden\n");
     char own[512];
     CHECK_OK(C->write_report("Testgrund", own, sizeof own));

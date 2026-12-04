@@ -5,7 +5,9 @@
  * WriteFile, eigene Zahlenformatierung) und gibt dann an den vorher
  * installierten Filter weiter; ohne ihn endet das Programm wie ohne NHAL
  * (Windows-Fehlerberichterstattung). Der Stack-Abzug nennt je Rahmen Modul
- * und Versatz (RtlCaptureStackBackTrace, ohne Symbole; Minidumps fehlen noch).
+ * und Versatz (RtlCaptureStackBackTrace, ohne Symbole). Bei Ausnahmen liegt
+ * daneben ein Minidump (<name>.dmp, MiniDumpWriteDump aus dbghelp.dll, die
+ * install() vorab lädt); der Bericht nennt ihn in der Zeile "minidump:".
  * Ein Stapelüberlauf läuft auf einem eigenen Thread, weil auf dem
  * übergelaufenen Stack kein Platz mehr ist.
  */
@@ -15,8 +17,12 @@
 #include "nhal/features/sys/crash_report.h"
 #include "nhal/nhal_backend.h"
 
+#include <dbghelp.h>
 #include <stdio.h>
 #include <string.h>
+
+typedef BOOL(WINAPI* dump_fn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                              PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
 
 static struct {
     bool installed;
@@ -26,6 +32,8 @@ static struct {
     LPTOP_LEVEL_EXCEPTION_FILTER old;
     volatile LONG in_handler;
     volatile LONG sequence;
+    dump_fn dump;        /* NULL ohne dbghelp.dll */
+    DWORD crash_thread;  /* Thread der Ausnahme (für den Dump vom Hilfs-Thread aus) */
 } S;
 
 static size_t cat(char* dst, size_t at, size_t cap, const char* s) {
@@ -101,7 +109,30 @@ static void module_of(void* addr, char* out, size_t cap, uint64_t* offset) {
     *offset = (uint64_t)((uintptr_t)addr - (uintptr_t)m);
 }
 
-static int write_file(const char* reason, uint64_t address, bool with_address, void* const* frames, unsigned count, char* path, size_t cap) {
+/* Minidump für die Ausnahme ep nach p (Endung .txt wird zu .dmp); true = geschrieben. */
+static bool write_dump(const wchar_t* report, EXCEPTION_POINTERS* ep) {
+    if (!S.dump || !ep) return false;
+    wchar_t p[600];
+    wcsncpy(p, report, 599);
+    p[599] = 0;
+    const size_t n = wcslen(p);
+    if (n < 4) return false;
+    wcscpy(p + n - 4, L".dmp");
+    const HANDLE f = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    MINIDUMP_EXCEPTION_INFORMATION mei;
+    mei.ThreadId = S.crash_thread ? S.crash_thread : GetCurrentThreadId();
+    mei.ExceptionPointers = ep;
+    mei.ClientPointers = FALSE;
+    const BOOL ok = S.dump(GetCurrentProcess(), GetCurrentProcessId(), f,
+                           (MINIDUMP_TYPE)(MiniDumpNormal | MiniDumpWithThreadInfo), &mei, NULL, NULL);
+    CloseHandle(f);
+    if (!ok) DeleteFileW(p);
+    return ok != FALSE;
+}
+
+static int write_file(const char* reason, uint64_t address, bool with_address, void* const* frames, unsigned count,
+                      char* path, size_t cap, EXCEPTION_POINTERS* ep) {
     wchar_t p[600];
     char name[160];
     size_t at = cat(name, 0, sizeof name, S.app);
@@ -135,6 +166,12 @@ static int write_file(const char* reason, uint64_t address, bool with_address, v
     if (with_address) {
         at = cat(line, 0, sizeof line, "\r\nadresse: ");
         cat_hex(line, at, sizeof line, address);
+        put(f, line);
+    }
+    if (write_dump(p, ep)) {
+        at = cat(line, 0, sizeof line, "\r\nminidump: ");
+        at = cat(line, at, sizeof line, name);
+        if (at >= 4) cat(line, at - 4, sizeof line, ".dmp");
         put(f, line);
     }
     put(f, "\r\nstack:\r\n");
@@ -171,7 +208,7 @@ static void report_exception(EXCEPTION_POINTERS* ep) {
     const bool mem = (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) && r->NumberParameters >= 2;
     void* frames[1] = { r->ExceptionAddress };
     /* Rahmen 0 ist die Absturzstelle; der Rest stammt aus dem Filter selbst. */
-    write_file(reason, mem ? (uint64_t)r->ExceptionInformation[1] : 0, mem, frames, 1, NULL, 0);
+    write_file(reason, mem ? (uint64_t)r->ExceptionInformation[1] : 0, mem, frames, 1, NULL, 0, ep);
 }
 
 static DWORD WINAPI overflow_thread(LPVOID arg) {
@@ -181,6 +218,7 @@ static DWORD WINAPI overflow_thread(LPVOID arg) {
 
 static LONG WINAPI filter(EXCEPTION_POINTERS* ep) {
     if (InterlockedCompareExchange(&S.in_handler, 1, 0) == 0) {
+        S.crash_thread = GetCurrentThreadId();
         if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
             const HANDLE t = CreateThread(NULL, 256u * 1024u, overflow_thread, ep, 0, NULL);
             if (t) {
@@ -233,6 +271,10 @@ static nhal_status cr_install(const nhal_crash_desc* d) {
     strcpy(S.version, d->app_version ? d->app_version : "");
     ULONG guarantee = 32u * 1024u; /* Platz für den Filter nach einem Stapelüberlauf */
     SetThreadStackGuarantee(&guarantee);
+    if (!S.dump) { /* jetzt laden: im Filter wäre LoadLibrary riskant */
+        const HMODULE dbghelp = LoadLibraryW(L"dbghelp.dll");
+        if (dbghelp) S.dump = (dump_fn)(void (*)(void))GetProcAddress(dbghelp, "MiniDumpWriteDump");
+    }
     S.old = SetUnhandledExceptionFilter(filter);
     S.in_handler = 0;
     S.installed = true;
@@ -242,7 +284,7 @@ static nhal_status cr_install(const nhal_crash_desc* d) {
 static nhal_status cr_write_report(const char* reason, char* path, size_t cap) {
     if (path && cap) path[0] = '\0';
     if (!S.installed) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "install() fehlt");
-    if (write_file(reason && reason[0] ? reason : "(ohne Grund)", 0, false, NULL, 0, path, cap) != 0)
+    if (write_file(reason && reason[0] ? reason : "(ohne Grund)", 0, false, NULL, 0, path, cap, NULL) != 0)
         return nhal_status_error(NHAL_ERR_IO, "Bericht ließ sich nicht schreiben");
     return nhal_status_ok();
 }

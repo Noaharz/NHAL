@@ -56,7 +56,8 @@
    Mutex, Bedingung mit Zeitlimit), `ipc.local_socket` (Unix-Domain-Sockets,
    nicht blockierend, `wait`) und `gfx.allocator` (Heap mit verzögertem
    Freigeben, Ring pro Frame) über `gfx.device`. Auf macOS, Linux
-   und Windows bzw. im Web, wo es geht. Offen: Minidumps.
+   und Windows bzw. im Web, wo es geht. ✅ Minidumps unter Windows
+   (MiniDumpWriteDump neben dem Bericht). Offen: Core-Dumps unter macOS/Linux steuern.
 
 Damit ist die vereinbarte Reihenfolge abgearbeitet. Linux ist seither
 nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Windows

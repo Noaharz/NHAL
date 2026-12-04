@@ -19,7 +19,7 @@
 | `net.socket_udp` | Winsock 2, nicht blockierend; `WSAEMSGSIZE` wird zu `truncated`. |
 | `ipc.local_socket` | Named Pipes `\\.\pipe\nhal-<name>` im Modus `PIPE_NOWAIT`. |
 | `thread.basic` | Win32-Threads, `SRWLOCK`, `CONDITION_VARIABLE`. |
-| `sys.info`, `sys.shell`, `sys.crash_report` | `RtlGetVersion` u. a.; `%APPDATA%`, `ShellExecuteW`; `SetUnhandledExceptionFilter` mit Kette zum früheren Filter. |
+| `sys.info`, `sys.shell`, `sys.crash_report` | `RtlGetVersion` u. a.; `%APPDATA%`, `ShellExecuteW`; `SetUnhandledExceptionFilter` mit Kette zum früheren Filter, dazu ein Minidump (`<bericht>.dmp`). |
 | `fs.*`, `time.monotonic` | Win32 (`backends/windows/fs`, `backends/windows/time`). |
 
 ## HLSL-Regeln (D3D12)

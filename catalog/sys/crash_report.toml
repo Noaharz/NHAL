@@ -12,7 +12,7 @@ note = "Signal-Handler auf eigenem Stack, backtrace()"
 [platforms.windows]
 policy = "native"
 sources = ["backends/windows/sys/crash_report.c"]
-note = "SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, noch ohne Minidump"
+note = "SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, dazu ein Minidump (dbghelp.dll)"
 
 [platforms.linux]
 policy = "native"
