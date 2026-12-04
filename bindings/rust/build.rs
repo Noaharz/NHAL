@@ -14,6 +14,11 @@ fn run(cmd: &mut Command) {
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let root = root.canonicalize().expect("NHAL-Wurzel nicht gefunden");
+    /* Windows: canonicalize() liefert \\?\-Pfade, die MSVC nicht versteht. */
+    let root = match root.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => root,
+    };
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("nhal-build");
 
     let mut configure = Command::new("cmake");
