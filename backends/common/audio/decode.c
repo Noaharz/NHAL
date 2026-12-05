@@ -1,10 +1,10 @@
 /*
- * audio.decode – plattformunabhängig, reines C, ohne Allokation.
- * WAV (RIFF/WAVE): PCM 8/16/24/32 Bit, float 32/64 Bit, WAVE_FORMAT_EXTENSIBLE.
- * Andere Container werden am Kopf erkannt und mit Namen abgelehnt.
+ * audio.decode – plattformunabhängig, reines C.
+ * WAV (RIFF/WAVE): PCM 8/16/24/32 Bit, float 32/64 Bit, WAVE_FORMAT_EXTENSIBLE,
+ * ohne Allokation. FLAC, MP3 und Ogg Vorbis in eigenen Dateien (codecs.h);
+ * sie holen Arbeitsspeicher über den NHAL-Allokator.
  */
-#include "nhal/features/audio/decode.h"
-#include "nhal/nhal_backend.h"
+#include "codecs.h"
 
 #include <string.h>
 
@@ -36,9 +36,6 @@ static nhal_status parse(const void* data, size_t size, wav* w) {
     w->info.container = sniff(p, size);
     switch (w->info.container) {
     case NHAL_AUDIO_CONTAINER_WAV: break;
-    case NHAL_AUDIO_CONTAINER_OGG: return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Ogg erkannt – noch kein Decoder");
-    case NHAL_AUDIO_CONTAINER_FLAC: return nhal_status_error(NHAL_ERR_UNSUPPORTED, "FLAC erkannt – noch kein Decoder");
-    case NHAL_AUDIO_CONTAINER_MP3: return nhal_status_error(NHAL_ERR_UNSUPPORTED, "MP3 erkannt – noch kein Decoder");
     default: return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Unbekanntes Audioformat");
     }
     bool have_fmt = false;
@@ -87,7 +84,21 @@ static nhal_status parse(const void* data, size_t size, wav* w) {
     return nhal_status_ok();
 }
 
+static const nhal_allocator* g_alloc;
+
 static nhal_status decode_probe(const void* data, size_t size, nhal_audio_file_info* out) {
+    nhal_audio_file_info tmp;
+    if (!out) out = &tmp;
+    memset(out, 0, sizeof *out);
+    if (data && size) {
+        const uint8_t* p = (const uint8_t*)data;
+        switch (sniff(p, size)) {
+        case NHAL_AUDIO_CONTAINER_FLAC: return nhal_flac_probe(p, size, g_alloc, out);
+        case NHAL_AUDIO_CONTAINER_MP3: return nhal_mp3_probe(p, size, g_alloc, out);
+        case NHAL_AUDIO_CONTAINER_OGG: return nhal_vorbis_probe(p, size, g_alloc, out);
+        default: break;
+        }
+    }
     wav w;
     const nhal_status s = parse(data, size, &w);
     if (out) *out = w.info;
@@ -121,6 +132,25 @@ static float sample(const uint8_t* p, uint32_t bits, bool is_float) {
 static nhal_status decode_decode(const void* data, size_t size, float* out, uint64_t capacity, nhal_audio_file_info* info,
                                  uint64_t* written) {
     if (written) *written = 0;
+    if (data && size) {
+        const uint8_t* p = (const uint8_t*)data;
+        const nhal_audio_container c = sniff(p, size);
+        if (c == NHAL_AUDIO_CONTAINER_FLAC || c == NHAL_AUDIO_CONTAINER_MP3 || c == NHAL_AUDIO_CONTAINER_OGG) {
+            nhal_audio_file_info tmp;
+            if (!info) info = &tmp;
+            nhal_status s = decode_probe(data, size, info);
+            if (s.code != NHAL_OK) return s;
+            if (!out && capacity) return bad("out ist NULL");
+            uint64_t n = 0;
+            if (capacity) {
+                if (c == NHAL_AUDIO_CONTAINER_FLAC) s = nhal_flac_decode(p, size, g_alloc, out, capacity, &n);
+                else if (c == NHAL_AUDIO_CONTAINER_MP3) s = nhal_mp3_decode(p, size, g_alloc, out, capacity, &n);
+                else s = nhal_vorbis_decode(p, size, g_alloc, out, capacity, &n);
+            }
+            if (written) *written = n;
+            return s;
+        }
+    }
     wav w;
     const nhal_status s = parse(data, size, &w);
     if (info) *info = w.info;
@@ -136,11 +166,11 @@ static nhal_status decode_decode(const void* data, size_t size, float* out, uint
 }
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
-    (void)allocator;
+    g_alloc = allocator;
     return nhal_status_ok();
 }
 
-static void feature_shutdown(void) {}
+static void feature_shutdown(void) { g_alloc = NULL; }
 
 static const nhal_audio_decode_v1 table = { sizeof(nhal_audio_decode_v1), decode_probe, decode_decode };
 

@@ -6,25 +6,25 @@ requires = []
 
 [platforms.macos]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 
 [platforms.windows]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 
 [platforms.linux]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 
 [platforms.xernel]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 
 [platforms.web]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 
 [platforms.console]
 policy = "native"
-sources = ["backends/common/audio/decode.c"]
+sources = ["backends/common/audio/decode.c", "backends/common/audio/flac.c", "backends/common/audio/mp3.c", "backends/common/audio/vorbis.c"]
 note = "plattformunabhängig, läuft überall mit"
