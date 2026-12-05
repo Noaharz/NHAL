@@ -1,0 +1,95 @@
+/*
+ * text.truetype, Version 1: TrueType-Schriften lesen und rastern (CPU).
+ *
+ * Semantik (gleich auf allen Plattformen):
+ *   - load() kopiert die Datei (.ttf oder die erste Schrift einer .ttc).
+ *     Unterstützt: Umrisse aus 'glyf' (einfach und zusammengesetzt, z. B.
+ *     Umlaute aus Grundbuchstabe + Punkten), Zeichentabellen 'cmap' Format 4
+ *     und 12, Abstände aus 'hmtx', Kerning aus 'kern' (Format 0).
+ *     CFF-Umrisse (.otf mit 'OTTO') liefern NHAL_ERR_UNSUPPORTED, ebenso
+ *     Hinting-Programme (werden ignoriert) und Kerning aus 'GPOS'.
+ *   - Die Datei gilt als nicht vertrauenswürdig: Jeder Lesezugriff wird
+ *     geprüft; kaputte Schriften geben Fehler oder leere Glyphen, nie einen
+ *     Zugriff außerhalb der Daten.
+ *   - Pixel: x nach rechts, y nach unten, Ursprung auf der Grundlinie am Stift.
+ *     scale rechnet Schrifteinheiten in Pixel um (scale_for_pixel_height).
+ *   - Rastern mit Kantenglättung: exakte Flächenabdeckung je Pixel (0–255),
+ *     Kurven werden mit höchstens 0,025 Pixel Abweichung zerlegt; Nonzero-
+ *     Füllung über die Summe der Umlaufrichtungen.
+ *   - Kein libm, keine globalen Zustände; Schriften sind nach load() nur
+ *     lesend und dürfen von mehreren Threads gleichzeitig benutzt werden.
+ *
+ * bake() packt Zeichen in einen RGBA-Atlas (weiß, Alpha = Abdeckung) und
+ * füllt nhal_gfx2d_glyph – passend für gfx2d.batch font_create() und damit
+ * auch für ui.basic set_font().
+ */
+#ifndef NHAL_FEATURES_TEXT_TRUETYPE_H
+#define NHAL_FEATURES_TEXT_TRUETYPE_H
+
+#include "nhal/features/gfx2d/batch.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct nhal_ttf_font nhal_ttf_font;
+
+typedef struct nhal_ttf_metrics {
+    float ascent;   /* über der Grundlinie, Pixel (positiv) */
+    float descent;  /* unter der Grundlinie, Pixel (negativ) */
+    float line_gap; /* zusätzlicher Zeilenabstand */
+} nhal_ttf_metrics;
+
+typedef struct nhal_ttf_glyph_info {
+    float advance;      /* Vorschub in Pixeln */
+    float left_bearing; /* Abstand Stift → Umriss in Pixeln */
+    int32_t x0, y0;     /* Pixelrechteck des Umrisses relativ zum Stift */
+    int32_t x1, y1;     /* (exklusiv); leer bei x1 == x0, z. B. Leerzeichen */
+} nhal_ttf_glyph_info;
+
+typedef struct nhal_ttf_bake_desc {
+    float pixel_height;            /* ascent − descent in Pixeln */
+    const uint32_t* codepoints;    /* NULL = ASCII 32–126, Latin-1 160–255 und € */
+    uint32_t codepoint_count;
+    uint8_t* atlas_rgba;           /* atlas_width × atlas_height × 4 Bytes */
+    uint32_t atlas_width, atlas_height;
+    nhal_gfx2d_glyph* glyphs;      /* Platz für glyph_capacity Einträge */
+    uint32_t glyph_capacity;
+} nhal_ttf_bake_desc;
+
+typedef struct nhal_ttf_bake_result {
+    uint32_t glyph_count; /* belegte Einträge; Zeichen ohne Glyphe fehlen */
+    uint32_t line_height; /* für nhal_gfx2d_font_desc */
+    uint32_t used_height; /* belegte Zeilen im Atlas */
+} nhal_ttf_bake_result;
+
+typedef struct nhal_text_truetype_v1 {
+    uint32_t struct_size;
+    nhal_status (*load)(const void* data, size_t size, nhal_ttf_font** out);
+    void (*destroy)(nhal_ttf_font* font);
+
+    /* scale, bei dem ascent − descent genau pixel_height Pixel hoch ist. */
+    float (*scale_for_pixel_height)(const nhal_ttf_font* font, float pixel_height);
+    void (*metrics)(const nhal_ttf_font* font, float scale, nhal_ttf_metrics* out);
+    /* 0 = Zeichen fehlt (Glyphe .notdef). */
+    uint32_t (*glyph_index)(const nhal_ttf_font* font, uint32_t codepoint);
+    nhal_status (*glyph_info)(const nhal_ttf_font* font, uint32_t glyph, float scale, nhal_ttf_glyph_info* out);
+    /* Korrektur zwischen zwei Glyphen in Pixeln (meist ≤ 0); 0 ohne Eintrag. */
+    float (*kerning)(const nhal_ttf_font* font, uint32_t left, uint32_t right, float scale);
+    /* Abdeckung 0–255 nach dst; dst[0] ist Pixel (x0, y0) aus glyph_info.
+     * width/height dürfen kleiner sein (wird abgeschnitten); stride in Bytes. */
+    nhal_status (*rasterize)(const nhal_ttf_font* font, uint32_t glyph, float scale, uint8_t* dst, uint32_t width,
+                             uint32_t height, uint32_t stride);
+    /* Atlas packen; NHAL_ERR_OUT_OF_MEMORY, wenn Atlas oder glyphs nicht reichen. */
+    nhal_status (*bake)(const nhal_ttf_font* font, const nhal_ttf_bake_desc* desc, nhal_ttf_bake_result* out);
+} nhal_text_truetype_v1;
+
+static inline const nhal_text_truetype_v1* nhal_get_text_truetype_v1(const nhal_context* ctx) {
+    return (const nhal_text_truetype_v1*)nhal_get(ctx, NHAL_FEATURE_TEXT_TRUETYPE, 1u);
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NHAL_FEATURES_TEXT_TRUETYPE_H */

@@ -171,6 +171,12 @@ static void click(float x, float y) {
     run(x, y, 0, 0, NULL);
 }
 
+static float st_padding(void) {
+    nhal_ui_style st;
+    U->default_style(&st);
+    return st.padding;
+}
+
 static void logic(void) {
     run(-1, -1, 0, 0, NULL); /* Layout ermitteln */
     run(-1, -1, 0, 0, NULL);
@@ -296,6 +302,31 @@ static void logic(void) {
     {
         const char* v = getenv("NHAL_UI_VIEW");
         g_view = v && v[0] == '1';
+    }
+    /* Eigene Schrift (wie aus text.truetype): Zeilenhöhe folgt ihr, NULL stellt zurück */
+    {
+        const nhal_gfx_texture_desc ad = { 8, 8, NHAL_GFX_FORMAT_RGBA8_UNORM, NHAL_GFX_TEXTURE_SAMPLED, 1, 1, 1,
+                                           NHAL_GFX_DIM_2D };
+        nhal_gfx_texture* atlas = NULL;
+        CHECK_OK(G->texture_create(&ad, &atlas));
+        const nhal_gfx2d_glyph gl[2] = { { 'A', 0, 0, 4, 6, 0, 2, 7 }, { '?', 4, 0, 4, 6, 0, 2, 5 } };
+        const nhal_gfx2d_font_desc fd = { atlas, 8, 8, gl, 2, 11 };
+        nhal_gfx2d_font* font = NULL;
+        CHECK_OK(B->font_create(g_batch, &fd, &font));
+        const int view = g_view;
+        g_view = 1;
+        run(-1, -1, 0, 0, NULL);
+        const float builtin_h = r_root.h;
+        U->set_font(g_ui, font, 2.0f);
+        run(-1, -1, 0, 0, NULL);
+        CHECK(fabsf(r_root.h - (22.0f + st_padding())) < 1e-3f); /* Zeile = 2 × 11 + Innenabstand */
+        U->set_font(g_ui, NULL, 0.0f);
+        run(-1, -1, 0, 0, NULL);
+        CHECK(fabsf(r_root.h - builtin_h) < 1e-3f); /* wieder die eingebaute Schrift */
+        CHECK(fabsf(builtin_h - (22.0f + st_padding())) > 0.5f);
+        g_view = view;
+        B->font_destroy(g_batch, font);
+        G->texture_destroy(atlas);
     }
     printf("ui_test: Baum (Aufklappen, Einrücken, IDs je Ast), auswählbare Zeilen, Tabelle geprüft\n");
     printf("ui_test: Button, Checkbox, Radio, Slider, Textfeld, Liste, Scrollen, Fenster ziehen, Verdecken geprüft\n");

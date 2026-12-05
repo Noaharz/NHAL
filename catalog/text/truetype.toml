@@ -1,0 +1,28 @@
+id = "text.truetype"
+version = 1
+status = "experimental"
+summary = "TrueType-Schriften lesen und mit Kantenglättung rastern (CPU), Atlas für gfx2d.batch"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/text/truetype.c"]
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/text/truetype.c"]
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/text/truetype.c"]
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/text/truetype.c"]
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/text/truetype.c"]
+
+[platforms.console]
+policy = "external"

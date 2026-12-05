@@ -49,6 +49,7 @@ struct nhal_ui {
     const nhal_gfx2d_batch_v1* g;
     nhal_gfx2d_batch* b;
     const nhal_gfx2d_font* font;
+    float font_scale; /* 0 = st.scale (eingebaute Schrift) */
     nhal_ui_style st;
     float glyph_h, row;
 
@@ -130,10 +131,12 @@ static scroll_state* scroll_of(nhal_ui* ui, uint32_t id) {
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-static float text_w(nhal_ui* ui, const char* s) { return ui->g->measure(ui->b, ui->font, (float)ui->st.scale, s, NULL); }
+static float text_scale(const nhal_ui* ui) { return ui->font_scale > 0.0f ? ui->font_scale : (float)ui->st.scale; }
+
+static float text_w(nhal_ui* ui, const char* s) { return ui->g->measure(ui->b, ui->font, text_scale(ui), s, NULL); }
 
 static void text_at(nhal_ui* ui, float x, float y, uint32_t color, const char* s) {
-    ui->g->text(ui->b, ui->font, x, y, (float)ui->st.scale, color, s);
+    ui->g->text(ui->b, ui->font, x, y, text_scale(ui), color, s);
 }
 
 static void fill(nhal_ui* ui, nhal_gfx2d_rect r, uint32_t color) { ui->g->rect(ui->b, r.x, r.y, r.w, r.h, color); }
@@ -208,12 +211,19 @@ static void ui_default_style(nhal_ui_style* s) {
     s->accent = 0xFFE09A3Cu;
 }
 
+static void update_metrics(nhal_ui* ui);
+
 static void apply_style(nhal_ui* ui, const nhal_ui_style* s) {
     if (s) ui->st = *s;
     else ui_default_style(&ui->st);
     if (!ui->st.scale) ui->st.scale = 2;
+    update_metrics(ui);
+}
+
+/* Zeilenhöhe aus der aktuellen Schrift. */
+static void update_metrics(nhal_ui* ui) {
     float h = 0.0f;
-    ui->g->measure(ui->b, ui->font, (float)ui->st.scale, "Ag", &h);
+    ui->g->measure(ui->b, ui->font, text_scale(ui), "Ag", &h);
     ui->glyph_h = h > 0.0f ? h : 8.0f * (float)ui->st.scale;
     ui->row = ui->glyph_h + ui->st.padding;
 }
@@ -239,6 +249,13 @@ static void ui_destroy(nhal_ui* ui) {
 
 static void ui_set_style(nhal_ui* ui, const nhal_ui_style* s) {
     if (ui) apply_style(ui, s);
+}
+
+static void ui_set_font(nhal_ui* ui, const nhal_gfx2d_font* font, float scale) {
+    if (!ui) return;
+    ui->font = font ? font : ui->g->font_builtin(ui->b);
+    ui->font_scale = font ? (scale > 0.0f ? scale : 1.0f) : 0.0f;
+    update_metrics(ui);
 }
 
 /* ── Frame ─────────────────────────────────────────────────────────────── */
@@ -364,7 +381,7 @@ static void ui_window_end(nhal_ui* ui) {
 static void ui_label(nhal_ui* ui, const char* s) {
     if (!ui || !s) return;
     float h = 0.0f;
-    const float w = ui->g->measure(ui->b, ui->font, (float)ui->st.scale, s, &h);
+    const float w = ui->g->measure(ui->b, ui->font, text_scale(ui), s, &h);
     const nhal_gfx2d_rect r = place(ui, w, h > ui->glyph_h ? h : ui->glyph_h);
     text_at(ui, r.x, r.y, ui->st.text, s);
 }
@@ -787,6 +804,7 @@ static const nhal_ui_basic_v1 table = {
     ui_last_item, ui_listbox,
     ui_tree_node, ui_tree_pop, ui_selectable,
     ui_table_begin, ui_table_header, ui_table_next_column, ui_table_end,
+    ui_set_font,
 };
 
 const nhal_feature_impl nhal_impl_ui_basic = { 1u, feature_init, feature_shutdown, &table };

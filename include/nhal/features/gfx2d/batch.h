@@ -25,8 +25,8 @@
  * Text: font_builtin() liefert eine eingebaute 5×8-Bitmap-Schrift (ASCII,
  * deutsche Umlaute, ß, °, €), die mit ganzzahligem scale scharf bleibt.
  * Eigene Bitmap-Schriften über font_create() mit Glyphen-Tabelle. Text ist
- * UTF-8; fehlende Zeichen werden als '?' gezeichnet. TrueType-Rasterung gibt
- * es noch nicht.
+ * UTF-8; fehlende Zeichen werden als '?' gezeichnet. TrueType-Schriften:
+ * text.truetype bake() liefert Atlas und Glyphen für font_create().
  *
  * UI-Gerät: triangles() nimmt Vertices und Indizes, wie sie Immediate-Mode-
  * UIs (z. B. Dear ImGui) liefern, mit Textur und Clip-Rechteck je Aufruf.

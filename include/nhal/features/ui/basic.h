@@ -140,6 +140,10 @@ typedef struct nhal_ui_basic_v1 {
     void (*table_header)(nhal_ui* ui, const char* const* names);
     void (*table_next_column)(nhal_ui* ui);
     void (*table_end)(nhal_ui* ui);
+    /* Schrift für allen Text, z. B. aus text.truetype bake() + gfx2d font_create();
+     * scale wie in gfx2d text() (0 = 1). font NULL = wieder die eingebaute
+     * 5×8-Schrift mit style.scale. Die Schrift muss leben, solange sie gilt. */
+    void (*set_font)(nhal_ui* ui, const nhal_gfx2d_font* font, float scale);
 } nhal_ui_basic_v1;
 
 static inline const nhal_ui_basic_v1* nhal_get_ui_basic_v1(const nhal_context* ctx) {
