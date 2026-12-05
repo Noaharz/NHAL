@@ -12,11 +12,13 @@
 #include "nhal/features/text/truetype.h"
 #include "check.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const nhal_text_truetype_v1* T;
+
+/* Xernel hat kein libm */
+static double absd(double v) { return v < 0.0 ? -v : v; }
 
 /* ── Schrift bauen ─────────────────────────────────────────────────────── */
 
@@ -144,17 +146,17 @@ static void synthetic(void) {
     CHECK_OK(T->load(g_font, g_size, &f));
     if (!f) return;
     const float s = T->scale_for_pixel_height(f, 20.0f);
-    CHECK(fabsf(s - 0.02f) < 1e-7f);
+    CHECK(absd(s - 0.02f) < 1e-7f);
     nhal_ttf_metrics m;
     T->metrics(f, s, &m);
-    CHECK(fabsf(m.ascent - 16.0f) < 1e-4f && fabsf(m.descent + 4.0f) < 1e-4f && m.line_gap == 0.0f);
+    CHECK(absd(m.ascent - 16.0f) < 1e-4f && absd(m.descent + 4.0f) < 1e-4f && m.line_gap == 0.0f);
     CHECK(T->glyph_index(f, 'A') == 1 && T->glyph_index(f, 'O') == 2 && T->glyph_index(f, 'C') == 3);
     CHECK(T->glyph_index(f, 'B') == 0 && T->glyph_index(f, 0x1F600) == 0); /* nur cmap 4 */
-    CHECK(fabsf(T->kerning(f, 1, 2, s) + 2.0f) < 1e-5f && T->kerning(f, 2, 1, s) == 0.0f);
+    CHECK(absd(T->kerning(f, 1, 2, s) + 2.0f) < 1e-5f && T->kerning(f, 2, 1, s) == 0.0f);
 
     nhal_ttf_glyph_info gi;
     CHECK_OK(T->glyph_info(f, 1, s, &gi));
-    CHECK(gi.x0 == 0 && gi.y0 == -10 && gi.x1 == 10 && gi.y1 == 0 && fabsf(gi.advance - 12.0f) < 1e-5f);
+    CHECK(gi.x0 == 0 && gi.y0 == -10 && gi.x1 == 10 && gi.y1 == 0 && absd(gi.advance - 12.0f) < 1e-5f);
     CHECK(T->glyph_info(f, 99, s, &gi).code == NHAL_ERR_NOT_FOUND);
     CHECK_OK(T->glyph_info(f, 0, s, &gi));
     CHECK(gi.x1 == gi.x0); /* leer */
@@ -177,7 +179,7 @@ static void synthetic(void) {
     CHECK_OK(T->rasterize(f, 2, s, px, 10, 10, 10));
     double sum = 0.0;
     for (int i = 0; i < 100; ++i) sum += px[i] / 255.0;
-    CHECK(fabs(sum - 100.0 * 5.0 / 6.0) < 0.8); /* Rest: Zerlegung der Kurven in Strecken */
+    CHECK(absd(sum - 100.0 * 5.0 / 6.0) < 0.8); /* Rest: Zerlegung der Kurven in Strecken */
     CHECK(px[0] < 64 && px[55] == 255 && abs(px[9] - px[0]) <= 1 && abs(px[90] - px[0]) <= 1); /* Ecken symmetrisch leer */
     printf("truetype_test: Kreis – Fläche %.2f von %.2f Pixeln\n", sum, 100.0 * 5.0 / 6.0);
     /* zusammengesetzt: Quadrat halb so groß, 10 px versetzt */
