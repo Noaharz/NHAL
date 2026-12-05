@@ -11,6 +11,7 @@
 #include "check.h"
 #include "../data/audio_fixtures.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static const nhal_audio_decode_v1* D;
@@ -131,6 +132,25 @@ static void flac(void) {
     robustness(fixture_flac16, sizeof fixture_flac16, "FLAC");
 }
 
+/* NHAL_CODEC_DUMP=<ordner>: dekodierte Samples als float32 ablegen (zum Vergleich mit anderen Decodern). */
+static void dump(const char* name, const float* data, uint64_t count) {
+#if !defined(__EMSCRIPTEN__) && !defined(NHAL_PLATFORM_XERNEL)
+    const char* dir = getenv("NHAL_CODEC_DUMP");
+    if (!dir) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s/%c%c%c.f32", dir, name[0], name[4], name[5]);
+    FILE* f = fopen(path, "wb");
+    if (f) {
+        fwrite(data, sizeof(float), (size_t)count, f);
+        fclose(f);
+    }
+#else
+    (void)name;
+    (void)data;
+    (void)count;
+#endif
+}
+
 /* Störabstand in dB nach bester Verschiebung (0..3000 Frames) eines Kanals. */
 static double snr_db(const float* out, uint64_t frames, uint32_t channels, uint32_t c, int32_t* lag_out) {
     double best = -1e30;
@@ -168,6 +188,7 @@ static void lossy(const uint8_t* data, size_t size, const char* name, nhal_audio
     CHECK(fi.frames >= FIXTURE_FRAMES && fi.frames < FIXTURE_FRAMES + 3000);
     CHECK_OK(D->decode(data, size, g_out, FIXTURE_FRAMES + 2048, &fi, &n));
     CHECK(n == (fi.frames < FIXTURE_FRAMES + 2048 ? fi.frames : FIXTURE_FRAMES + 2048));
+    dump(name, g_out, n * channels);
     reference(channels == 1 ? 3 : 1);
     float peak = 0.0f;
     for (uint64_t i = 0; i < n * channels; ++i) peak = (float)absd(g_out[i]) > peak ? (float)absd(g_out[i]) : peak;
