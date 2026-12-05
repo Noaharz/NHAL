@@ -4,8 +4,13 @@
  * Lesen: Jeder Zugriff auf die Datei läuft über rd8/rd16/rd32 mit Grenzprüfung
  * (außerhalb = 0), dadurch bleiben kaputte Schriften harmlos.
  *
- * Rastern: Umrisse werden in Pixelkoordinaten umgerechnet, quadratische Kurven
- * in Strecken zerlegt. Jede Strecke trägt ihre vorzeichenbehaftete Fläche in
+ * Umrisse: 'glyf' (TrueType, quadratisch) oder 'CFF ' (OpenType mit 'OTTO',
+ * Type-2-Charstrings, kubisch; auch CID-Schriften mit FDSelect/FDArray).
+ * Kerning: 'GPOS' (Feature 'kern', PairPos Format 1 und 2, auch über
+ * Extension-Lookups) hat Vorrang vor der alten 'kern'-Tabelle.
+ *
+ * Rastern: Umrisse werden in Pixelkoordinaten umgerechnet, Kurven in Strecken
+ * zerlegt. Jede Strecke trägt ihre vorzeichenbehaftete Fläche in
  * einen float-Puffer ein (je Zeile: Anteil links und rechts vom Schnittpunkt);
  * die laufende Summe über eine Zeile ergibt die Abdeckung je Pixel. Weil jeder
  * Umriss geschlossen ist, summiert sich jede Zeile zu 0.
@@ -16,6 +21,10 @@
 #include <string.h>
 
 #define MAX_COMPOSITE_DEPTH 8
+#define MAX_GPOS_LOOKUPS 16
+#define CFF_STACK 48
+#define CFF_MAX_DEPTH 10      /* Subroutinen-Verschachtelung */
+#define CFF_MAX_OPS 200000u   /* Schutz vor Endlosschleifen in kaputten Schriften */
 
 struct nhal_ttf_font {
     uint8_t* data;
@@ -27,6 +36,13 @@ struct nhal_ttf_font {
     uint16_t units_per_em, num_glyphs, num_hmetrics;
     bool loca_long;
     int16_t ascent, descent, line_gap;
+    /* CFF (absolute Anfänge; 0 = fehlt) */
+    bool is_cff;
+    uint32_t cff_start;
+    uint32_t cs_index, gsubr_index, lsubr_index, fdarray_index, fdselect;
+    /* GPOS: Lookups des Features 'kern' (absolute Anfänge) */
+    uint32_t gpos_lookup[MAX_GPOS_LOOKUPS];
+    int gpos_lookups;
 };
 
 static const nhal_allocator* g_alloc;
@@ -139,6 +155,198 @@ static uint32_t tt_glyph_index(const nhal_ttf_font* f, uint32_t cp) {
 
 /* ── Laden ────────────────────────────────────────────────────────────── */
 
+/* ── CFF: INDEX und DICT ──────────────────────────────────────────────── */
+
+/* Offset k (0..count) eines INDEX mit offSize 1–4 Bytes; 0 = ungültig. */
+static uint32_t idx_offset(const nhal_ttf_font* f, uint32_t at, uint32_t k) {
+    const uint32_t size = rd8(f, at + 2u);
+    if (size < 1u || size > 4u) return 0;
+    uint32_t v = 0;
+    const size_t p = (size_t)at + 3u + (size_t)k * size;
+    for (uint32_t i = 0; i < size; ++i) v = (v << 8) | rd8(f, p + i);
+    return v;
+}
+
+/* Anfang der Daten minus 1 (Offsets zählen ab 1). */
+static size_t idx_base(const nhal_ttf_font* f, uint32_t at) {
+    return (size_t)at + 2u + (size_t)(rd16(f, at) + 1u) * rd8(f, at + 2u);
+}
+
+/* Erstes Byte nach dem INDEX; 0 = ungültig. */
+static uint32_t idx_end(const nhal_ttf_font* f, uint32_t at) {
+    const uint16_t n = rd16(f, at);
+    if (n == 0) return at + 2u;
+    const uint32_t last = idx_offset(f, at, n);
+    const size_t end = idx_base(f, at) + last;
+    return last && end <= f->size ? (uint32_t)end : 0;
+}
+
+/* Element i: absoluter Anfang und Länge; false = fehlt oder ungültig. */
+static bool idx_item(const nhal_ttf_font* f, uint32_t at, uint32_t i, uint32_t* start, uint32_t* len) {
+    if (!at || i >= rd16(f, at)) return false;
+    const uint32_t a = idx_offset(f, at, i), b = idx_offset(f, at, i + 1u);
+    const size_t base = idx_base(f, at);
+    if (a == 0 || b < a || base + b > f->size) return false;
+    *start = (uint32_t)(base + a);
+    *len = b - a;
+    return true;
+}
+
+/* Operanden zum Operator op (0–21, Escape als 1200 + x) im DICT; Anzahl oder −1. */
+static int dict_get(const nhal_ttf_font* f, uint32_t at, uint32_t len, int op, double* out, int max) {
+    double st[CFF_STACK];
+    int n = 0;
+    size_t p = at;
+    const size_t end = (size_t)at + len;
+    while (p < end) {
+        const uint8_t b = rd8(f, p);
+        double v;
+        if (b <= 21) {
+            int o = b;
+            ++p;
+            if (b == 12) o = 1200 + rd8(f, p++);
+            if (o == op) {
+                for (int i = 0; i < n && i < max; ++i) out[i] = st[i];
+                return n;
+            }
+            n = 0;
+            continue;
+        } else if (b == 28) {
+            v = (double)(int16_t)rd16(f, p + 1u);
+            p += 3;
+        } else if (b == 29) {
+            v = (double)(int32_t)rd32(f, p + 1u);
+            p += 5;
+        } else if (b == 30) { /* Dezimalzahl in Halbbytes */
+            double mant = 0.0, frac = 1.0;
+            int expo = 0, esign = 1;
+            bool neg = false, dot = false, in_exp = false, done = false;
+            ++p;
+            while (!done && p < end) {
+                const uint8_t by = rd8(f, p++);
+                for (int h = 0; h < 2 && !done; ++h) {
+                    const int nib = h == 0 ? by >> 4 : by & 15;
+                    if (nib <= 9) {
+                        if (in_exp) expo = expo * 10 + nib;
+                        else if (dot) mant += nib * (frac *= 0.1);
+                        else mant = mant * 10.0 + nib;
+                    } else if (nib == 0xA) dot = true;
+                    else if (nib == 0xB || nib == 0xC) in_exp = true, esign = nib == 0xB ? 1 : -1;
+                    else if (nib == 0xE) neg = true;
+                    else if (nib == 0xF) done = true;
+                }
+            }
+            for (int i = 0; i < expo && i < 40; ++i) mant = esign > 0 ? mant * 10.0 : mant / 10.0;
+            v = neg ? -mant : mant;
+        } else if (b >= 32 && b <= 246) {
+            v = (double)b - 139.0;
+            ++p;
+        } else if (b >= 247 && b <= 250) {
+            v = (double)((b - 247) * 256 + rd8(f, p + 1u) + 108);
+            p += 2;
+        } else if (b >= 251 && b <= 254) {
+            v = (double)(-(b - 251) * 256 - rd8(f, p + 1u) - 108);
+            p += 2;
+        } else {
+            ++p; /* reserviert */
+            continue;
+        }
+        if (n < CFF_STACK) st[n++] = v;
+    }
+    return -1;
+}
+
+/* Offset aus einem DICT als uint32 (0 = fehlt oder ungültig). */
+static uint32_t dict_offset(const nhal_ttf_font* f, uint32_t at, uint32_t len, int op) {
+    double v[2];
+    if (dict_get(f, at, len, op, v, 2) < 1 || v[0] < 1.0 || v[0] > 2147483647.0) return 0;
+    return (uint32_t)v[0];
+}
+
+/* Lokale Subroutinen über das Private-DICT (Operator 18: Größe, Offset). */
+static uint32_t private_subrs(const nhal_ttf_font* f, uint32_t cff, uint32_t dict, uint32_t dict_len) {
+    double v[2];
+    if (dict_get(f, dict, dict_len, 18, v, 2) != 2 || v[0] < 0.0 || v[1] < 1.0 || v[0] > 1e8 || v[1] > 2e9) return 0;
+    const uint32_t priv = cff + (uint32_t)v[1], plen = (uint32_t)v[0];
+    if ((size_t)priv + plen > f->size) return 0;
+    const uint32_t subrs = dict_offset(f, priv, plen, 19);
+    return subrs && (size_t)priv + subrs < f->size ? priv + subrs : 0;
+}
+
+/* CFF-Tabelle auswerten; Grund bei Fehler. */
+static const char* load_cff(nhal_ttf_font* f, uint32_t cff, uint32_t cff_len) {
+    if (cff_len < 4u || rd8(f, cff) != 1u) return "CFF-Version unbekannt";
+    const uint32_t name = cff + rd8(f, cff + 2u);
+    const uint32_t top = idx_end(f, name);
+    const uint32_t strings = top ? idx_end(f, top) : 0;
+    const uint32_t gsubr = strings ? idx_end(f, strings) : 0;
+    uint32_t td, td_len;
+    if (!gsubr || !idx_item(f, top, 0, &td, &td_len)) return "CFF-Kopf ungültig";
+    double v[2];
+    if (dict_get(f, td, td_len, 1206, v, 1) >= 1 && v[0] != 2.0) return "Nur Type-2-Charstrings werden unterstützt";
+    const uint32_t cs = dict_offset(f, td, td_len, 17);
+    if (!cs || (size_t)cff + cs >= f->size) return "CFF ohne CharStrings";
+    f->cs_index = cff + cs;
+    f->gsubr_index = gsubr;
+    if (dict_get(f, td, td_len, 1230, v, 2) >= 0) { /* CID-Schrift */
+        const uint32_t fda = dict_offset(f, td, td_len, 1236), fds = dict_offset(f, td, td_len, 1237);
+        if (!fda || !fds) return "CID-Schrift ohne FDArray/FDSelect";
+        f->fdarray_index = cff + fda;
+        f->fdselect = cff + fds;
+    } else {
+        f->lsubr_index = private_subrs(f, cff, td, td_len);
+    }
+    const uint16_t count = rd16(f, f->cs_index);
+    if (count == 0 || !idx_end(f, f->cs_index)) return "CFF-CharStrings ungültig";
+    if (count < f->num_glyphs) f->num_glyphs = count;
+    return NULL;
+}
+
+/* Lokale Subroutinen für Glyphe g (CID: über FDSelect). */
+static uint32_t local_subrs(const nhal_ttf_font* f, uint32_t g) {
+    if (!f->fdselect) return f->lsubr_index;
+    const uint8_t fmt = rd8(f, f->fdselect);
+    uint32_t fd = 0xFFFFFFFFu;
+    if (fmt == 0) {
+        fd = rd8(f, f->fdselect + 1u + g);
+    } else if (fmt == 3) {
+        const uint16_t n = rd16(f, f->fdselect + 1u);
+        uint32_t lo = 0, hi = n;
+        while (lo < hi) { /* Bereiche aufsteigend: letzter mit first ≤ g */
+            const uint32_t mid = (lo + hi) / 2u;
+            if (rd16(f, f->fdselect + 3u + 3u * mid) <= g) lo = mid + 1u;
+            else hi = mid;
+        }
+        if (lo > 0) fd = rd8(f, f->fdselect + 3u + 3u * (lo - 1u) + 2u);
+    }
+    uint32_t d, dl;
+    if (fd == 0xFFFFFFFFu || !idx_item(f, f->fdarray_index, fd, &d, &dl)) return 0;
+    /* Offsets im FD-Private zählen ab dem CFF-Anfang: der liegt vor dem Name-INDEX */
+    return private_subrs(f, f->cff_start, d, dl);
+}
+
+/* ── GPOS: Lookups des Features 'kern' sammeln ────────────────────────── */
+
+static void load_gpos(nhal_ttf_font* f, uint32_t gpos) {
+    if (rd16(f, gpos) != 1u) return;
+    const uint32_t fl = gpos + rd16(f, gpos + 6u), ll = gpos + rd16(f, gpos + 8u);
+    if (fl == gpos || ll == gpos) return;
+    const uint16_t nf = rd16(f, fl), nl = rd16(f, ll);
+    for (uint32_t i = 0; i < nf; ++i) {
+        if (rd32(f, fl + 2u + 6u * i) != TAG('k', 'e', 'r', 'n')) continue;
+        const uint32_t ft = fl + rd16(f, fl + 2u + 6u * i + 4u);
+        const uint16_t n = rd16(f, ft + 2u);
+        for (uint32_t k = 0; k < n; ++k) {
+            const uint16_t li = rd16(f, ft + 4u + 2u * k);
+            if (li >= nl) continue;
+            const uint32_t lookup = ll + rd16(f, ll + 2u + 2u * li);
+            bool seen = false;
+            for (int j = 0; j < f->gpos_lookups; ++j) seen |= f->gpos_lookup[j] == lookup;
+            if (!seen && f->gpos_lookups < MAX_GPOS_LOOKUPS) f->gpos_lookup[f->gpos_lookups++] = lookup;
+        }
+    }
+}
+
 static void tt_destroy(nhal_ttf_font* f) {
     if (!f) return;
     if (f->data) g_alloc->free(g_alloc->user, f->data, f->size);
@@ -169,8 +377,7 @@ static nhal_status tt_load(const void* data, size_t size, nhal_ttf_font** out) {
     const char* why = NULL;
     nhal_code code = NHAL_ERR_INVALID_ARGUMENT;
     if (tag == TAG('O', 'T', 'T', 'O')) {
-        why = "CFF-Umrisse (.otf) werden nicht unterstützt";
-        code = NHAL_ERR_UNSUPPORTED;
+        f->is_cff = true;
     } else if (tag != 0x00010000u && tag != TAG('t', 'r', 'u', 'e')) {
         why = "Keine TrueType-Datei";
     }
@@ -180,13 +387,23 @@ static nhal_status tt_load(const void* data, size_t size, nhal_ttf_font** out) {
     const uint32_t maxp = hhea ? find_table(f, dir, TAG('m', 'a', 'x', 'p'), NULL) : 0;
     const uint32_t cmap = maxp ? find_table(f, dir, TAG('c', 'm', 'a', 'p'), NULL) : 0;
     uint32_t loca_len = 0;
+    uint32_t cff = 0, cff_len = 0;
     if (cmap) {
-        f->loca = find_table(f, dir, TAG('l', 'o', 'c', 'a'), &loca_len);
-        f->glyf = find_table(f, dir, TAG('g', 'l', 'y', 'f'), &f->glyf_len);
+        if (f->is_cff) {
+            cff = find_table(f, dir, TAG('C', 'F', 'F', ' '), &cff_len);
+            if (!cff && find_table(f, dir, TAG('C', 'F', 'F', '2'), NULL)) {
+                why = "CFF2 (variable OpenType-Schriften) wird nicht unterstützt";
+                code = NHAL_ERR_UNSUPPORTED;
+            }
+        } else {
+            f->loca = find_table(f, dir, TAG('l', 'o', 'c', 'a'), &loca_len);
+            f->glyf = find_table(f, dir, TAG('g', 'l', 'y', 'f'), &f->glyf_len);
+        }
         f->hmtx = find_table(f, dir, TAG('h', 'm', 't', 'x'), &f->hmtx_len);
         f->kern = find_table(f, dir, TAG('k', 'e', 'r', 'n'), &f->kern_len);
     }
-    if (!why && (!head || !hhea || !maxp || !cmap || !f->loca || !f->glyf || !f->hmtx)) why = "Pflichttabelle fehlt";
+    const bool outlines = f->is_cff ? cff != 0 : (f->loca && f->glyf);
+    if (!why && (!head || !hhea || !maxp || !cmap || !outlines || !f->hmtx)) why = "Pflichttabelle fehlt";
     if (!why) {
         f->units_per_em = rd16(f, head + 18u);
         f->loca_long = rds16(f, head + 50u) != 0;
@@ -195,10 +412,18 @@ static nhal_status tt_load(const void* data, size_t size, nhal_ttf_font** out) {
         f->line_gap = rds16(f, hhea + 8u);
         f->num_hmetrics = rd16(f, hhea + 34u);
         f->num_glyphs = rd16(f, maxp + 4u);
-        const uint32_t need = ((uint32_t)f->num_glyphs + 1u) * (f->loca_long ? 4u : 2u);
+        const uint32_t need = f->is_cff ? 0u : ((uint32_t)f->num_glyphs + 1u) * (f->loca_long ? 4u : 2u);
         if (f->units_per_em < 16u || f->num_glyphs == 0 || f->num_hmetrics == 0 || loca_len < need ||
             f->hmtx_len < 4u * (uint32_t)f->num_hmetrics || f->ascent <= f->descent)
             why = "Kopfdaten ungültig";
+    }
+    if (!why && f->is_cff) {
+        f->cff_start = cff;
+        why = load_cff(f, cff, cff_len);
+    }
+    if (!why) {
+        const uint32_t gpos = find_table(f, dir, TAG('G', 'P', 'O', 'S'), NULL);
+        if (gpos) load_gpos(f, gpos);
     }
     if (!why) {
         choose_cmap(f, cmap);
@@ -233,7 +458,7 @@ static void tt_metrics(const nhal_ttf_font* f, float scale, nhal_ttf_metrics* ou
 
 /* Anfang und Länge der Glyphe in 'glyf'; false = leer oder ungültig. */
 static bool glyph_range(const nhal_ttf_font* f, uint32_t g, uint32_t* at, uint32_t* len) {
-    if (g >= f->num_glyphs) return false;
+    if (g >= f->num_glyphs || f->is_cff) return false;
     uint32_t a, b;
     if (f->loca_long) {
         a = rd32(f, f->loca + 4u * g);
@@ -260,6 +485,8 @@ static void hmetrics(const nhal_ttf_font* f, uint32_t g, int* advance, int* lsb)
     }
 }
 
+static bool cff_bounds(const nhal_ttf_font* f, uint32_t g, float* x0, float* y0, float* x1, float* y1);
+
 static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale, nhal_ttf_glyph_info* out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
     memset(out, 0, sizeof *out);
@@ -270,9 +497,17 @@ static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale
     out->advance = (float)adv * scale;
     out->left_bearing = (float)lsb * scale;
     uint32_t at, len;
-    if (glyph_range(f, g, &at, &len) && rds16(f, at) != 0) {
-        const float x0 = (float)rds16(f, at + 2u) * scale, y0 = (float)rds16(f, at + 4u) * scale;
-        const float x1 = (float)rds16(f, at + 6u) * scale, y1 = (float)rds16(f, at + 8u) * scale;
+    float bx0, by0, bx1, by1;
+    bool have = false;
+    if (f->is_cff) {
+        have = cff_bounds(f, g, &bx0, &by0, &bx1, &by1);
+    } else if (glyph_range(f, g, &at, &len) && rds16(f, at) != 0) {
+        bx0 = (float)rds16(f, at + 2u), by0 = (float)rds16(f, at + 4u);
+        bx1 = (float)rds16(f, at + 6u), by1 = (float)rds16(f, at + 8u);
+        have = true;
+    }
+    if (have) {
+        const float x0 = bx0 * scale, y0 = by0 * scale, x1 = bx1 * scale, y1 = by1 * scale;
         if (x1 > x0 && y1 > y0 && x1 - x0 < 8192.0f && y1 - y0 < 8192.0f) {
             out->x0 = (int32_t)floorf_(x0);
             out->x1 = (int32_t)ceilf_(x1);
@@ -283,7 +518,114 @@ static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale
     return nhal_status_ok();
 }
 
+/* Index in einer Coverage-Tabelle; −1 = nicht enthalten. */
+static int32_t coverage_index(const nhal_ttf_font* f, uint32_t cov, uint32_t g) {
+    const uint16_t fmt = rd16(f, cov), n = rd16(f, cov + 2u);
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (fmt == 1) {
+            const uint16_t v = rd16(f, cov + 4u + 2u * mid);
+            if (v < g) lo = mid + 1u;
+            else if (v > g) hi = mid;
+            else return (int32_t)mid;
+        } else if (fmt == 2) {
+            const size_t r = (size_t)cov + 4u + 6u * mid;
+            if (rd16(f, r + 2u) < g) lo = mid + 1u;
+            else if (rd16(f, r) > g) hi = mid;
+            else return (int32_t)(rd16(f, r + 4u) + (g - rd16(f, r)));
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static uint32_t class_of(const nhal_ttf_font* f, uint32_t cd, uint32_t g) {
+    const uint16_t fmt = rd16(f, cd);
+    if (fmt == 1) {
+        const uint16_t start = rd16(f, cd + 2u), n = rd16(f, cd + 4u);
+        return g >= start && g - start < n ? rd16(f, cd + 6u + 2u * (g - start)) : 0u;
+    }
+    if (fmt != 2) return 0;
+    uint32_t lo = 0, hi = rd16(f, cd + 2u);
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        const size_t r = (size_t)cd + 4u + 6u * mid;
+        if (rd16(f, r + 2u) < g) lo = mid + 1u;
+        else if (rd16(f, r) > g) hi = mid;
+        else return rd16(f, r + 4u);
+    }
+    return 0;
+}
+
+static uint32_t popcount8(uint32_t v) {
+    uint32_t n = 0;
+    for (v &= 0xFFu; v; v &= v - 1u) ++n;
+    return n;
+}
+
+/* PairPos-Untertabelle: true = sie gilt für das Paar (Wert in *out, XAdvance der ersten Glyphe). */
+static bool pair_pos(const nhal_ttf_font* f, uint32_t st, uint32_t left, uint32_t right, int* out) {
+    const uint16_t fmt = rd16(f, st), vf1 = rd16(f, st + 4u), vf2 = rd16(f, st + 6u);
+    const int32_t ci = coverage_index(f, st + rd16(f, st + 2u), left); /* gilt nur für abgedeckte erste Glyphen */
+    if (ci < 0) return false;
+    const uint32_t size1 = 2u * popcount8(vf1), size2 = 2u * popcount8(vf2);
+    const uint32_t xadv = 2u * popcount8(vf1 & 3u); /* XPlacement, YPlacement stehen davor */
+    if (fmt == 1) {
+        if ((uint32_t)ci >= rd16(f, st + 8u)) return false;
+        const uint32_t ps = st + rd16(f, st + 10u + 2u * (uint32_t)ci);
+        const uint32_t rec = 2u + size1 + size2;
+        uint32_t lo = 0, hi = rd16(f, ps);
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2u;
+            const size_t r = (size_t)ps + 2u + (size_t)rec * mid;
+            const uint16_t second = rd16(f, r);
+            if (second < right) lo = mid + 1u;
+            else if (second > right) hi = mid;
+            else {
+                *out = (vf1 & 4u) ? rds16(f, r + 2u + xadv) : 0;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (fmt == 2) {
+        const uint32_t c1 = class_of(f, st + rd16(f, st + 8u), left), c2 = class_of(f, st + rd16(f, st + 10u), right);
+        const uint16_t n1 = rd16(f, st + 12u), n2 = rd16(f, st + 14u);
+        if (c1 >= n1 || c2 >= n2) return false;
+        const size_t r = (size_t)st + 16u + ((size_t)c1 * n2 + c2) * (size1 + size2);
+        *out = (vf1 & 4u) ? rds16(f, r + xadv) : 0;
+        return true;
+    }
+    return false;
+}
+
+static int gpos_kerning(const nhal_ttf_font* f, uint32_t left, uint32_t right) {
+    int sum = 0;
+    for (int i = 0; i < f->gpos_lookups; ++i) {
+        const uint32_t lk = f->gpos_lookup[i];
+        const uint16_t type = rd16(f, lk), n = rd16(f, lk + 4u);
+        for (uint32_t k = 0; k < n; ++k) { /* erste zutreffende Untertabelle gilt */
+            uint32_t st = lk + rd16(f, lk + 6u + 2u * k);
+            if (type == 9) { /* Extension */
+                if (rd16(f, st) != 1u || rd16(f, st + 2u) != 2u) continue;
+                st += rd32(f, st + 4u);
+            } else if (type != 2) {
+                break;
+            }
+            int v = 0;
+            if (pair_pos(f, st, left, right, &v)) {
+                sum += v;
+                break;
+            }
+        }
+    }
+    return sum;
+}
+
 static float tt_kerning(const nhal_ttf_font* f, uint32_t left, uint32_t right, float scale) {
+    if (f && f->gpos_lookups) return left < f->num_glyphs && right < f->num_glyphs ? (float)gpos_kerning(f, left, right) * scale : 0.0f;
     if (!f || !f->kern || f->kern_len < 18u || rd16(f, f->kern) != 0 || rd16(f, f->kern + 2u) == 0) return 0.0f;
     const uint32_t st = f->kern + 4u;
     const uint16_t coverage = rd16(f, st + 4u);
@@ -387,6 +729,24 @@ static void quad(raster* r, float x0, float y0, float cx, float cy, float x1, fl
         const float t = (float)i / (float)n, u = 1.0f - t;
         const float qx = u * u * x0 + 2.0f * u * t * cx + t * t * x1;
         const float qy = u * u * y0 + 2.0f * u * t * cy + t * t * y1;
+        line(r, px, py, qx, qy);
+        px = qx;
+        py = qy;
+    }
+}
+
+static void cubic(raster* r, float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
+    /* Abweichung ≤ 3/4 · max|zweite Differenz| / n²; Ziel ≤ 0,025 Pixel wie bei quad */
+    const float d1 = absf_(x0 - 2.0f * x1 + x2) + absf_(y0 - 2.0f * y1 + y2);
+    const float d2 = absf_(x1 - 2.0f * x2 + x3) + absf_(y1 - 2.0f * y2 + y3);
+    const float dev = 30.0f * (d1 > d2 ? d1 : d2); /* n² ≥ 30 · max|Δ²| ⇒ ≤ 0,025 px */
+    int n = 1;
+    while (n < 128 && (float)(n * n) < dev) ++n;
+    float px = x0, py = y0;
+    for (int i = 1; i <= n; ++i) {
+        const float t = (float)i / (float)n, u = 1.0f - t;
+        const float a = u * u * u, b = 3.0f * u * u * t, c = 3.0f * u * t * t, d = t * t * t;
+        const float qx = a * x0 + b * x1 + c * x2 + d * x3, qy = a * y0 + b * y1 + c * y2 + d * y3;
         line(r, px, py, qx, qy);
         px = qx;
         py = qy;
@@ -564,6 +924,308 @@ static nhal_status outline(const nhal_ttf_font* f, uint32_t g, const xform* m, r
     return nhal_status_ok();
 }
 
+/* ── CFF: Type-2-Charstrings ──────────────────────────────────────────── */
+
+/* Stift: rastert (r != NULL) oder sammelt nur die Grenzen in Schrifteinheiten. */
+typedef struct pen {
+    raster* r;
+    xform m;
+    bool any;
+    float bx0, by0, bx1, by1; /* Grenzen */
+    float x, y, sx, sy;       /* aktueller Punkt, Anfang der Kontur */
+    bool open;
+} pen;
+
+static void pen_point(pen* p, float x, float y) {
+    if (!p->any) {
+        p->bx0 = p->bx1 = x;
+        p->by0 = p->by1 = y;
+        p->any = true;
+    }
+    p->bx0 = x < p->bx0 ? x : p->bx0;
+    p->bx1 = x > p->bx1 ? x : p->bx1;
+    p->by0 = y < p->by0 ? y : p->by0;
+    p->by1 = y > p->by1 ? y : p->by1;
+}
+
+static float sqrtf_(float v) {
+    if (v <= 0.0f) return 0.0f;
+    float r = v > 1.0f ? v : 1.0f;
+    for (int i = 0; i < 30; ++i) r = 0.5f * (r + v / r);
+    return r;
+}
+
+/* Extrema einer kubischen Kurve je Achse (Nullstellen der Ableitung in (0, 1)). */
+static void cubic_extrema(pen* p, const float* x, const float* y) {
+    for (int axis = 0; axis < 2; ++axis) {
+        const float* v = axis == 0 ? x : y;
+        const float a = -v[0] + 3.0f * v[1] - 3.0f * v[2] + v[3];
+        const float b = 2.0f * (v[0] - 2.0f * v[1] + v[2]);
+        const float c = v[1] - v[0];
+        float t[2];
+        int n = 0;
+        if (absf_(a) < 1e-6f) {
+            if (absf_(b) > 1e-6f) t[n++] = -c / b;
+        } else {
+            const float disc = b * b - 4.0f * a * c;
+            if (disc >= 0.0f) {
+                const float s = sqrtf_(disc);
+                t[n++] = (-b + s) / (2.0f * a);
+                t[n++] = (-b - s) / (2.0f * a);
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            if (!(t[i] > 0.0f && t[i] < 1.0f)) continue;
+            const float u = 1.0f - t[i], tt = t[i];
+            const float k0 = u * u * u, k1 = 3.0f * u * u * tt, k2 = 3.0f * u * tt * tt, k3 = tt * tt * tt;
+            pen_point(p, k0 * x[0] + k1 * x[1] + k2 * x[2] + k3 * x[3], k0 * y[0] + k1 * y[1] + k2 * y[2] + k3 * y[3]);
+        }
+    }
+}
+
+static void pen_line(pen* p, float x, float y) {
+    if (p->r) {
+        const xform* m = &p->m;
+        line(p->r, m->a * p->x + m->c * p->y + m->e, m->b * p->x + m->d * p->y + m->f, m->a * x + m->c * y + m->e,
+             m->b * x + m->d * y + m->f);
+    } else {
+        pen_point(p, p->x, p->y);
+        pen_point(p, x, y);
+    }
+    p->x = x;
+    p->y = y;
+}
+
+static void pen_cubic(pen* p, float x1, float y1, float x2, float y2, float x3, float y3) {
+    if (p->r) {
+        const xform* m = &p->m;
+        cubic(p->r, m->a * p->x + m->c * p->y + m->e, m->b * p->x + m->d * p->y + m->f, m->a * x1 + m->c * y1 + m->e,
+              m->b * x1 + m->d * y1 + m->f, m->a * x2 + m->c * y2 + m->e, m->b * x2 + m->d * y2 + m->f,
+              m->a * x3 + m->c * y3 + m->e, m->b * x3 + m->d * y3 + m->f);
+    } else {
+        const float xs[4] = { p->x, x1, x2, x3 }, ys[4] = { p->y, y1, y2, y3 };
+        pen_point(p, p->x, p->y);
+        pen_point(p, x3, y3);
+        cubic_extrema(p, xs, ys);
+    }
+    p->x = x3;
+    p->y = y3;
+}
+
+static void pen_close(pen* p) {
+    if (p->open && (p->x != p->sx || p->y != p->sy)) pen_line(p, p->sx, p->sy);
+    p->open = false;
+}
+
+static void pen_move(pen* p, float x, float y) {
+    pen_close(p);
+    p->x = p->sx = x;
+    p->y = p->sy = y;
+    p->open = true;
+}
+
+typedef struct charstring {
+    const nhal_ttf_font* f;
+    pen* p;
+    float st[CFF_STACK];
+    int sp;
+    int stems;
+    bool width_done, ended;
+    uint32_t ops;
+    uint32_t lsubrs;
+} charstring;
+
+static int32_t subr_bias(uint32_t count) { return count < 1240u ? 107 : count < 33900u ? 1131 : 32768; }
+
+/* Breite vor dem ersten Stapel leerenden Operator: genau dann, wenn ein Argument zu viel da ist. */
+static int take_width(charstring* c, bool extra) {
+    const int skip = !c->width_done && extra ? 1 : 0;
+    c->width_done = true;
+    return skip;
+}
+
+static void rcurve(charstring* c, float dx1, float dy1, float dx2, float dy2, float dx3, float dy3) {
+    pen* p = c->p;
+    const float x1 = p->x + dx1, y1 = p->y + dy1, x2 = x1 + dx2, y2 = y1 + dy2;
+    pen_cubic(p, x1, y1, x2, y2, x2 + dx3, y2 + dy3);
+}
+
+static void run_charstring(charstring* c, uint32_t at, uint32_t len, int depth) {
+    const nhal_ttf_font* f = c->f;
+    pen* p = c->p;
+    float* s = c->st;
+    size_t i = at;
+    const size_t end = (size_t)at + len;
+    while (i < end && !c->ended) {
+        if (++c->ops > CFF_MAX_OPS) {
+            c->ended = true;
+            return;
+        }
+        const uint8_t b = rd8(f, i);
+        /* Zahlen */
+        if (b >= 32 || b == 28) {
+            float v;
+            if (b == 28) {
+                v = (float)(int16_t)rd16(f, i + 1u);
+                i += 3;
+            } else if (b <= 246) {
+                v = (float)b - 139.0f;
+                i += 1;
+            } else if (b <= 250) {
+                v = (float)((b - 247) * 256 + rd8(f, i + 1u) + 108);
+                i += 2;
+            } else if (b <= 254) {
+                v = (float)(-(b - 251) * 256 - rd8(f, i + 1u) - 108);
+                i += 2;
+            } else {
+                v = (float)(int32_t)rd32(f, i + 1u) / 65536.0f;
+                i += 5;
+            }
+            if (c->sp < CFF_STACK) s[c->sp++] = v;
+            continue;
+        }
+        ++i;
+        int k = 0;
+        const int n = c->sp;
+        switch (b) {
+            case 1: case 3: case 18: case 23: /* hstem, vstem, hstemhm, vstemhm */
+                k = take_width(c, n & 1);
+                c->stems += (n - k) / 2;
+                break;
+            case 19: case 20: /* hintmask, cntrmask (davor: implizite vstem) */
+                k = take_width(c, n & 1);
+                c->stems += (n - k) / 2;
+                i += (size_t)(c->stems + 7) / 8u;
+                break;
+            case 21: /* rmoveto */
+                k = take_width(c, n > 2);
+                if (n - k >= 2) pen_move(p, p->x + s[k], p->y + s[k + 1]);
+                break;
+            case 22: /* hmoveto */
+                k = take_width(c, n > 1);
+                if (n - k >= 1) pen_move(p, p->x + s[k], p->y);
+                break;
+            case 4: /* vmoveto */
+                k = take_width(c, n > 1);
+                if (n - k >= 1) pen_move(p, p->x, p->y + s[k]);
+                break;
+            case 5: /* rlineto */
+                for (; k + 1 < n; k += 2) pen_line(p, p->x + s[k], p->y + s[k + 1]);
+                break;
+            case 6: case 7: { /* hlineto, vlineto: abwechselnd */
+                bool horizontal = b == 6;
+                for (; k < n; ++k, horizontal = !horizontal) {
+                    if (horizontal) pen_line(p, p->x + s[k], p->y);
+                    else pen_line(p, p->x, p->y + s[k]);
+                }
+                break;
+            }
+            case 8: /* rrcurveto */
+                for (; k + 5 < n; k += 6) rcurve(c, s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
+                break;
+            case 24: /* rcurveline */
+                for (; k + 5 < n - 2; k += 6) rcurve(c, s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
+                if (k + 1 < n) pen_line(p, p->x + s[k], p->y + s[k + 1]);
+                break;
+            case 25: /* rlinecurve */
+                for (; k + 1 < n - 6; k += 2) pen_line(p, p->x + s[k], p->y + s[k + 1]);
+                if (k + 5 < n) rcurve(c, s[k], s[k + 1], s[k + 2], s[k + 3], s[k + 4], s[k + 5]);
+                break;
+            case 26: { /* vvcurveto */
+                float dx1 = 0.0f;
+                if (n & 1) dx1 = s[k++];
+                for (; k + 3 < n; k += 4, dx1 = 0.0f) rcurve(c, dx1, s[k], s[k + 1], s[k + 2], 0.0f, s[k + 3]);
+                break;
+            }
+            case 27: { /* hhcurveto */
+                float dy1 = 0.0f;
+                if (n & 1) dy1 = s[k++];
+                for (; k + 3 < n; k += 4, dy1 = 0.0f) rcurve(c, s[k], dy1, s[k + 1], s[k + 2], s[k + 3], 0.0f);
+                break;
+            }
+            case 30: case 31: { /* vhcurveto, hvcurveto: abwechselnd, letzte Kurve mit optionalem 5. Wert */
+                bool horizontal = b == 31;
+                for (; k + 3 < n; k += 4, horizontal = !horizontal) {
+                    const float last = n - k == 5 ? s[k + 4] : 0.0f;
+                    if (horizontal) rcurve(c, s[k], 0.0f, s[k + 1], s[k + 2], last, s[k + 3]);
+                    else rcurve(c, 0.0f, s[k], s[k + 1], s[k + 2], s[k + 3], last);
+                }
+                break;
+            }
+            case 10: case 29: { /* callsubr, callgsubr */
+                if (n < 1 || depth >= CFF_MAX_DEPTH) {
+                    c->ended = true;
+                    return;
+                }
+                const uint32_t idx = b == 10 ? c->lsubrs : f->gsubr_index;
+                const int32_t num = (int32_t)s[--c->sp] + subr_bias(idx ? rd16(f, idx) : 0u);
+                uint32_t sa, sl;
+                if (num < 0 || !idx_item(f, idx, (uint32_t)num, &sa, &sl)) {
+                    c->ended = true;
+                    return;
+                }
+                run_charstring(c, sa, sl, depth + 1);
+                continue; /* Stapel bleibt für den Aufrufer */
+            }
+            case 11: /* return */
+                return;
+            case 14: /* endchar (seac-Form mit 4 Argumenten wird ohne Akzent gezeichnet) */
+                take_width(c, n == 1 || n == 5);
+                pen_close(p);
+                c->ended = true;
+                return;
+            case 12: {
+                const uint8_t e = rd8(f, i++);
+                if (e == 35 && n >= 13) { /* flex */
+                    rcurve(c, s[0], s[1], s[2], s[3], s[4], s[5]);
+                    rcurve(c, s[6], s[7], s[8], s[9], s[10], s[11]);
+                } else if (e == 34 && n >= 7) { /* hflex */
+                    const float y0 = p->y;
+                    rcurve(c, s[0], 0.0f, s[1], s[2], s[3], 0.0f);
+                    rcurve(c, s[4], 0.0f, s[5], y0 - p->y, s[6], 0.0f);
+                } else if (e == 36 && n >= 9) { /* hflex1 */
+                    const float y0 = p->y;
+                    rcurve(c, s[0], s[1], s[2], s[3], s[4], 0.0f);
+                    const float y5 = p->y + s[7];
+                    rcurve(c, s[5], 0.0f, s[6], s[7], s[8], y0 - y5);
+                } else if (e == 37 && n >= 11) { /* flex1 */
+                    float dx = 0.0f, dy = 0.0f;
+                    for (int q = 0; q < 10; q += 2) dx += s[q], dy += s[q + 1];
+                    /* letzter Punkt: d6 auf der Hauptachse, auf der anderen zurück zum Anfang */
+                    const bool horiz = absf_(dx) > absf_(dy);
+                    rcurve(c, s[0], s[1], s[2], s[3], s[4], s[5]);
+                    rcurve(c, s[6], s[7], s[8], s[9], horiz ? s[10] : -dx, horiz ? -dy : s[10]);
+                }
+                break; /* Rechenoperatoren (veraltet): Stapel leeren */
+            }
+            default: break;
+        }
+        c->sp = 0;
+    }
+}
+
+static void cff_outline(const nhal_ttf_font* f, uint32_t g, pen* p) {
+    uint32_t at, len;
+    if (g >= f->num_glyphs || !idx_item(f, f->cs_index, g, &at, &len)) return;
+    charstring c;
+    memset(&c, 0, sizeof c);
+    c.f = f;
+    c.p = p;
+    c.lsubrs = local_subrs(f, g);
+    run_charstring(&c, at, len, 0);
+    pen_close(p);
+}
+
+/* Grenzen in Schrifteinheiten; false = leere Glyphe. */
+static bool cff_bounds(const nhal_ttf_font* f, uint32_t g, float* x0, float* y0, float* x1, float* y1) {
+    pen p;
+    memset(&p, 0, sizeof p);
+    cff_outline(f, g, &p);
+    if (!p.any || !(p.bx1 - p.bx0 < 1e7f) || !(p.by1 - p.by0 < 1e7f)) return false;
+    *x0 = p.bx0, *y0 = p.by0, *x1 = p.bx1, *y1 = p.by1;
+    return true;
+}
+
 static nhal_status tt_rasterize(const nhal_ttf_font* f, uint32_t g, float scale, uint8_t* dst, uint32_t width,
                                 uint32_t height, uint32_t stride) {
     nhal_ttf_glyph_info gi;
@@ -581,7 +1243,15 @@ static nhal_status tt_rasterize(const nhal_ttf_font* f, uint32_t g, float scale,
     raster r = { acc, w, h };
     /* Schrifteinheiten → Pixel im Puffer: y kippen, Ursprung auf (x0, y0) */
     const xform m = { scale, 0.0f, 0.0f, -scale, -(float)gi.x0, -(float)gi.y0 };
-    s = outline(f, g, &m, &r, 0);
+    if (f->is_cff) {
+        pen p;
+        memset(&p, 0, sizeof p);
+        p.r = &r;
+        p.m = m;
+        cff_outline(f, g, &p);
+    } else {
+        s = outline(f, g, &m, &r, 0);
+    }
     if (s.code == NHAL_OK) {
         float sum = 0.0f;
         for (int y = 0; y < h; ++y) {

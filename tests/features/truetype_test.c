@@ -1,12 +1,13 @@
 /*
  * text.truetype: Der Test baut sich eine kleine TrueType-Datei selbst
  * (Quadrat, Kreis nur aus Kontrollpunkten, zusammengesetzte Glyphe mit
- * Skalierung, Kerning, cmap Format 4 bzw. 12) und prüft Maße, Rasterung
+ * Skalierung, Kerning, cmap Format 4 bzw. 12), dazu eine Fassung mit GPOS und
+ * eine OpenType-Schrift mit CFF-Umrissen, und prüft Maße, Rasterung
  * (exakte Abdeckung, Kantenglättung bei halben Pixeln), Atlas und Fehler.
  * Kaputte Dateien (abgeschnitten, Bytes verfälscht) dürfen nur Fehler oder
  * leere Glyphen liefern.
  *
- * NHAL_TTF=<datei.ttf>: zusätzlich eine echte Schrift laden und alle
+ * NHAL_TTF=<datei.ttf|.otf|.ttc>: zusätzlich eine echte Schrift laden und alle
  * Standardzeichen rastern (z. B. Umlaute als zusammengesetzte Glyphen).
  */
 #include "nhal/features/text/truetype.h"
@@ -67,13 +68,147 @@ static size_t put_glyf(size_t at, size_t* loca) {
     return p - at;
 }
 
-static size_t build(bool with_cmap12) {
+/* Type-2-Zahl anhängen: kurze Formen und für große Werte Operator 28 (int16). */
+static void cs_num(uint8_t* b, size_t* n, int v) {
+    if (v >= -107 && v <= 107) {
+        b[(*n)++] = (uint8_t)(v + 139);
+    } else if (v >= 108 && v <= 1131) {
+        b[(*n)++] = (uint8_t)(247 + (v - 108) / 256);
+        b[(*n)++] = (uint8_t)((v - 108) % 256);
+    } else if (v <= -108 && v >= -1131) {
+        b[(*n)++] = (uint8_t)(251 + (-v - 108) / 256);
+        b[(*n)++] = (uint8_t)((-v - 108) % 256);
+    } else {
+        b[(*n)++] = 28;
+        b[(*n)++] = (uint8_t)((uint16_t)v >> 8);
+        b[(*n)++] = (uint8_t)v;
+    }
+}
+
+static void cs_nums(uint8_t* b, size_t* n, const int* v, int count, uint8_t op) {
+    for (int i = 0; i < count; ++i) cs_num(b, n, v[i]);
+    b[(*n)++] = op;
+}
+
+/* INDEX mit offSize 1 schreiben; Größe zurück. */
+static size_t put_index(size_t at, const uint8_t* const* items, const size_t* lens, int count) {
+    w16(at, (uint32_t)count);
+    g_font[at + 2] = 1;
+    size_t off = 1, data = at + 3 + (size_t)count + 1;
+    g_font[at + 3] = 1;
+    for (int i = 0; i < count; ++i) {
+        memcpy(&g_font[data + off - 1], items[i], lens[i]);
+        off += lens[i];
+        g_font[at + 4 + (size_t)i] = (uint8_t)off;
+    }
+    return data + off - 1 - at;
+}
+
+/* CFF-Tabelle: Glyphen wie bei glyf, 3 = Kreis wie 2, aber mit hvcurveto (statt der zusammengesetzten Glyphe). */
+static size_t put_cff(size_t at) {
+    uint8_t g1[32], g2[64], g3[64], gsub[48], lsub[16];
+    size_t n1 = 0, n2 = 0, n3 = 0, ng = 0, nl = 0;
+    /* 1: Breite 600, hstem, hintmask, Umriss in lokaler Subroutine */
+    static const int stem[3] = { 600, 0, 500 };
+    cs_nums(g1, &n1, stem, 3, 1);
+    g1[n1++] = 19, g1[n1++] = 0x80;
+    static const int origin[2] = { 0, 0 };
+    cs_nums(g1, &n1, origin, 2, 21);
+    cs_num(g1, &n1, -107), g1[n1++] = 10;
+    g1[n1++] = 14;
+    static const int box[3] = { 500, 500, -500 };
+    cs_nums(lsub, &nl, box, 3, 6);
+    lsub[nl++] = 11;
+    /* 2: Kreis aus vier kubischen Kurven (exakt die quadratischen aus glyf, 600er Quadrat), Hälfte global */
+    static const int start[2] = { 300, 0 };
+    cs_nums(g2, &n2, start, 2, 21);
+    static const int c12[12] = { -200, 0, -100, 100, 0, 200, 0, 200, 100, 100, 200, 0 };
+    cs_nums(g2, &n2, c12, 12, 8);
+    cs_num(g2, &n2, -107), g2[n2++] = 29;
+    g2[n2++] = 14;
+    static const int c34[12] = { 200, 0, 100, -100, 0, -200, 0, -200, -100, -100, -200, 0 };
+    cs_nums(gsub, &ng, c34, 12, 8);
+    gsub[ng++] = 11;
+    /* 3: derselbe Kreis über hvcurveto (abwechselnd waagrecht/senkrecht beginnend) */
+    cs_nums(g3, &n3, start, 2, 21);
+    static const int hv[16] = { -200, -100, 100, 200, 200, 100, 100, 200, 200, 100, -100, -200, -200, -100, -100, -200 };
+    cs_nums(g3, &n3, hv, 16, 31);
+    g3[n3++] = 14;
+    static const uint8_t g0[1] = { 14 };
+
+    size_t p = at;
+    g_font[p] = 1, g_font[p + 1] = 0, g_font[p + 2] = 4, g_font[p + 3] = 1;
+    p += 4;
+    const uint8_t* name[1] = { (const uint8_t*)"T" };
+    const size_t name_len[1] = { 1 };
+    p += put_index(p, name, name_len, 1);
+    const size_t top = p; /* Top DICT INDEX mit 17 Bytes Daten, Werte unten */
+    p += 2 + 1 + 2 + 17;
+    w16(p, 0); /* String INDEX leer */
+    p += 2;
+    const uint8_t* gs[1] = { gsub };
+    p += put_index(p, gs, &ng, 1);
+    const size_t cs = p;
+    const uint8_t* glyphs[4] = { g0, g1, g2, g3 };
+    const size_t lens[4] = { 1, n1, n2, n3 };
+    p += put_index(p, glyphs, lens, 4);
+    const size_t priv = p;
+    g_font[p] = 29, w32(p + 1, 6), g_font[p + 5] = 19; /* Subrs direkt hinter dem Private DICT */
+    p += 6;
+    const uint8_t* ls[1] = { lsub };
+    p += put_index(p, ls, &nl, 1);
+    /* Top DICT: CharStrings (17), Private (18: Größe, Offset) – Offsets ab CFF-Anfang */
+    uint8_t td[17];
+    td[0] = 29, td[1] = 0, td[2] = 0, td[3] = (uint8_t)((cs - at) >> 8), td[4] = (uint8_t)(cs - at), td[5] = 17;
+    td[6] = 29, td[7] = 0, td[8] = 0, td[9] = 0, td[10] = 6;
+    td[11] = 29, td[12] = 0, td[13] = 0, td[14] = (uint8_t)((priv - at) >> 8), td[15] = (uint8_t)(priv - at), td[16] = 18;
+    const uint8_t* tds[1] = { td };
+    const size_t td_len[1] = { 17 };
+    put_index(top, tds, td_len, 1);
+    return p - at;
+}
+
+/* GPOS mit Feature 'kern': Lookup 0 = PairPos Format 2 (Klassen), (1, 2) = −150;
+ * Lookup 1 = Extension → PairPos Format 1 mit XPlacement + XAdvance, (2, 1) = +40, (2, 3) = −30. */
+static size_t put_gpos(size_t at) {
+    const size_t sl = at + 10, fl = sl + 2, ll = fl + 16;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(fl, 1), memcpy(&g_font[fl + 2], "kern", 4), w16(fl + 6, 8);
+    w16(fl + 10, 2), w16(fl + 12, 0), w16(fl + 14, 1);
+    const size_t l0 = ll + 6;
+    w16(ll, 2), w16(ll + 2, (uint32_t)(l0 - ll));
+    w16(l0, 2), w16(l0 + 4, 1), w16(l0 + 6, 8);
+    const size_t pp = l0 + 8;
+    w16(pp, 2), w16(pp + 2, 24), w16(pp + 4, 4), w16(pp + 8, 30), w16(pp + 10, 38), w16(pp + 12, 2), w16(pp + 14, 2);
+    w16(pp + 22, (uint16_t)-150);         /* Klasse 1 × Klasse 1 */
+    w16(pp + 24, 1), w16(pp + 26, 1), w16(pp + 28, 1); /* Coverage: Glyphe 1 */
+    w16(pp + 30, 1), w16(pp + 32, 1), w16(pp + 34, 1), w16(pp + 36, 1); /* ClassDef1: Glyphe 1 → 1 */
+    w16(pp + 38, 2), w16(pp + 40, 1), w16(pp + 42, 2), w16(pp + 44, 2), w16(pp + 46, 1); /* ClassDef2: 2 → 1 */
+    const size_t l1 = pp + 48;
+    w16(ll + 4, (uint32_t)(l1 - ll));
+    w16(l1, 9), w16(l1 + 4, 1), w16(l1 + 6, 8);
+    const size_t ext = l1 + 8;
+    w16(ext, 1), w16(ext + 2, 2), w32(ext + 4, 8);
+    const size_t p1 = ext + 8;
+    w16(p1, 1), w16(p1 + 2, 12), w16(p1 + 4, 5), w16(p1 + 8, 1), w16(p1 + 10, 18);
+    w16(p1 + 12, 1), w16(p1 + 14, 1), w16(p1 + 16, 2); /* Coverage: Glyphe 2 */
+    w16(p1 + 18, 2);
+    w16(p1 + 20, 1), w16(p1 + 22, 7), w16(p1 + 24, 40);
+    w16(p1 + 26, 3), w16(p1 + 28, 0), w16(p1 + 30, (uint16_t)-30);
+    return p1 + 32 - at;
+}
+
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4 };
+
+static size_t build(int kind) {
     memset(g_font, 0, sizeof g_font);
-    table t[8] = { { "cmap", 0, 0 }, { "glyf", 0, 0 }, { "head", 0, 0 }, { "hhea", 0, 0 },
-                   { "hmtx", 0, 0 }, { "kern", 0, 0 }, { "loca", 0, 0 }, { "maxp", 0, 0 } };
-    size_t p = 12 + 16 * 8;
+    const bool with_cmap12 = (kind & FONT_CMAP12) != 0, cff = (kind & FONT_CFF) != 0;
+    table t[10];
+    int nt = 0;
+    size_t p = 12 + 16 * 10;
     /* cmap */
-    t[0].at = p;
+    table* tc = &t[nt++];
+    tc->tag = "cmap", tc->at = p;
     w16(p + 2, with_cmap12 ? 2 : 1);
     w16(p + 4, 3), w16(p + 6, 1), w32(p + 8, with_cmap12 ? 20 : 12);
     if (with_cmap12) w16(p + 12, 3), w16(p + 14, 10), w32(p + 16, 68);
@@ -92,45 +227,64 @@ static size_t build(bool with_cmap12) {
         w16(c, 12), w32(c + 4, 16 + 48), w32(c + 12, 4);
         for (int i = 0; i < 4; ++i)
             for (int k = 0; k < 3; ++k) w32(c + 16 + 12 * (size_t)i + 4 * (size_t)k, groups[i][k]);
-        t[0].len = 68 + 64;
+        tc->len = 68 + 64;
     } else {
-        t[0].len = 12 + 48;
+        tc->len = 12 + 48;
     }
-    p += (t[0].len + 3) & ~(size_t)3;
-    /* glyf und loca */
+    p += (tc->len + 3) & ~(size_t)3;
     size_t loca[5];
-    t[1].at = p;
-    t[1].len = put_glyf(p, loca);
-    p += (t[1].len + 3) & ~(size_t)3;
+    if (cff) {
+        table* x = &t[nt++];
+        x->tag = "CFF ", x->at = p, x->len = put_cff(p);
+        p += (x->len + 3) & ~(size_t)3;
+    } else {
+        table* x = &t[nt++];
+        x->tag = "glyf", x->at = p, x->len = put_glyf(p, loca);
+        p += (x->len + 3) & ~(size_t)3;
+    }
+    if (kind & FONT_GPOS) {
+        table* x = &t[nt++];
+        x->tag = "GPOS", x->at = p, x->len = put_gpos(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
     /* head */
-    t[2].at = p, t[2].len = 54;
+    table* th = &t[nt++];
+    th->tag = "head", th->at = p, th->len = 54;
     w32(p, 0x00010000u), w32(p + 12, 0x5F0F3CF5u), w16(p + 18, 1000), w16(p + 40, 750), w16(p + 42, 500),
         w16(p + 50, 1);
     p += 56;
     /* hhea */
-    t[3].at = p, t[3].len = 36;
+    table* hh = &t[nt++];
+    hh->tag = "hhea", hh->at = p, hh->len = 36;
     w32(p, 0x00010000u), w16(p + 4, 800), w16(p + 6, (uint16_t)-200), w16(p + 34, 4);
     p += 36;
     /* hmtx */
-    t[4].at = p, t[4].len = 16;
+    table* hm = &t[nt++];
+    hm->tag = "hmtx", hm->at = p, hm->len = 16;
     for (int i = 0; i < 4; ++i) w16(p + 4 * (size_t)i, 600);
     p += 16;
     /* kern: Paar (1, 2) = −100 */
-    t[5].at = p, t[5].len = 24;
+    table* tk = &t[nt++];
+    tk->tag = "kern", tk->at = p, tk->len = 24;
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
-    /* loca (lang) */
-    t[6].at = p, t[6].len = 20;
-    for (int i = 0; i < 5; ++i) w32(p + 4 * (size_t)i, (uint32_t)loca[i]);
-    p += 20;
+    if (!cff) { /* loca (lang) */
+        table* tl = &t[nt++];
+        tl->tag = "loca", tl->at = p, tl->len = 20;
+        for (int i = 0; i < 5; ++i) w32(p + 4 * (size_t)i, (uint32_t)loca[i]);
+        p += 20;
+    }
     /* maxp 0.5 */
-    t[7].at = p, t[7].len = 6;
+    table* tm = &t[nt++];
+    tm->tag = "maxp", tm->at = p, tm->len = 6;
     w32(p, 0x00005000u), w16(p + 4, 4);
     p += 8;
     /* Verzeichnis */
-    w32(0, 0x00010000u), w16(4, 8);
-    for (int i = 0; i < 8; ++i) {
+    if (cff) memcpy(g_font, "OTTO", 4);
+    else w32(0, 0x00010000u);
+    w16(4, (uint32_t)nt);
+    for (int i = 0; i < nt; ++i) {
         const size_t r = 12 + 16 * (size_t)i;
         memcpy(&g_font[r], t[i].tag, 4);
         w32(r + 8, (uint32_t)t[i].at), w32(r + 12, (uint32_t)t[i].len);
@@ -142,7 +296,7 @@ static size_t build(bool with_cmap12) {
 
 static void synthetic(void) {
     nhal_ttf_font* f = NULL;
-    g_size = build(false);
+    g_size = build(FONT_TT);
     CHECK_OK(T->load(g_font, g_size, &f));
     if (!f) return;
     const float s = T->scale_for_pixel_height(f, 20.0f);
@@ -220,7 +374,7 @@ static void synthetic(void) {
     printf("truetype_test: Maße, Kerning, zusammengesetzte Glyphe, Atlas geprüft\n");
 
     /* cmap 12 wird vor cmap 4 gewählt und reicht über 0xFFFF hinaus */
-    g_size = build(true);
+    g_size = build(FONT_CMAP12);
     CHECK_OK(T->load(g_font, g_size, &f));
     if (f) {
         CHECK(T->glyph_index(f, 0x1F600) == 1 && T->glyph_index(f, 'C') == 3);
@@ -228,13 +382,64 @@ static void synthetic(void) {
     }
 }
 
+/* Kerning aus GPOS hat Vorrang vor 'kern'; CFF-Umrisse wie die glyf-Glyphen. */
+static void gpos_and_cff(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_GPOS);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (f) {
+        const float s = 0.02f;
+        CHECK(absd(T->kerning(f, 1, 2, s) + 3.0f) < 1e-5f); /* GPOS −150 statt kern −100 */
+        CHECK(absd(T->kerning(f, 2, 1, s) - 0.8f) < 1e-5f && absd(T->kerning(f, 2, 3, s) + 0.6f) < 1e-5f);
+        CHECK(T->kerning(f, 1, 3, s) == 0.0f && T->kerning(f, 3, 1, s) == 0.0f && T->kerning(f, 1, 99, s) == 0.0f);
+        T->destroy(f);
+        printf("truetype_test: GPOS-Kerning (Klassen, Extension mit Glyphenpaaren) vor 'kern'\n");
+    }
+
+    g_size = build(FONT_CFF);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const float s = T->scale_for_pixel_height(f, 20.0f);
+    CHECK(T->glyph_index(f, 'A') == 1 && T->glyph_index(f, 'O') == 2 && T->glyph_index(f, 'C') == 3);
+    CHECK(absd(T->kerning(f, 1, 2, s) + 2.0f) < 1e-5f);
+    nhal_ttf_glyph_info gi;
+    CHECK_OK(T->glyph_info(f, 1, s, &gi));
+    CHECK(gi.x0 == 0 && gi.y0 == -10 && gi.x1 == 10 && gi.y1 == 0 && absd(gi.advance - 12.0f) < 1e-5f);
+    CHECK_OK(T->glyph_info(f, 0, s, &gi));
+    CHECK(gi.x1 == gi.x0);
+    uint8_t px[16 * 16], px3[16 * 16];
+    CHECK_OK(T->rasterize(f, 1, s, px, 10, 10, 10));
+    int full = 0;
+    for (int i = 0; i < 100; ++i) full += px[i] == 255;
+    CHECK(full == 100);
+    /* Kreis aus kubischen Kurven: Grenzen exakt über die Extrema, Fläche 5/6 von 12 × 12 */
+    CHECK_OK(T->glyph_info(f, 2, s, &gi));
+    CHECK(gi.x0 == 0 && gi.x1 == 12 && gi.y0 == -12 && gi.y1 == 0);
+    CHECK_OK(T->rasterize(f, 2, s, px, 12, 12, 12));
+    CHECK_OK(T->rasterize(f, 3, s, px3, 12, 12, 12));
+    double sum = 0.0;
+    int diff = 0;
+    for (int i = 0; i < 144; ++i) {
+        sum += px[i] / 255.0;
+        diff = abs(px[i] - px3[i]) > diff ? abs(px[i] - px3[i]) : diff;
+    }
+    CHECK(absd(sum - 144.0 * 5.0 / 6.0) < 0.8 && diff <= 1);
+    T->destroy(f);
+    printf("truetype_test: CFF – Quadrat exakt, Kreis %.2f von %.2f Pixeln, rrcurveto = hvcurveto (±%d)\n", sum,
+           144.0 * 5.0 / 6.0, diff);
+}
+
 static void broken(void) {
     nhal_ttf_font* f = NULL;
     CHECK(T->load(NULL, 0, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f);
     CHECK(T->load("kein Font, nur Text", 19, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f);
     uint8_t otto[64] = { 'O', 'T', 'T', 'O' };
-    CHECK(T->load(otto, sizeof otto, &f).code == NHAL_ERR_UNSUPPORTED && !f);
-    g_size = build(false);
+    CHECK(T->load(otto, sizeof otto, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f); /* ohne Tabellen */
+    g_size = build(FONT_CFF);
+    for (size_t r = 12; r < 12 + 16 * 10; r += 16) /* CFF2 (variabel) wird abgelehnt */
+        if (!memcmp(&g_font[r], "CFF ", 4)) g_font[r + 3] = '2';
+    CHECK(T->load(g_font, g_size, &f).code == NHAL_ERR_UNSUPPORTED && !f);
+    g_size = build(FONT_TT);
     CHECK(T->load(g_font, 100, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f); /* abgeschnitten */
 
     /* Bytes verfälschen: laden, messen, rastern – darf nur Fehler liefern */
@@ -242,7 +447,9 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
+    static const int kinds[3] = { FONT_TT, FONT_GPOS, FONT_CFF };
     for (int round = 0; round < 3000; ++round) {
+        g_size = build(kinds[round % 3]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -310,7 +517,7 @@ static void real_font(void) {
         unsigned cover = 0;
         for (int y = 0; y < g->h; ++y)
             for (int x = 0; x < g->w; ++x) cover += atlas[(((size_t)g->y + (size_t)y) * 512 + g->x + (size_t)x) * 4 + 3];
-        CHECK(cover > 0 && g->h > 20);
+        CHECK(cover > 0 && g->h > (int)br.line_height / 3);
     }
     const uint32_t ga = T->glyph_index(f, 'A'), gv = T->glyph_index(f, 'V');
     printf("truetype_test: echte Schrift – %u Zeichen, Zeile %u px, Atlas %u Zeilen, Kerning A/V %.2f px\n",
@@ -335,6 +542,7 @@ int main(void) {
     T = nhal_get_text_truetype_v1(ctx);
     if (!T) return check_report("truetype_test");
     synthetic();
+    gpos_and_cff();
     broken();
     real_font();
     nhal_shutdown(ctx);

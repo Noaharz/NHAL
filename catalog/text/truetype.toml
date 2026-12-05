@@ -1,7 +1,7 @@
 id = "text.truetype"
 version = 1
 status = "experimental"
-summary = "TrueType-Schriften lesen und mit Kantenglättung rastern (CPU), Atlas für gfx2d.batch"
+summary = "TrueType- und OpenType-Schriften (glyf, CFF) lesen und mit Kantenglättung rastern (CPU), Atlas für gfx2d.batch"
 requires = []
 
 [platforms.macos]

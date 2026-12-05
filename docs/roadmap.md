@@ -49,10 +49,12 @@
    Fortschritt, Trennlinie, `same_line`, Auswahlliste, Scrollen von Fenstern
    und Listen mit dem Mausrad, Baumknoten, auswählbare Zeilen, Tabellen mit
    Kopfzeile und festen oder verteilten Spalten); Eingaben reicht die App pro
-   Frame herein. ✅ `text.truetype`: TrueType-Schriften (glyf, auch
-   zusammengesetzte Glyphen; cmap 4/12; Kerning aus 'kern') mit eigener
+   Frame herein. ✅ `text.truetype`: TrueType- und OpenType-Schriften (glyf,
+   auch zusammengesetzte Glyphen; CFF mit Type-2-Charstrings, auch
+   CID-Schriften; cmap 4/12; Kerning aus GPOS bzw. 'kern') mit eigener
    Rasterung mit Kantenglättung und Atlas für `gfx2d.batch`; `ui.basic`
-   übernimmt sie mit `set_font`. Offen: CFF-Umrisse (.otf), Kerning aus GPOS.
+   übernimmt sie mit `set_font`. Gegen fontTools geprüft (Grenzen, Flächen,
+   Kerning). Offen: CFF2 (variable Schriften), Shaping (GSUB, Ligaturen).
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

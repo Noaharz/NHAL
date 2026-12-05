@@ -1,13 +1,18 @@
 /*
- * text.truetype, Version 1: TrueType-Schriften lesen und rastern (CPU).
+ * text.truetype, Version 1: TrueType- und OpenType-Schriften lesen und
+ * rastern (CPU).
  *
  * Semantik (gleich auf allen Plattformen):
- *   - load() kopiert die Datei (.ttf oder die erste Schrift einer .ttc).
+ *   - load() kopiert die Datei (.ttf, .otf oder die erste Schrift einer .ttc).
  *     Unterstützt: Umrisse aus 'glyf' (einfach und zusammengesetzt, z. B.
- *     Umlaute aus Grundbuchstabe + Punkten), Zeichentabellen 'cmap' Format 4
- *     und 12, Abstände aus 'hmtx', Kerning aus 'kern' (Format 0).
- *     CFF-Umrisse (.otf mit 'OTTO') liefern NHAL_ERR_UNSUPPORTED, ebenso
- *     Hinting-Programme (werden ignoriert) und Kerning aus 'GPOS'.
+ *     Umlaute aus Grundbuchstabe + Punkten) oder 'CFF ' (Type-2-Charstrings
+ *     mit Subroutinen, auch CID-Schriften wie Hiragino), Zeichentabellen
+ *     'cmap' Format 4 und 12, Abstände aus 'hmtx', Kerning aus 'GPOS'
+ *     (Feature 'kern', Paare und Klassenpaare, XAdvance der ersten Glyphe)
+ *     oder, ohne GPOS-Kerning, aus 'kern' (Format 0).
+ *     Nicht unterstützt: 'CFF2' (variable OpenType-Schriften) liefert
+ *     NHAL_ERR_UNSUPPORTED; Hinting wird ignoriert, ebenso die seac-Form von
+ *     endchar (Akzent fehlt) und andere GPOS-Positionierungen.
  *   - Die Datei gilt als nicht vertrauenswürdig: Jeder Lesezugriff wird
  *     geprüft; kaputte Schriften geben Fehler oder leere Glyphen, nie einen
  *     Zugriff außerhalb der Daten.
