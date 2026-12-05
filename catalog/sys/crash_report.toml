@@ -7,17 +7,17 @@ requires = []
 [platforms.macos]
 policy = "native"
 sources = ["backends/posix/sys/crash_report.c"]
-note = "Signal-Handler auf eigenem Stack, backtrace()"
+note = "Signal-Handler auf eigenem Stack, backtrace(); Core-Dumps über RLIMIT_CORE, Ort aus kern.corefile"
 
 [platforms.windows]
 policy = "native"
 sources = ["backends/windows/sys/crash_report.c"]
-note = "SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, dazu ein Minidump (dbghelp.dll)"
+note = "SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, dazu ein Minidump (dbghelp.dll), abschaltbar mit set_core_dump"
 
 [platforms.linux]
 policy = "native"
 sources = ["backends/posix/sys/crash_report.c"]
-note = "Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace)"
+note = "Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace); Core-Dumps über RLIMIT_CORE und PR_SET_DUMPABLE, Ort aus core_pattern"
 
 [platforms.xernel]
 policy = "native"

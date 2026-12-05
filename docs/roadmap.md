@@ -61,7 +61,8 @@
    nicht blockierend, `wait`) und `gfx.allocator` (Heap mit verzögertem
    Freigeben, Ring pro Frame) über `gfx.device`. Auf macOS, Linux
    und Windows bzw. im Web, wo es geht. ✅ Minidumps unter Windows
-   (MiniDumpWriteDump neben dem Bericht). Offen: Core-Dumps unter macOS/Linux steuern.
+   (MiniDumpWriteDump neben dem Bericht). ✅ Core-Dumps steuern (`set_core_dump`, `core_dump_info`: RLIMIT_CORE,
+   core_pattern bzw. kern.corefile; unter Windows der Minidump).
 
 Damit ist die vereinbarte Reihenfolge abgearbeitet. Linux ist seither
 nachgezogen (Vulkan, X11, ALSA, evdev; siehe `backends/linux/README.md`). Windows

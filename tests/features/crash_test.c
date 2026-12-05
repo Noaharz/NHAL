@@ -116,6 +116,39 @@ static nhal_context* start(void) {
     return ctx;
 }
 
+/* set_core_dump / core_dump_info (hinten an der Tabelle). Nach install() aufrufen. */
+static void core_dump_checks(void) {
+    if (C->struct_size < sizeof(nhal_sys_crash_report_v1)) {
+        printf("crash_test: Tabelle ohne Core-Dump-Steuerung\n");
+        return;
+    }
+    bool on = true;
+    char where[512];
+    CHECK(C->set_core_dump((nhal_crash_core_dump)99).code == NHAL_ERR_INVALID_ARGUMENT);
+#if defined(__EMSCRIPTEN__) || defined(NHAL_PLATFORM_XERNEL)
+    CHECK(C->set_core_dump(NHAL_CRASH_CORE_DUMP_ON).code == NHAL_ERR_UNSUPPORTED);
+    CHECK_OK(C->set_core_dump(NHAL_CRASH_CORE_DUMP_SYSTEM));
+    CHECK_OK(C->core_dump_info(&on, where, sizeof where));
+    CHECK(!on && where[0] == '\0');
+    printf("crash_test: keine Speicherabzüge auf dieser Plattform\n");
+#else
+    CHECK_OK(C->set_core_dump(NHAL_CRASH_CORE_DUMP_OFF));
+    CHECK_OK(C->core_dump_info(&on, where, sizeof where));
+    CHECK(!on);
+    const nhal_status s = C->set_core_dump(NHAL_CRASH_CORE_DUMP_ON);
+    CHECK(s.code == NHAL_OK || s.code == NHAL_ERR_UNSUPPORTED);
+    CHECK_OK(C->core_dump_info(&on, where, sizeof where));
+#if defined(_WIN32)
+    CHECK(on && where[0]); /* Minidump neben dem Bericht */
+#endif
+    char tiny[2];
+    if (strlen(where) >= sizeof tiny) CHECK(C->core_dump_info(NULL, tiny, sizeof tiny).code == NHAL_ERR_INVALID_ARGUMENT);
+    printf("crash_test: Speicherabzug AN: %s (%s), Ort „%s“\n", s.code == NHAL_OK ? "gesetzt" : s.reason,
+           on ? "würde geschrieben" : "System schreibt keinen", where);
+    CHECK_OK(C->set_core_dump(NHAL_CRASH_CORE_DUMP_SYSTEM));
+#endif
+}
+
 #if defined(NHAL_PLATFORM_XERNEL)
 #define MARK DIR_NAME "/lauf1"
 
@@ -156,6 +189,7 @@ static int xernel_main(void) {
     CHECK_OK(C->write_report("Testgrund", own, sizeof own));
     CHECK(file_contains(own, "grund: Testgrund"));
     CHECK(C->previous(path, sizeof path).code == NHAL_ERR_NOT_FOUND); /* eigener Bericht zählt nicht */
+    core_dump_checks();
     C->uninstall();
     nhal_shutdown(ctx);
     cleanup();
@@ -215,6 +249,7 @@ int main(int argc, char** argv) {
         signal(SIGSEGV, earlier_handler); /* steht vor NHAL in der Kette */
         start();
         if (!C || C->install(&desc).code != NHAL_OK) _exit(3);
+        if (C->struct_size >= sizeof *C) C->set_core_dump(NHAL_CRASH_CORE_DUMP_OFF); /* keine Core-Datei hinterlassen */
         raise(SIGSEGV);
         _exit(4); /* nie erreicht */
     }
@@ -271,6 +306,7 @@ int main(int argc, char** argv) {
     CHECK(p.code == NHAL_OK || p.code == NHAL_ERR_NOT_FOUND); /* eigene Sitzung zählt nicht */
     printf("crash_test: Bericht von Hand%s geprüft\n", in_page ? " und über ein Fehlerereignis" : "");
 #endif
+    core_dump_checks();
     C->uninstall();
     nhal_shutdown(ctx);
     cleanup();

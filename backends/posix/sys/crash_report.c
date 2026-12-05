@@ -18,9 +18,16 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
 
 #if defined(__APPLE__) || defined(__GLIBC__)
 #include <execinfo.h>
@@ -275,16 +282,114 @@ static nhal_status cr_previous(char* path, size_t cap) {
     return nhal_status_ok();
 }
 
+/* ── Speicherabzüge ────────────────────────────────────────────────────── */
+
+/* Zustand beim ersten Start des Features (über mehrere Kontexte hinweg). */
+static struct {
+    bool captured;
+    struct rlimit limit;
+    int dumpable;
+} g_core_start;
+
+static nhal_status cr_set_core_dump(nhal_crash_core_dump mode) {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_CORE, &rl) != 0) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "getrlimit(RLIMIT_CORE) fehlgeschlagen");
+    switch (mode) {
+        case NHAL_CRASH_CORE_DUMP_SYSTEM:
+            if (!g_core_start.captured) return nhal_status_ok();
+            rl.rlim_cur = g_core_start.limit.rlim_cur;
+            if (rl.rlim_max != RLIM_INFINITY && rl.rlim_cur > rl.rlim_max) rl.rlim_cur = rl.rlim_max;
+#if defined(__linux__)
+            if (g_core_start.dumpable >= 0) prctl(PR_SET_DUMPABLE, (unsigned long)g_core_start.dumpable, 0, 0, 0);
+#endif
+            break;
+        case NHAL_CRASH_CORE_DUMP_OFF: rl.rlim_cur = 0; break;
+        case NHAL_CRASH_CORE_DUMP_ON:
+            if (rl.rlim_max == 0)
+                return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Hartes Limit RLIMIT_CORE ist 0 – das System verbietet Abzüge");
+            rl.rlim_cur = rl.rlim_max;
+#if defined(__linux__)
+            prctl(PR_SET_DUMPABLE, 1ul, 0, 0, 0);
+#endif
+            break;
+        default: return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Modus");
+    }
+    if (setrlimit(RLIMIT_CORE, &rl) != 0) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "setrlimit(RLIMIT_CORE) abgelehnt");
+    return nhal_status_ok();
+}
+
+static void copy_text(char* dst, size_t cap, const char* src) {
+    if (!dst || !cap) return;
+    size_t n = 0;
+    while (src[n] && src[n] != '\n' && n + 1 < cap) {
+        dst[n] = src[n];
+        ++n;
+    }
+    dst[n] = '\0';
+}
+
+static nhal_status cr_core_dump_info(bool* enabled, char* location, size_t capacity) {
+    if (location && capacity) location[0] = '\0';
+    struct rlimit rl;
+    bool on = getrlimit(RLIMIT_CORE, &rl) == 0 && rl.rlim_cur != 0;
+    char where[512] = "";
+#if defined(__linux__)
+    if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 1) on = false;
+    const int fd = open("/proc/sys/kernel/core_pattern", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        const ssize_t n = read(fd, where, sizeof where - 1);
+        where[n > 0 ? n : 0] = '\0';
+        close(fd);
+    }
+    /* Relatives Muster: Arbeitsverzeichnis des Prozesses */
+    if (where[0] && where[0] != '/' && where[0] != '|') {
+        char cwd[256], pattern[256];
+        copy_text(pattern, sizeof pattern, where);
+        if (getcwd(cwd, sizeof cwd)) snprintf(where, sizeof where, "%s/%s", cwd, pattern);
+    }
+#elif defined(__APPLE__)
+    int flag = 0;
+    size_t len = sizeof flag;
+    if (sysctlbyname("kern.coredump", &flag, &len, NULL, 0) == 0 && flag == 0) on = false;
+    len = sizeof where - 1;
+    if (sysctlbyname("kern.corefile", where, &len, NULL, 0) != 0) where[0] = '\0';
+    where[sizeof where - 1] = '\0';
+    /* Ordner des Musters muss beschreibbar sein (meist /cores) */
+    char dir[512];
+    copy_text(dir, sizeof dir, where);
+    char* slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        if (access(dir, W_OK) != 0) on = false;
+    }
+#endif
+    if (enabled) *enabled = on;
+    if (location && capacity) {
+        copy_text(location, capacity, where);
+        if (strcspn(where, "\n") >= capacity) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer zu klein für den Ort");
+    }
+    return nhal_status_ok();
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     memset(&S, 0, sizeof S);
     S.alloc = allocator;
+    if (!g_core_start.captured && getrlimit(RLIMIT_CORE, &g_core_start.limit) == 0) {
+#if defined(__linux__)
+        g_core_start.dumpable = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+#else
+        g_core_start.dumpable = -1;
+#endif
+        g_core_start.captured = true;
+    }
     return nhal_status_ok();
 }
 
 static void feature_shutdown(void) { cr_uninstall(); }
 
 static const nhal_sys_crash_report_v1 table = {
-    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous,
+    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous, cr_set_core_dump,
+    cr_core_dump_info,
 };
 
 const nhal_feature_impl nhal_impl_sys_crash_report = { 1u, feature_init, feature_shutdown, &table };

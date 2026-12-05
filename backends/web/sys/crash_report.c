@@ -123,8 +123,23 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 
 static void feature_shutdown(void) { cr_uninstall(); }
 
+/* Keine Speicherabzüge auf dieser Plattform. */
+static nhal_status cr_set_core_dump(nhal_crash_core_dump mode) {
+    if (mode == NHAL_CRASH_CORE_DUMP_SYSTEM) return nhal_status_ok();
+    if (mode != NHAL_CRASH_CORE_DUMP_OFF && mode != NHAL_CRASH_CORE_DUMP_ON)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Modus");
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Speicherabzüge auf dieser Plattform");
+}
+
+static nhal_status cr_core_dump_info(bool* enabled, char* location, size_t capacity) {
+    if (enabled) *enabled = false;
+    if (location && capacity) location[0] = '\0';
+    return nhal_status_ok();
+}
+
 static const nhal_sys_crash_report_v1 table = {
-    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous,
+    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous, cr_set_core_dump,
+    cr_core_dump_info,
 };
 
 const nhal_feature_impl nhal_impl_sys_crash_report = { 1u, feature_init, feature_shutdown, &table };

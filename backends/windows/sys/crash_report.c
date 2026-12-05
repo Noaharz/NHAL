@@ -34,6 +34,7 @@ static struct {
     volatile LONG sequence;
     dump_fn dump;        /* NULL ohne dbghelp.dll */
     DWORD crash_thread;  /* Thread der Ausnahme (für den Dump vom Hilfs-Thread aus) */
+    volatile LONG no_dump; /* set_core_dump(OFF) */
 } S;
 
 static size_t cat(char* dst, size_t at, size_t cap, const char* s) {
@@ -111,7 +112,7 @@ static void module_of(void* addr, char* out, size_t cap, uint64_t* offset) {
 
 /* Minidump für die Ausnahme ep nach p (Endung .txt wird zu .dmp); true = geschrieben. */
 static bool write_dump(const wchar_t* report, EXCEPTION_POINTERS* ep) {
-    if (!S.dump || !ep) return false;
+    if (!S.dump || !ep || S.no_dump) return false;
     wchar_t p[600];
     wcsncpy(p, report, 599);
     p[599] = 0;
@@ -325,6 +326,26 @@ static nhal_status cr_previous(char* path, size_t cap) {
     return nhal_status_ok();
 }
 
+static nhal_status cr_set_core_dump(nhal_crash_core_dump mode) {
+    if (mode != NHAL_CRASH_CORE_DUMP_SYSTEM && mode != NHAL_CRASH_CORE_DUMP_OFF && mode != NHAL_CRASH_CORE_DUMP_ON)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Modus");
+    InterlockedExchange(&S.no_dump, mode == NHAL_CRASH_CORE_DUMP_OFF ? 1 : 0);
+    return nhal_status_ok();
+}
+
+/* Der Minidump entsteht nur mit install() und dbghelp.dll, neben dem Bericht. */
+static nhal_status cr_core_dump_info(bool* enabled, char* location, size_t capacity) {
+    if (enabled) *enabled = S.installed && S.dump && !S.no_dump;
+    if (location && capacity) {
+        location[0] = '\0';
+        if (S.installed && !WideCharToMultiByte(CP_UTF8, 0, S.dir, -1, location, (int)capacity, NULL, NULL)) {
+            location[0] = '\0';
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer zu klein für den Ort");
+        }
+    }
+    return nhal_status_ok();
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     (void)allocator;
     memset((void*)&S, 0, sizeof S);
@@ -334,7 +355,8 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 static void feature_shutdown(void) { cr_uninstall(); }
 
 static const nhal_sys_crash_report_v1 table = {
-    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous,
+    sizeof(nhal_sys_crash_report_v1), cr_install, cr_uninstall, cr_write_report, cr_previous, cr_set_core_dump,
+    cr_core_dump_info,
 };
 
 const nhal_feature_impl nhal_impl_sys_crash_report = { 1u, feature_init, feature_shutdown, &table };
