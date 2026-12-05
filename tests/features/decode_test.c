@@ -112,9 +112,9 @@ int main(void) {
     CHECK(fi.frames == 2);
     printf("decode_test: WAV 8/16/24/32 Bit, float 32/64, EXTENSIBLE, abgeschnitten geprüft\n");
 
-    /* erkannt, aber nicht dekodiert */
-    CHECK(D->probe("OggS\0\0\0\0", 8, &fi).code == NHAL_ERR_UNSUPPORTED && fi.container == NHAL_AUDIO_CONTAINER_OGG);
-    CHECK(D->probe("ID3\4\0\0\0\0", 8, &fi).code == NHAL_ERR_UNSUPPORTED && fi.container == NHAL_AUDIO_CONTAINER_MP3);
+    /* erkannt, aber abgeschnitten: Fehler mit Container (Dekodierung prüft codec_test) */
+    CHECK(D->probe("OggS\0\0\0\0", 8, &fi).code == NHAL_ERR_INVALID_ARGUMENT && fi.container == NHAL_AUDIO_CONTAINER_OGG);
+    CHECK(D->probe("ID3\4\0\0\0\0", 8, &fi).code == NHAL_ERR_INVALID_ARGUMENT && fi.container == NHAL_AUDIO_CONTAINER_MP3);
     CHECK(D->probe("fLaC\0\0\0\0", 8, &fi).code == NHAL_ERR_INVALID_ARGUMENT);
     size = make_wav(2, 1, 8000, 4, s8, 2, false); /* ADPCM */
     CHECK(D->probe(g_buf, size, &fi).code == NHAL_ERR_UNSUPPORTED);

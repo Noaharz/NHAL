@@ -1,14 +1,23 @@
 /*
  * audio.decode, Version 1: Audiodateien im Speicher zu float-PCM.
  *
- * Ohne Allokation: probe() liest den Kopf und sagt, wie viel Platz nötig ist;
- * decode() schreibt in den Puffer der App (verschachtelt, −1..1), passend für
- * nhal_audio_sound von audio.mixer.
+ * probe() liest den Kopf und sagt, wie viel Platz nötig ist; decode() schreibt
+ * in den Puffer der App (verschachtelt, −1..1), passend für nhal_audio_sound
+ * von audio.mixer. WAV braucht keinen eigenen Speicher; FLAC, MP3 und Vorbis
+ * holen sich Arbeitsspeicher über den Allokator des Kontexts und geben ihn
+ * vor der Rückkehr wieder frei.
  *
- * Formate: WAV (RIFF/WAVE) mit PCM 8/16/24/32 Bit, float 32/64 Bit und
- * WAVE_FORMAT_EXTENSIBLE. Andere Formate (z. B. Ogg Vorbis, MP3) liefern
- * NHAL_ERR_UNSUPPORTED mit dem erkannten Namen – es gibt keinen stillen Ersatz.
- * Kaputte Dateien liefern NHAL_ERR_INVALID_ARGUMENT mit Grund.
+ * Formate:
+ *  - WAV (RIFF/WAVE) mit PCM 8/16/24/32 Bit, float 32/64 Bit und
+ *    WAVE_FORMAT_EXTENSIBLE.
+ *  - FLAC (bitgenau, 4–32 Bit, bis 8 Kanäle).
+ *  - MP3: MPEG-1/2/2.5 Layer III, CBR und VBR. Mit Xing/LAME-Kopf werden
+ *    Encoder-Verzögerung und Auffüllung entfernt (Gapless).
+ *  - Ogg Vorbis (Vorbis I, Floor 1, bis 8 Kanäle in Vorbis-Reihenfolge). Die
+ *    Länge kommt aus der Granule-Position der letzten Seite.
+ * Nicht unterstützt (NHAL_ERR_UNSUPPORTED mit Grund, kein stiller Ersatz):
+ * MPEG Layer I/II, Vorbis mit Floor 0, mehr als 8 Kanäle. Kaputte Dateien
+ * liefern NHAL_ERR_INVALID_ARGUMENT mit Grund oder weniger Frames.
  */
 #ifndef NHAL_FEATURES_AUDIO_DECODE_H
 #define NHAL_FEATURES_AUDIO_DECODE_H
@@ -22,9 +31,9 @@ extern "C" {
 typedef enum nhal_audio_container {
     NHAL_AUDIO_CONTAINER_UNKNOWN = 0,
     NHAL_AUDIO_CONTAINER_WAV,
-    NHAL_AUDIO_CONTAINER_OGG, /* erkannt, nicht dekodiert */
-    NHAL_AUDIO_CONTAINER_MP3, /* erkannt, nicht dekodiert */
-    NHAL_AUDIO_CONTAINER_FLAC /* erkannt, nicht dekodiert */
+    NHAL_AUDIO_CONTAINER_OGG, /* Ogg Vorbis */
+    NHAL_AUDIO_CONTAINER_MP3,
+    NHAL_AUDIO_CONTAINER_FLAC
 } nhal_audio_container;
 
 typedef struct nhal_audio_file_info {

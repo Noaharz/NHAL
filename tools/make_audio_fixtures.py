@@ -3,11 +3,14 @@
 
 Das Signal entsteht nur aus Ganzzahlen (Dreiecke und ein linearer
 Kongruenzgenerator), damit der Test es in C exakt nachbauen kann. Daraus
-werden mit ffmpeg bzw. lame FLAC-, MP3- und Ogg-Vorbis-Dateien kodiert und als
+werden mit ffmpeg, lame und oggenc FLAC-, MP3- und Ogg-Vorbis-Dateien kodiert und als
 C-Arrays nach tests/data/audio_fixtures.h geschrieben (läuft so auch im Web
 und unter Xernel ohne Dateizugriff).
 
-Aufruf: python3 tools/make_audio_fixtures.py   (braucht ffmpeg und lame)
+Aufruf: python3 tools/make_audio_fixtures.py   (braucht ffmpeg, lame und oggenc)
+
+Vorbis kommt bewusst aus oggenc (libvorbis): Der eingebaute experimentelle
+Vorbis-Encoder von ffmpeg schreibt bei Stereo einen unbrauchbaren zweiten Kanal.
 """
 import os
 import struct
@@ -69,7 +72,7 @@ def main():
         run("lame", "--quiet", "-b", "128", t / "ly.wav", t / "stereo.mp3")
         run(*ff, "-i", t / "ly.wav", "-ac", "1", t / "mono.wav")
         run("lame", "--quiet", "-V", "4", t / "mono.wav", t / "mono_vbr.mp3")
-        run(*ff, "-i", t / "ly.wav", "-c:a", "vorbis", "-strict", "-2", "-q:a", "5", t / "stereo.ogg")
+        run("oggenc", "-Q", "-q", "4", "-o", t / "stereo.ogg", t / "ly.wav")
         files = [("flac16", "flac16.flac"), ("flac24", "flac24.flac"), ("mp3_stereo", "stereo.mp3"),
                  ("mp3_mono_vbr", "mono_vbr.mp3"), ("ogg_stereo", "stereo.ogg")]
         lines = ["/* Erzeugt von tools/make_audio_fixtures.py – nicht von Hand ändern. */",

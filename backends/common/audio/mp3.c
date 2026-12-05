@@ -42,10 +42,15 @@ static double m_sqrt(double x) {
     for (int i = 0; i < 60; ++i) r = 0.5 * (r + x / r);
     return r;
 }
-static double m_cbrt(double x) { /* x ≥ 0 */
-    if (x <= 0.0) return 0.0;
-    double r = x > 1.0 ? x / 3.0 + 1.0 : 1.0;
-    for (int i = 0; i < 80; ++i) r = r - (r * r * r - x) / (3.0 * r * r);
+/* Kubikwurzel von x > 0 per Newton ab dem Startwert guess (≥ dem Ergebnis nicht nötig). */
+static double m_cbrt(double x, double guess) {
+    double r = guess > 0.0 ? guess : 1.0;
+    for (int i = 0; i < 100; ++i) {
+        const double next = r - (r * r * r - x) / (3.0 * r * r);
+        const double d = next - r;
+        r = next;
+        if (d < 1e-15 * r && d > -1e-15 * r) break;
+    }
     return r;
 }
 /* 2^(g/4) als float; sehr kleine Werte werden 0. */
@@ -295,7 +300,11 @@ static int build_tree(mp3_state* s, const mp3_code* codes, int count) {
 
 static void init_state(mp3_state* s) {
     memset(s, 0, sizeof *s);
-    for (int i = 0; i < 8207; ++i) s->pow43[i] = (float)((double)i * m_cbrt((double)i));
+    double root = 1.0; /* cbrt(i) liegt nahe cbrt(i − 1): wenige Newton-Schritte */
+    for (int i = 1; i < 8207; ++i) {
+        root = m_cbrt((double)i, root);
+        s->pow43[i] = (float)((double)i * root);
+    }
     for (int i = 0; i < 36; ++i)
         for (int k = 0; k < 18; ++k) s->c36[i][k] = (float)m_cos(MP3_PI / 72.0 * (2 * i + 1 + 18) * (2 * k + 1));
     for (int i = 0; i < 12; ++i)

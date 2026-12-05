@@ -9,7 +9,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 
 | Feature | Version | Status | macOS (Apple Silicon) | Windows | Linux | Xernel | Web (WebAssembly) | Konsolen |
 |---|---|---|---|---|---|---|---|---|
-| `audio.decode` – Audiodateien im Speicher zu float-PCM (WAV) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
+| `audio.decode` – Audiodateien im Speicher zu float-PCM (WAV, FLAC, MP3, Ogg Vorbis) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `compute.tensor_basic` – Grundrechenarten auf float32-Tensoren (CPU) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |

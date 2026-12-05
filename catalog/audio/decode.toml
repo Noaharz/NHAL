@@ -1,7 +1,7 @@
 id = "audio.decode"
 version = 1
 status = "experimental"
-summary = "Audiodateien im Speicher zu float-PCM (WAV)"
+summary = "Audiodateien im Speicher zu float-PCM (WAV, FLAC, MP3, Ogg Vorbis)"
 requires = []
 
 [platforms.macos]

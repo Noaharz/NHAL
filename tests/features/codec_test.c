@@ -151,11 +151,11 @@ static void dump(const char* name, const float* data, uint64_t count) {
 #endif
 }
 
-/* Störabstand in dB nach bester Verschiebung (0..3000 Frames) eines Kanals. */
+/* Störabstand in dB nach bester Verschiebung (0..1200 Frames, mehr als jede Encoder-Verzögerung) eines Kanals. */
 static double snr_db(const float* out, uint64_t frames, uint32_t channels, uint32_t c, int32_t* lag_out) {
     double best = -1e30;
     int32_t best_lag = 0;
-    for (int32_t lag = 0; lag < 3000; ++lag) {
+    for (int32_t lag = 0; lag < 1200; ++lag) {
         double sig = 0.0, err = 0.0;
         for (int32_t i = 500; i < FIXTURE_FRAMES - 500; ++i) {
             if ((uint64_t)(i + lag) >= frames) break;
@@ -215,7 +215,7 @@ int main(void) {
     lossy(fixture_mp3_stereo, sizeof fixture_mp3_stereo, "MP3 128k stereo", NHAL_AUDIO_CONTAINER_MP3, 2, 15.0);
     lossy(fixture_mp3_mono_vbr, sizeof fixture_mp3_mono_vbr, "MP3 VBR mono (MPEG-2)", NHAL_AUDIO_CONTAINER_MP3, 1,
           12.0);
-    lossy(fixture_ogg_stereo, sizeof fixture_ogg_stereo, "Ogg Vorbis stereo", NHAL_AUDIO_CONTAINER_OGG, 2, 15.0);
+    lossy(fixture_ogg_stereo, sizeof fixture_ogg_stereo, "Ogg Vorbis stereo", NHAL_AUDIO_CONTAINER_OGG, 2, 25.0);
     nhal_shutdown(ctx);
     return check_report("codec_test");
 }

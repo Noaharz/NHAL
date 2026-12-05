@@ -30,9 +30,9 @@
    Intersection-Funktionen, eigene Instanz-IDs.
 2. ✅ **Audio:** AudioWorklet statt ScriptProcessorNode im Web (ohne
    SharedArrayBuffer); `audio.mixer` (Stimmen, Busse, Biquad-Filter,
-   Steuerung ohne Sperren) und `audio.decode` (WAV; Ogg/MP3/FLAC werden
-   erkannt und mit Grund abgelehnt). Offen: Decoder für Ogg Vorbis und MP3,
-   Streaming langer Dateien, Effekte wie Hall.
+   Steuerung ohne Sperren) und `audio.decode` (WAV, FLAC bitgenau, MP3
+   Layer III mit Gapless, Ogg Vorbis; eigene Decoder ohne libm, gegen ffmpeg
+   geprüft). Offen: Streaming langer Dateien, Effekte wie Hall.
 3. ✅ **Dateien:** `fs.async_write` (ein Schreib-Thread, Reihenfolge wie
    eingereicht, CREATE/TRUNCATE/APPEND/SYNC), `fs.async_read` v2 mit Handles
    (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web
