@@ -497,7 +497,7 @@ static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale
     out->advance = (float)adv * scale;
     out->left_bearing = (float)lsb * scale;
     uint32_t at, len;
-    float bx0, by0, bx1, by1;
+    float bx0 = 0.0f, by0 = 0.0f, bx1 = 0.0f, by1 = 0.0f;
     bool have = false;
     if (f->is_cff) {
         have = cff_bounds(f, g, &bx0, &by0, &bx1, &by1);
