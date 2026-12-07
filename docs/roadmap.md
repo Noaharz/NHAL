@@ -36,8 +36,9 @@
 3. ✅ **Dateien:** `fs.async_write` (ein Schreib-Thread, Reihenfolge wie
    eingereicht, CREATE/TRUNCATE/APPEND/SYNC), `fs.async_read` v2 mit Handles
    (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web
-   `url:`/`http(s)://` über fetch mit HTTP-Range. Offen: Abbrechen von
-   Aufträgen, `.nworld`-Streaming mit Index und Prüfsummen (gehört in eine
+   `url:`/`http(s)://` über fetch mit HTTP-Range. ✅ `cancel()` für noch
+   nicht ausgeführte Aufträge (im Web bricht es auch ein laufendes fetch
+   ab). Offen: `.nworld`-Streaming mit Index und Prüfsummen (gehört in eine
    Schicht über `fs.*`).
 4. ✅ **2D und UI:** `gfx2d.batch` – Sprites (Drehung, Drehpunkt),
    Rechtecke, Tilemaps mit Culling, Text mit eingebauter 5×8-Schrift (ASCII,

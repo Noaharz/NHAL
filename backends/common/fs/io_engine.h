@@ -49,12 +49,15 @@ typedef nhal_status (*nhal_io_perform_fn)(const nhal_allocator* alloc, nhal_io_j
 typedef bool (*nhal_io_remote_start_fn)(nhal_io_engine* e, nhal_io_job* job);
 /* Optional: fertige REMOTE-Aufträge über nhal_io_remote_finish melden. */
 typedef void (*nhal_io_remote_collect_fn)(nhal_io_engine* e);
+/* Optional: REMOTE-Auftrag abbrechen; danach darf außerhalb nichts mehr in job->buf schreiben. */
+typedef void (*nhal_io_remote_cancel_fn)(nhal_io_engine* e, nhal_io_job* job);
 
 struct nhal_io_engine {
     const nhal_allocator* alloc;
     nhal_io_perform_fn perform;
     nhal_io_remote_start_fn remote_start;
     nhal_io_remote_collect_fn remote_collect;
+    nhal_io_remote_cancel_fn remote_cancel;
     nhal_mutex lock;
     nhal_io_job* head;
     nhal_io_job* tail;
@@ -78,6 +81,9 @@ size_t nhal_io_poll(nhal_io_engine* e, size_t max);
 void nhal_io_drain(nhal_io_engine* e);
 size_t nhal_io_pending(nhal_io_engine* e);
 nhal_status nhal_io_wait(nhal_io_engine* e, uint64_t id, uint64_t timeout_ns);
+/* Noch nicht ausgeführt (wartend, im Web auch fetch unterwegs): entfernen, ohne zu melden.
+ * Läuft gerade oder schon fertig: NHAL_ERR_BUSY, das Ergebnis kommt wie sonst. */
+nhal_status nhal_io_cancel(nhal_io_engine* e, uint64_t id);
 nhal_status nhal_io_result(nhal_io_engine* e, uint64_t id, size_t* bytes);
 unsigned nhal_io_threads(const nhal_io_engine* e);
 

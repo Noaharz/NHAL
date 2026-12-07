@@ -24,8 +24,11 @@ static nhal_status perform(const nhal_allocator* alloc, nhal_io_job* j) {
 #ifdef __EMSCRIPTEN__
 /* clang-format off */
 EM_JS(void, nhal_js_fetch_start, (double id, const char* path, double offset, double size, void* dst), {
-    const t = (globalThis.nhalFetch = globalThis.nhalFetch || { done: [] });
-    const finish = (code, bytes) => { if (globalThis.nhalFetch === t) t.done.push([id, code, bytes]); };
+    const t = (globalThis.nhalFetch = globalThis.nhalFetch || { done: [], live: new Map() });
+    const live = () => globalThis.nhalFetch === t && t.live.has(id); /* nicht abgebrochen */
+    const finish = (code, bytes) => { if (live()) { t.live.delete(id); t.done.push([id, code, bytes]); } };
+    const ctl = typeof AbortController === "undefined" ? null : new AbortController();
+    t.live.set(id, ctl);
     let url = UTF8ToString(path);
     try {
         if (url.startsWith("url:")) {
@@ -35,12 +38,12 @@ EM_JS(void, nhal_js_fetch_start, (double id, const char* path, double offset, do
     } catch (e) { finish(2, 0); return; }
     if (typeof fetch === "undefined") { finish(3, 0); return; }
     const last = offset + size - 1;
-    fetch(url, { headers: { Range: "bytes=" + offset + "-" + last } }).then((r) => {
+    fetch(url, { headers: { Range: "bytes=" + offset + "-" + last }, signal: ctl ? ctl.signal : undefined }).then((r) => {
         if (r.status === 416) { finish(0, 0); return; }               /* Offset hinter dem Ende */
         if (r.status === 404 || r.status === 410) { finish(1, 0); return; }
         if (r.status !== 206 && r.status !== 200) { finish(2, 0); return; }
         return r.arrayBuffer().then((buf) => {
-            if (globalThis.nhalFetch !== t) return;
+            if (!live()) return;
             let bytes = new Uint8Array(buf);
             if (r.status === 200) bytes = bytes.subarray(Math.min(offset, bytes.length)); /* Server ohne Range */
             const n = Math.min(bytes.length, size);
@@ -61,6 +64,15 @@ EM_JS(int, nhal_js_fetch_take, (double* id, int* bytes), {
 })
 
 EM_JS(void, nhal_js_fetch_reset, (void), { globalThis.nhalFetch = null; })
+
+/* Abbrechen: schreibt danach nicht mehr in den Speicher und meldet nichts. */
+EM_JS(void, nhal_js_fetch_cancel, (double id), {
+    const t = globalThis.nhalFetch;
+    if (!t) return;
+    const ctl = t.live.get(id);
+    t.live.delete(id);
+    if (ctl) ctl.abort();
+})
 /* clang-format on */
 
 static bool remote_start(nhal_io_engine* e, nhal_io_job* j) {
@@ -74,6 +86,11 @@ static bool remote_start(nhal_io_engine* e, nhal_io_job* j) {
     }
     nhal_js_fetch_start((double)j->id, j->path, (double)j->offset, (double)j->size, j->buf);
     return true;
+}
+
+static void remote_cancel(nhal_io_engine* e, nhal_io_job* j) {
+    (void)e;
+    nhal_js_fetch_cancel((double)j->id);
 }
 
 static void remote_collect(nhal_io_engine* e) {
@@ -100,11 +117,13 @@ static size_t ar_pending(void) { return nhal_io_pending(&E); }
 static nhal_status ar_wait(nhal_fs_request r, uint64_t timeout_ns) { return nhal_io_wait(&E, r, timeout_ns); }
 static nhal_status ar_result(nhal_fs_request r, size_t* bytes) { return nhal_io_result(&E, r, bytes); }
 static uint32_t ar_threads(void) { return nhal_io_threads(&E); }
+static nhal_status ar_cancel(nhal_fs_request r) { return nhal_io_cancel(&E, r); }
 
 static nhal_status init(const nhal_allocator* allocator) {
 #ifdef __EMSCRIPTEN__
     E.remote_start = remote_start;
     E.remote_collect = remote_collect;
+    E.remote_cancel = remote_cancel;
 #endif
     return nhal_io_init(&E, allocator, perform, READ_THREADS);
 }
@@ -117,7 +136,7 @@ static void shutdown(void) {
 }
 
 static const nhal_fs_async_read_v2 table = {
-    sizeof(nhal_fs_async_read_v2), ar_submit, ar_poll, ar_drain, ar_pending, ar_wait, ar_result, ar_threads,
+    sizeof(nhal_fs_async_read_v2), ar_submit, ar_poll, ar_drain, ar_pending, ar_wait, ar_result, ar_threads, ar_cancel,
 };
 
 const nhal_feature_impl nhal_impl_fs_async_read = { 2u, init, shutdown, &table };

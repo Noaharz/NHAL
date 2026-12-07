@@ -4,6 +4,7 @@
 #include "nhal/features/fs/file.h"
 #include "check.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define DIR_NAME "nhal_fs_test_dir"
@@ -199,6 +200,47 @@ static void test_async(const nhal_fs_async_read_v2* ar) {
 #endif
 }
 
+/* Abbrechen: jeder Auftrag ist danach entweder weg (OK, Puffer unberührt, done läuft nie) oder
+ * lief schon (BUSY, Ergebnis kommt wie sonst). */
+static void test_cancel_read(const nhal_fs_async_read_v2* ar) {
+    CHECK(ar->struct_size >= sizeof(nhal_fs_async_read_v2));
+    enum { M = 64 };
+    static unsigned char bufs[M][16];
+    memset(bufs, 0xEE, sizeof bufs);
+    read_result res[M];
+    nhal_fs_request req[M];
+    memset(res, 0, sizeof res);
+    for (int i = 0; i < M; ++i) CHECK_OK(ar->submit(FILE_NAME, (uint64_t)i * 10, 16, bufs[i], on_read, &res[i], &req[i]));
+    int cancelled = 0, running = 0;
+    bool busy[M];
+    for (int i = M - 1; i >= 0; --i) {
+        const nhal_status s = ar->cancel(req[i]);
+        CHECK(s.code == NHAL_OK || s.code == NHAL_ERR_BUSY);
+        busy[i] = s.code == NHAL_ERR_BUSY;
+        if (busy[i]) ++running;
+        else ++cancelled;
+    }
+    ar->drain();
+    CHECK(ar->pending() == 0);
+    for (int i = 0; i < M; ++i) {
+        CHECK(res[i].calls == (busy[i] ? 1 : 0));
+        if (!busy[i]) CHECK(ar->cancel(req[i]).code == NHAL_ERR_NOT_FOUND && bufs[i][0] == 0xEE && bufs[i][15] == 0xEE);
+    }
+    CHECK(cancelled > 0);
+    CHECK(ar->cancel(0).code == NHAL_ERR_NOT_FOUND);
+    /* Schon fertig: zu spät, das Ergebnis bleibt abholbar */
+    unsigned char b[8];
+    nhal_fs_request r = 0;
+    CHECK_OK(ar->submit(FILE_NAME, 0, sizeof b, b, NULL, NULL, &r));
+    CHECK_OK(ar->wait(r, NHAL_FS_WAIT_FOREVER));
+    CHECK(ar->cancel(r).code == NHAL_ERR_BUSY);
+    size_t bytes = 0;
+    CHECK_OK(ar->result(r, &bytes));
+    CHECK(bytes == sizeof b);
+    CHECK(ar->pending() == 0);
+    printf("fs_test: cancel – %d von %d Leseaufträgen abgebrochen, %d liefen schon\n", cancelled, M, running);
+}
+
 #define WRITE_NAME DIR_NAME "/schreib.txt"
 
 static void on_write(void* user, nhal_status status, size_t bytes) { on_read(user, status, bytes); }
@@ -242,6 +284,31 @@ static void test_write(const nhal_fs_async_write_v1* aw, const nhal_fs_file_v1* 
     CHECK(aw->io_threads() == 1);
 #endif
     CHECK_OK(fs->remove(WRITE_NAME));
+
+    /* Abbrechen: ein Thread schreibt der Reihe nach; der zweite Auftrag wartet hinter dem großen. */
+    CHECK(aw->struct_size >= sizeof(nhal_fs_async_write_v1));
+    enum { BIGW = 1 << 20 };
+    unsigned char* big = (unsigned char*)calloc(BIGW, 1);
+    CHECK(big != NULL);
+    if (!big) return;
+    nhal_fs_request first = 0, second = 0;
+    CHECK_OK(aw->submit(WRITE_NAME, 0, big, BIGW, NHAL_WRITE_CREATE | NHAL_WRITE_TRUNCATE | NHAL_WRITE_SYNC, NULL, NULL, &first));
+    CHECK_OK(aw->submit(WRITE_NAME, 0, "X", 1, NHAL_WRITE_APPEND, NULL, NULL, &second));
+    const nhal_status cs = aw->cancel(second);
+    CHECK(cs.code == NHAL_OK || cs.code == NHAL_ERR_BUSY);
+    CHECK_OK(aw->wait(first, NHAL_FS_WAIT_FOREVER));
+    CHECK_OK(aw->result(first, &bytes));
+    if (cs.code == NHAL_ERR_BUSY) {
+        CHECK_OK(aw->wait(second, NHAL_FS_WAIT_FOREVER));
+        CHECK_OK(aw->result(second, &bytes));
+    }
+    nhal_file_stat st;
+    CHECK_OK(fs->stat(WRITE_NAME, &st));
+    CHECK(st.size == (uint64_t)BIGW + (cs.code == NHAL_OK ? 0u : 1u));
+    CHECK(aw->cancel(second).code == NHAL_ERR_NOT_FOUND && aw->pending() == 0);
+    free(big);
+    printf("fs_test: cancel – Schreibauftrag hinter 1 MiB %s\n", cs.code == NHAL_OK ? "abgebrochen" : "lief schon");
+    CHECK_OK(fs->remove(WRITE_NAME));
 }
 
 int main(void) {
@@ -261,6 +328,7 @@ int main(void) {
     test_file(fs);
     const nhal_fs_async_read_v2* ar = nhal_get_fs_async_read_v2(ctx);
     if (ar) test_async(ar);
+    if (ar) test_cancel_read(ar);
     const nhal_fs_async_write_v1* aw = nhal_get_fs_async_write_v1(ctx);
     if (aw) test_write(aw, fs);
 

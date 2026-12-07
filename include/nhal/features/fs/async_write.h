@@ -51,6 +51,12 @@ typedef struct nhal_fs_async_write_v1 {
     nhal_status (*wait)(nhal_fs_request request, uint64_t timeout_ns);
     nhal_status (*result)(nhal_fs_request request, size_t* bytes);
     uint32_t (*io_threads)(void);
+    /* Neu (hinten angehängt; vorhanden, wenn struct_size es abdeckt): Auftrag
+     * abbrechen, solange er noch wartet. NHAL_OK = er schreibt nie, done()
+     * läuft nie, der Handle ist frei, src gehört sofort wieder dem Aufrufer.
+     * NHAL_ERR_BUSY = schreibt gerade oder ist schon fertig – das Ergebnis
+     * kommt wie sonst über poll() bzw. result(). NOT_FOUND = unbekannt. */
+    nhal_status (*cancel)(nhal_fs_request request);
 } nhal_fs_async_write_v1;
 
 static inline const nhal_fs_async_write_v1* nhal_get_fs_async_write_v1(const nhal_context* ctx) {

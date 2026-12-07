@@ -32,12 +32,13 @@ static size_t aw_pending(void) { return nhal_io_pending(&E); }
 static nhal_status aw_wait(nhal_fs_request r, uint64_t timeout_ns) { return nhal_io_wait(&E, r, timeout_ns); }
 static nhal_status aw_result(nhal_fs_request r, size_t* bytes) { return nhal_io_result(&E, r, bytes); }
 static uint32_t aw_threads(void) { return nhal_io_threads(&E); }
+static nhal_status aw_cancel(nhal_fs_request r) { return nhal_io_cancel(&E, r); }
 
 static nhal_status init(const nhal_allocator* allocator) { return nhal_io_init(&E, allocator, perform, 1u); }
 static void shutdown(void) { nhal_io_shutdown(&E); }
 
 static const nhal_fs_async_write_v1 table = {
-    sizeof(nhal_fs_async_write_v1), aw_submit, aw_poll, aw_drain, aw_pending, aw_wait, aw_result, aw_threads,
+    sizeof(nhal_fs_async_write_v1), aw_submit, aw_poll, aw_drain, aw_pending, aw_wait, aw_result, aw_threads, aw_cancel,
 };
 
 const nhal_feature_impl nhal_impl_fs_async_write = { 1u, init, shutdown, &table };

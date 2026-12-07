@@ -67,6 +67,14 @@ typedef struct nhal_fs_async_read_v2 {
     /* Ergebnis eines Auftrags ohne done(); NHAL_ERR_BUSY = läuft noch. Gibt den Handle frei. */
     nhal_status (*result)(nhal_fs_request request, size_t* bytes);
     uint32_t (*io_threads)(void);
+    /* Neu (hinten angehängt; vorhanden, wenn struct_size es abdeckt): Auftrag
+     * abbrechen, der noch nicht gelesen wurde. NHAL_OK = entfernt: done()
+     * läuft nie, der Handle ist frei, dst blieb unberührt und gehört sofort
+     * wieder dem Aufrufer. Im Web gilt das auch für ein laufendes fetch (es
+     * wird abgebrochen und schreibt nicht mehr). NHAL_ERR_BUSY = liest gerade
+     * oder ist schon fertig – das Ergebnis kommt wie sonst über poll() bzw.
+     * result(). NOT_FOUND = unbekannt oder schon ausgeliefert. */
+    nhal_status (*cancel)(nhal_fs_request request);
 } nhal_fs_async_read_v2;
 
 static inline const nhal_fs_async_read_v2* nhal_get_fs_async_read_v2(const nhal_context* ctx) {

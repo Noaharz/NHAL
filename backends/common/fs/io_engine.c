@@ -107,9 +107,11 @@ void nhal_io_remote_finish(nhal_io_engine* e, uint64_t id, nhal_status status, s
 nhal_status nhal_io_init(nhal_io_engine* e, const nhal_allocator* alloc, nhal_io_perform_fn perform, unsigned threads) {
     nhal_io_remote_start_fn rs = e->remote_start;
     nhal_io_remote_collect_fn rc = e->remote_collect;
+    nhal_io_remote_cancel_fn rx = e->remote_cancel;
     memset(e, 0, sizeof *e);
     e->remote_start = rs;
     e->remote_collect = rc;
+    e->remote_cancel = rx;
     e->alloc = alloc;
     e->perform = perform;
     e->next_id = 1;
@@ -323,6 +325,29 @@ nhal_status nhal_io_result(nhal_io_engine* e, uint64_t id, size_t* bytes) {
         if (bytes) *bytes = j->bytes;
         unlink_job(e, j);
         release(e, j);
+    }
+    nhal_mutex_unlock(&e->lock);
+    return s;
+}
+
+nhal_status nhal_io_cancel(nhal_io_engine* e, uint64_t id) {
+    nhal_mutex_lock(&e->lock);
+    collect(e);
+    nhal_io_job* j = find(e, id);
+    nhal_status s = nhal_status_ok();
+    if (!j) {
+        s = nhal_status_error(NHAL_ERR_NOT_FOUND, "Auftrag unbekannt oder schon abgeholt");
+    } else if (j->state == NHAL_IO_RUNNING) {
+        s = nhal_status_error(NHAL_ERR_BUSY, "Auftrag läuft gerade – Ergebnis wie sonst abholen");
+    } else if (j->state == NHAL_IO_FINISHED) {
+        s = nhal_status_error(NHAL_ERR_BUSY, "Auftrag ist schon fertig – Ergebnis wie sonst abholen");
+    } else {
+        if (j->state == NHAL_IO_REMOTE && e->remote_cancel) e->remote_cancel(e, j);
+        unlink_job(e, j);
+        release(e, j);
+#if !defined(NHAL_THREADS_INLINE)
+        nhal_cond_broadcast(&e->ready); /* drain() rechnet neu */
+#endif
     }
     nhal_mutex_unlock(&e->lock);
     return s;

@@ -1,7 +1,8 @@
 /*
  * fs.async_read im Web: url:-Pfade über fetch mit HTTP-Range. Läuft nur im
  * Browser sinnvoll (node hat keine Seite: dann wird UNAVAILABLE erwartet).
- * Die Datei nhal_range.txt legt tests/CMakeLists.txt an.
+ * Die Datei nhal_range.txt legt tests/CMakeLists.txt an. Dazu ein laufendes
+ * fetch, das cancel() abbricht: Es darf nicht mehr in seinen Puffer schreiben.
  */
 #include "nhal/features/fs/async_read.h"
 #include "check.h"
@@ -11,8 +12,8 @@
 
 static const nhal_fs_async_read_v2* R;
 static nhal_context* g_ctx;
-static nhal_fs_request g_mid, g_tail, g_past, g_missing;
-static char g_a[8], g_b[16], g_c[4], g_d[4];
+static nhal_fs_request g_mid, g_tail, g_past, g_missing, g_cancelled;
+static char g_a[8], g_b[16], g_c[4], g_d[4], g_e[8];
 static int g_frames;
 static bool g_in_page;
 
@@ -61,7 +62,10 @@ static void frame(void) {
     CHECK_OK(g_status[2]);
     CHECK(g_bytes[2] == 0); /* hinter dem Ende */
     CHECK(g_status[3].code == NHAL_ERR_NOT_FOUND);
-    printf("fetch_test: HTTP-Range geprüft (Bereich, Dateiende, hinter dem Ende, 404)\n");
+    static const char untouched[8] = { '*', '*', '*', '*', '*', '*', '*', '*' };
+    CHECK(memcmp(g_e, untouched, sizeof g_e) == 0); /* abgebrochenes fetch schrieb nicht */
+    CHECK(R->pending() == 0);
+    printf("fetch_test: HTTP-Range geprüft (Bereich, Dateiende, hinter dem Ende, 404, Abbruch)\n");
     finish();
 }
 
@@ -78,6 +82,18 @@ int main(void) {
     CHECK_OK(R->submit("url:nhal_range.txt", 1000, sizeof g_c, g_c, NULL, NULL, &g_past));
     CHECK_OK(R->submit("url:gibt_es_nicht.bin", 0, sizeof g_d, g_d, NULL, NULL, &g_missing));
     CHECK(R->wait(g_mid, 0).code == NHAL_ERR_BUSY); /* fetch braucht die Ereignisschleife */
+    memset(g_e, '*', sizeof g_e);
+    CHECK_OK(R->submit("url:nhal_range.txt", 0, sizeof g_e, g_e, NULL, NULL, &g_cancelled));
+    R->wait(g_cancelled, 0); /* startet das fetch (ohne Seite: sofort fertig) */
+    if (g_in_page) {
+        CHECK_OK(R->cancel(g_cancelled));
+        CHECK(R->cancel(g_cancelled).code == NHAL_ERR_NOT_FOUND);
+    } else { /* schon fertig: zu spät, Ergebnis abholen */
+        size_t n = 0;
+        CHECK(R->cancel(g_cancelled).code == NHAL_ERR_BUSY);
+        CHECK(R->result(g_cancelled, &n).code == NHAL_ERR_UNAVAILABLE);
+        memset(g_e, '*', sizeof g_e);
+    }
     emscripten_set_main_loop(frame, 0, false);
     return 0;
 }
