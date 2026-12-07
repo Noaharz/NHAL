@@ -2,7 +2,9 @@
  * gfx.device v2, Erweiterungen: Mip-Stufen, Array-Layer und Cubemaps
  * (texture_write_level, Views als Bindung, Render-Ziel und Kopierquelle),
  * sRGB-View, Stencil, Tiefentextur mit Vergleichs-Sampler und Depth-Bias,
- * manuelle Barrieren im Compute-Pass, Fences und Gruppen-Pools. Dazu die
+ * manuelle Barrieren im Compute-Pass, Fences und Gruppen-Pools, anisotrope
+ * Filterung (Stufe 0 weiß, alle anderen schwarz; Abtasten mit Gradienten
+ * 8:1 – isotrop landet es auf Stufe 3, anisotrop nahe Stufe 0). Dazu die
  * Prüfungen, die vor der GPU greifen. Alles wird zurückgelesen und geprüft.
  *
  * Zustandsmaschine wie gfx2_test, weil im Browser Gerät, Lesen und
@@ -161,6 +163,47 @@ static const char* k_glsl_compute =
     "#endif\n"
     "#endif\n";
 
+/* aniso: dieselbe Stelle mit Gradienten 8:1 einmal isotrop (s0), einmal anisotrop (s1); o[14], o[15]. */
+static const char* k_msl_aniso =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "kernel void aniso(texture2d<float> t [[texture(0)]], sampler s0 [[sampler(1)]], sampler s1 [[sampler(2)]],\n"
+    "                  device float4* o [[buffer(3)]]) {\n"
+    "    float2 uv = float2(0.5, 0.5), dx = float2(0.125, 0.0), dy = float2(0.0, 1.0 / 64.0);\n"
+    "    o[14] = t.sample(s0, uv, gradient2d(dx, dy));\n"
+    "    o[15] = t.sample(s1, uv, gradient2d(dx, dy));\n"
+    "}\n";
+static const char* k_wgsl_aniso =
+    "@group(0) @binding(0) var t: texture_2d<f32>;\n"
+    "@group(0) @binding(1) var s0: sampler;\n"
+    "@group(0) @binding(2) var s1: sampler;\n"
+    "@group(0) @binding(3) var<storage, read_write> o: array<vec4<f32>>;\n"
+    "@compute @workgroup_size(1) fn aniso() {\n"
+    "    let uv = vec2<f32>(0.5, 0.5); let dx = vec2<f32>(0.125, 0.0); let dy = vec2<f32>(0.0, 1.0 / 64.0);\n"
+    "    o[14] = textureSampleGrad(t, s0, uv, dx, dy);\n"
+    "    o[15] = textureSampleGrad(t, s1, uv, dx, dy);\n"
+    "}\n";
+static const char* k_hlsl_aniso =
+    "Texture2D<float4> t : register(t0, space0);\n"
+    "SamplerState s0 : register(s1, space0);\n"
+    "SamplerState s1 : register(s2, space0);\n"
+    "RWStructuredBuffer<float4> o : register(u3, space0);\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void aniso() {\n"
+    "    float2 uv = float2(0.5, 0.5), dx = float2(0.125, 0.0), dy = float2(0.0, 1.0 / 64.0);\n"
+    "    o[14] = t.SampleGrad(s0, uv, dx, dy);\n"
+    "    o[15] = t.SampleGrad(s1, uv, dx, dy);\n"
+    "}\n";
+static const char* k_glsl_aniso =
+    "layout(set = 0, binding = 0) uniform texture2D t;\n"
+    "layout(set = 0, binding = 1) uniform sampler s0;\n"
+    "layout(set = 0, binding = 2) uniform sampler s1;\n"
+    "layout(set = 0, binding = 3) buffer O { vec4 o[]; };\n"
+    "void aniso() {\n"
+    "    vec2 uv = vec2(0.5, 0.5), dx = vec2(0.125, 0.0), dy = vec2(0.0, 1.0 / 64.0);\n"
+    "    o[14] = textureGrad(sampler2D(t, s0), uv, dx, dy);\n"
+    "    o[15] = textureGrad(sampler2D(t, s1), uv, dx, dy);\n"
+    "}\n";
+
 /* ── Zustand ───────────────────────────────────────────────────────────── */
 
 enum { ROW = 256, S = 16, NB = 64 };
@@ -173,12 +216,13 @@ static bool g_finished;
 static int g_rc;
 
 static nhal_gfx_shader *g_rsh, *g_csh;
-static nhal_gfx_pipeline *g_mark, *g_fill_pl, *g_shadow, *g_probe, *g_fill, *g_twice;
+static nhal_gfx_pipeline *g_mark, *g_fill_pl, *g_shadow, *g_probe, *g_fill, *g_twice, *g_aniso;
 static nhal_gfx_group_layout* g_blayout;
 static nhal_gfx_group_pool* g_pool;
 static nhal_gfx_group* g_bgroup;
 static nhal_gfx_fence* g_fence;
-static nhal_gfx_sampler *g_nearest, *g_cmp;
+static nhal_gfx_sampler *g_nearest, *g_cmp, *g_trilinear, *g_aniso16;
+static nhal_gfx_texture* g_atex; /* 64×64, 7 Stufen: Stufe 0 weiß, Rest schwarz */
 static nhal_gfx_texture *g_arr, *g_cube, *g_srgb, *g_color, *g_ds, *g_depth;
 static nhal_gfx_texture *g_v_arr, *g_v_l1m1, *g_v_l2m1, *g_v_cube, *g_v_srgb;
 static nhal_gfx_texture *g_mip, *g_v_mip1, *g_v_mip3; /* erzeugte Mip-Stufen */
@@ -224,16 +268,18 @@ static void finish(void) {
         for (size_t i = 0; i < sizeof bufs / sizeof bufs[0]; ++i) G->buffer_destroy(bufs[i]);
         nhal_gfx_texture* views[] = { g_v_arr, g_v_l1m1, g_v_l2m1, g_v_cube, g_v_srgb, g_v_mip1, g_v_mip3 };
         for (size_t i = 0; i < sizeof views / sizeof views[0]; ++i) G->texture_destroy(views[i]);
-        nhal_gfx_texture* texs[] = { g_arr, g_cube, g_srgb, g_color, g_ds, g_depth, g_mip };
+        nhal_gfx_texture* texs[] = { g_arr, g_cube, g_srgb, g_color, g_ds, g_depth, g_mip, g_atex };
         G->buffer_destroy(g_rb_mip1);
         G->buffer_destroy(g_rb_mip3);
         for (size_t i = 0; i < sizeof texs / sizeof texs[0]; ++i) G->texture_destroy(texs[i]);
         G->group_pool_destroy(g_pool);
         G->group_layout_destroy(g_blayout);
-        nhal_gfx_pipeline* pls[] = { g_mark, g_fill_pl, g_shadow, g_probe, g_fill, g_twice };
+        nhal_gfx_pipeline* pls[] = { g_mark, g_fill_pl, g_shadow, g_probe, g_fill, g_twice, g_aniso };
         for (size_t i = 0; i < sizeof pls / sizeof pls[0]; ++i) G->pipeline_destroy(pls[i]);
         G->sampler_destroy(g_nearest);
         G->sampler_destroy(g_cmp);
+        G->sampler_destroy(g_trilinear);
+        G->sampler_destroy(g_aniso16);
         G->fence_destroy(g_fence);
         G->shader_destroy(g_rsh);
         G->shader_destroy(g_csh);
@@ -348,11 +394,54 @@ static void setup(void) {
     g_depth = make_texture(&dd);
 
     const nhal_gfx_sampler_desc nd = { NHAL_GFX_FILTER_NEAREST, NHAL_GFX_ADDRESS_CLAMP, NHAL_GFX_MIP_NEAREST, false,
-                                       NHAL_GFX_COMPARE_LESS };
+                                       NHAL_GFX_COMPARE_LESS, 0 };
     CHECK_OK(G->sampler_create(&nd, &g_nearest));
     const nhal_gfx_sampler_desc cmpd = { NHAL_GFX_FILTER_NEAREST, NHAL_GFX_ADDRESS_CLAMP, NHAL_GFX_MIP_NONE, true,
-                                         NHAL_GFX_COMPARE_LESS };
+                                         NHAL_GFX_COMPARE_LESS, 0 };
     CHECK_OK(G->sampler_create(&cmpd, &g_cmp));
+
+    /* Anisotropie: zwei Sampler, Regeln und die Textur dazu. */
+    nhal_gfx_sampler_desc ad16;
+    memset(&ad16, 0, sizeof ad16);
+    ad16.filter = NHAL_GFX_FILTER_LINEAR;
+    ad16.address = NHAL_GFX_ADDRESS_CLAMP;
+    ad16.mip_filter = NHAL_GFX_MIP_LINEAR;
+    CHECK_OK(G->sampler_create(&ad16, &g_trilinear));
+    ad16.max_anisotropy = 64; /* wird auf 16 begrenzt */
+    CHECK_OK(G->sampler_create(&ad16, &g_aniso16));
+    nhal_gfx_sampler* no = NULL;
+    ad16.mip_filter = NHAL_GFX_MIP_NEAREST;
+    CHECK(G->sampler_create(&ad16, &no).code == NHAL_ERR_INVALID_ARGUMENT && !no);
+    ad16.mip_filter = NHAL_GFX_MIP_LINEAR;
+    ad16.filter = NHAL_GFX_FILTER_NEAREST;
+    CHECK(G->sampler_create(&ad16, &no).code == NHAL_ERR_INVALID_ARGUMENT && !no);
+    const nhal_gfx_texture_desc atd = { 64, 64, NHAL_GFX_FORMAT_RGBA8_UNORM,
+                                        NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST, 1, 7, 1, NHAL_GFX_DIM_2D };
+    g_atex = make_texture(&atd);
+    static uint8_t apx[64 * 64 * 4];
+    for (uint32_t m = 0; m < 7 && g_atex; ++m) {
+        memset(apx, m == 0 ? 255 : 0, sizeof apx);
+        for (uint32_t i = 3; i < sizeof apx; i += 4) apx[i] = 255;
+        CHECK_OK(G->texture_write_level(g_atex, m, 0, apx, (64u >> m) * 4u));
+    }
+    const nhal_gfx_shader_desc asd = { k_msl_aniso, k_wgsl_aniso, k_hlsl_aniso, NULL, 0, k_glsl_aniso };
+    nhal_gfx_shader* ash = NULL;
+    CHECK_OK(G->shader_create(&asd, &ash));
+    const nhal_gfx_binding_desc abd[4] = {
+        { 0, NHAL_GFX_BIND_SAMPLED_TEXTURE, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_2D },
+        { 1, NHAL_GFX_BIND_SAMPLER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT },
+        { 2, NHAL_GFX_BIND_SAMPLER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT },
+        { 3, NHAL_GFX_BIND_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT },
+    };
+    nhal_gfx_compute_pipeline_desc acp;
+    memset(&acp, 0, sizeof acp);
+    acp.shader = ash;
+    acp.entry = "aniso";
+    acp.binding_count = 4;
+    acp.bindings = abd;
+    acp.workgroup_size[0] = acp.workgroup_size[1] = acp.workgroup_size[2] = 1;
+    CHECK_OK(G->compute_pipeline_create(&acp, &g_aniso));
+    G->shader_destroy(ash);
 
     /* Render-Pipelines: mark schreibt Stencil 1 (links), fill malt nur dort, shadow schreibt nur Tiefe. */
     nhal_gfx_render_pipeline_desc rp;
@@ -441,7 +530,8 @@ static bool all_created(void) {
     return g_rsh && g_csh && g_mark && g_fill_pl && g_shadow && g_probe && g_fill && g_twice && g_blayout && g_pool &&
            g_fence && g_nearest && g_cmp && g_arr && g_cube && g_srgb && g_color && g_ds && g_depth && g_v_arr &&
            g_v_l1m1 && g_v_l2m1 && g_v_cube && g_v_srgb && g_out && g_bbuf && g_rb_l2m1 && g_rb_l1m1 && g_rb_srgb &&
-           g_rb_color && g_rb_out && g_rb_b && g_mip && g_v_mip1 && g_v_mip3 && g_rb_mip1 && g_rb_mip3;
+           g_rb_color && g_rb_out && g_rb_b && g_mip && g_v_mip1 && g_v_mip3 && g_rb_mip1 && g_rb_mip3 && g_atex && g_aniso &&
+           g_trilinear && g_aniso16;
 }
 
 /* ── Prüfungen vor der GPU ─────────────────────────────────────────────── */
@@ -580,6 +670,12 @@ static void record_work(void) {
     G->pass_set_sampler(p, 4, g_cmp);
     G->pass_set_buffer(p, 5, g_out, 0, 0);
     G->pass_dispatch(p, 1, 1, 1);
+    G->pass_set_pipeline(p, g_aniso);
+    G->pass_set_texture(p, 0, g_atex);
+    G->pass_set_sampler(p, 1, g_trilinear);
+    G->pass_set_sampler(p, 2, g_aniso16);
+    G->pass_set_buffer(p, 3, g_out, 0, 0);
+    G->pass_dispatch(p, 1, 1, 1);
     G->pass_end(p);
 
     const nhal_gfx_compute_pass_desc manual = { { NULL, 0, 0 }, true };
@@ -690,6 +786,12 @@ static void verify(void) {
            g_mip1_px[1], g_mip1_px[2], g_mip1_px[12], g_mip1_px[13], g_mip1_px[14], g_mip3_px[0], g_mip3_px[1],
            g_mip3_px[2]);
     CHECK(G->struct_size >= sizeof *G);
+
+    /* Isotrop: Gradient 8 Texel → Stufe 3 (schwarz). Anisotrop (16): Stufe ~0 (weiß). */
+    const float iso = g_probe_out[14 * 4], an = g_probe_out[15 * 4];
+    CHECK(iso < 0.1f);
+    CHECK(an > iso + 0.5f);
+    printf("gfx3_test: Anisotropie – isotrop %.2f, 16-fach %.2f\n", (double)iso, (double)an);
 
     int bad = 0;
     for (int i = 0; i < NB; ++i) bad += g_b[i] != (float)(2 * (i + 1));

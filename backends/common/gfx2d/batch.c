@@ -313,7 +313,7 @@ static nhal_status batch_create(const nhal_gfx_device_v2* G, const nhal_gfx2d_de
     pd.color_count = 1;
     pd.colors[0] = (nhal_gfx_color_target){ d->color_format, NHAL_GFX_BLEND_ALPHA, 0 };
     pd.sample_count = d->sample_count;
-    const nhal_gfx_sampler_desc smp = { d->filter, NHAL_GFX_ADDRESS_CLAMP, NHAL_GFX_MIP_NONE, false, NHAL_GFX_COMPARE_LESS };
+    const nhal_gfx_sampler_desc smp = { d->filter, NHAL_GFX_ADDRESS_CLAMP, NHAL_GFX_MIP_NONE, false, NHAL_GFX_COMPARE_LESS, 0 };
     const nhal_gfx_buffer_desc vb = { (uint64_t)b->desc.max_vertices * sizeof(nhal_gfx2d_vertex),
                                       NHAL_GFX_BUFFER_VERTEX | NHAL_GFX_BUFFER_COPY_DST };
     const nhal_gfx_buffer_desc ib = { (uint64_t)b->desc.max_indices * 4u, NHAL_GFX_BUFFER_INDEX | NHAL_GFX_BUFFER_COPY_DST };

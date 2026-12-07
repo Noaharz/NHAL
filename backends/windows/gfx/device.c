@@ -1145,15 +1145,23 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
         zfree(sm, sizeof *sm);
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
     }
+    const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
+    if (!aniso) {
+        cpu_give(&V.samplers, sm->cpu);
+        zfree(sm, sizeof *sm);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
+    }
     D3D12_SAMPLER_DESC sd;
     memset(&sd, 0, sizeof sd);
     /* Filter wie D3D12_ENCODE_BASIC_FILTER: min << 4 | mag << 2 | mip | Vergleich << 7 */
     const UINT lin = d->filter == NHAL_GFX_FILTER_LINEAR ? 1u : 0u;
     const UINT mip = d->mip_filter == NHAL_GFX_MIP_LINEAR ? 1u : 0u;
     sd.Filter = (D3D12_FILTER)((lin << 4) | (lin << 2) | mip | (d->compare_enable ? 0x80u : 0u));
+    if (aniso > 1u) /* D3D12_FILTER_ANISOTROPIC bzw. COMPARISON_ANISOTROPIC */
+        sd.Filter = d->compare_enable ? D3D12_FILTER_COMPARISON_ANISOTROPIC : D3D12_FILTER_ANISOTROPIC;
     sd.AddressU = sd.AddressV = sd.AddressW =
         d->address == NHAL_GFX_ADDRESS_REPEAT ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    sd.MaxAnisotropy = 1;
+    sd.MaxAnisotropy = aniso;
     sd.ComparisonFunc = d->compare_enable ? compare_func(d->compare) : D3D12_COMPARISON_FUNC_NEVER;
     sd.MaxLOD = d->mip_filter == NHAL_GFX_MIP_NONE ? 0.25f : D3D12_FLOAT32_MAX;
     sm->compare = d->compare_enable;

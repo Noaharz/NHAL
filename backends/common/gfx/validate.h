@@ -90,6 +90,13 @@ static inline nhal_gfx_slot nhal_gfx_slot_sampler(bool compare) {
     return s;
 }
 
+/* Anisotropie aus der Sampler-Beschreibung: 1 = aus, sonst 2–16. 0 = ungültig (nicht linear). */
+static inline uint32_t nhal_gfx_sampler_anisotropy(const nhal_gfx_sampler_desc* d) {
+    if (d->max_anisotropy <= 1u) return 1u;
+    if (d->filter != NHAL_GFX_FILTER_LINEAR || d->mip_filter != NHAL_GFX_MIP_LINEAR) return 0u;
+    return d->max_anisotropy > 16u ? 16u : d->max_anisotropy;
+}
+
 /* Kopie der Bindungsbeschreibung, die jede Pipeline mitführt. */
 typedef struct nhal_gfx_layout {
     uint32_t count;

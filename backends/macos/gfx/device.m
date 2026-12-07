@@ -511,6 +511,9 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
         if (d->compare > NHAL_GFX_COMPARE_NEVER) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
         sd.compareFunction = compare_fn(d->compare);
     }
+    const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
+    if (!aniso) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
+    sd.maxAnisotropy = aniso;
     nhal_gfx_sampler* sm = (nhal_gfx_sampler*)nhal_mtl_alloc(sizeof *sm);
     if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
     sm->mtl = [nhal_mtl.device newSamplerStateWithDescriptor:sd];

@@ -30,7 +30,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --timeout 900
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx3|gfx2d|ui|tensor_gpu|websocket_tls|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx3|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build
@@ -63,7 +63,7 @@ jobs:
       - name: Testen (unter Xvfb)
         run: |
           xvfb-run -a ctest --test-dir build --output-on-failure --timeout 900
-          xvfb-run -a ctest --test-dir build -V -R "^(gfx2|gfx3|tensor_gpu|websocket_tls)$" | grep -E "(gfx[23]|tensor_gpu|websocket)_test:|wss_echo"
+          xvfb-run -a ctest --test-dir build -V -R "^(gfx2|gfx3|tensor_gpu|websocket_tls|tls_echo)$" | grep -E "(gfx[23]|tensor_gpu|websocket|tls)_test:|wss_echo"
       - name: Testen (unter Wayland, weston headless)
         shell: bash
         run: |

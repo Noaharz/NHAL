@@ -24,7 +24,9 @@
    Vergleichs-Sampler; Oberflächen mit sRGB und mitgeführter Tiefe; Fences,
    Gruppen-Pools, manuelle Barrieren im Compute-Pass.
    ✅ Mip-Stufen erzeugen (`commands_generate_mipmaps`, gemeinsam über Views
-   und einen Render-Pass je Stufe). Offen: Anisotropie, MSAA mit Stencil-Resolve.
+   und einen Render-Pass je Stufe). ✅ Anisotrope Filterung
+   (`sampler_desc.max_anisotropy`, bis 16, auf allen vier Backends). Offen:
+   MSAA mit Stencil-Resolve.
    ✅ `gfx.raytracing`: BLAS/TLAS und Ray Queries auf Metal; im Web
    abgelehnt (WebGPU kennt kein Raytracing). Offen: Updates/Refit,
    Intersection-Funktionen, eigene Instanz-IDs.

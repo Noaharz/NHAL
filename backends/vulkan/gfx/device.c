@@ -83,7 +83,7 @@ static struct {
     pthread_mutex_t error_lock;
     nhal_gfx_error_ring errors;
     VkDebugUtilsMessengerEXT messenger;
-    bool timestamps, first_instance, precise_occlusion;
+    bool timestamps, first_instance, precise_occlusion, anisotropy;
     double timestamp_period;
     uint64_t max_buffer;
     bool glslang_ready;
@@ -760,6 +760,13 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
         if (d->compare > NHAL_GFX_COMPARE_NEVER) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
         ci.compareEnable = VK_TRUE;
         ci.compareOp = compare_op(d->compare);
+    }
+    const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
+    if (!aniso) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
+    if (aniso > 1u && V.anisotropy) { /* ohne das Geräte-Feature isotrop */
+        ci.anisotropyEnable = VK_TRUE;
+        const float lim = nhal_vk.props.limits.maxSamplerAnisotropy;
+        ci.maxAnisotropy = (float)aniso < lim ? (float)aniso : lim;
     }
     nhal_gfx_sampler* sm = (nhal_gfx_sampler*)nhal_vk_alloc(sizeof *sm);
     if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
@@ -2463,6 +2470,8 @@ static nhal_status make_device(void) {
     f.features.independentBlend = avail.independentBlend;
     f.features.fragmentStoresAndAtomics = avail.fragmentStoresAndAtomics;
     f.features.shaderStorageImageWriteWithoutFormat = avail.shaderStorageImageWriteWithoutFormat;
+    f.features.samplerAnisotropy = avail.samplerAnisotropy;
+    V.anisotropy = avail.samplerAnisotropy;
     V.first_instance = avail.drawIndirectFirstInstance;
     V.precise_occlusion = avail.occlusionQueryPrecise;
     const float prio = 1.0f;

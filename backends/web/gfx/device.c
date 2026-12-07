@@ -133,7 +133,7 @@ EM_JS(void, gpu_js_texture_write, (int id, const void* data, int bpr, int w, int
                                 { offset: data, bytesPerRow: bpr, rowsPerImage: h }, { width: w, height: h });
 })
 
-EM_JS(int, gpu_js_sampler_create, (int linear, int repeat, int mip, int compare), {
+EM_JS(int, gpu_js_sampler_create, (int linear, int repeat, int mip, int compare, int aniso), {
     const g = globalThis.nhalGpu;
     const f = linear ? "linear" : "nearest";
     const a = repeat ? "repeat" : "clamp-to-edge";
@@ -141,6 +141,7 @@ EM_JS(int, gpu_js_sampler_create, (int linear, int repeat, int mip, int compare)
                 mipmapFilter: mip === 2 ? "linear" : "nearest" };
     if (mip === 0) d.lodMaxClamp = 0;
     if (compare >= 0) d.compare = g.compares[compare];
+    if (aniso > 1) d.maxAnisotropy = aniso;
     return g.add(g.device.createSampler(d));
 })
 
@@ -668,8 +669,13 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
         zfree(sm, sizeof *sm);
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
     }
+    const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
+    if (!aniso) {
+        zfree(sm, sizeof *sm);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
+    }
     sm->id = gpu_js_sampler_create(d->filter == NHAL_GFX_FILTER_LINEAR, d->address == NHAL_GFX_ADDRESS_REPEAT,
-                                   (int)d->mip_filter, d->compare_enable ? (int)d->compare : -1);
+                                   (int)d->mip_filter, d->compare_enable ? (int)d->compare : -1, (int)aniso);
     sm->compare = d->compare_enable;
     *out = sm;
     return nhal_status_ok();

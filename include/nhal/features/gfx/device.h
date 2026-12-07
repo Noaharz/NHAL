@@ -365,6 +365,11 @@ typedef struct nhal_gfx_sampler_desc {
     nhal_gfx_mip_filter mip_filter;
     bool compare_enable;     /* Vergleichs-Sampler (Bindung COMPARISON_SAMPLER) */
     nhal_gfx_compare compare; /* nur mit compare_enable: Ergebnis = Referenz <compare> Tiefe */
+    /* Anisotrope Filterung (neu, hinten angehängt; 0 und 1 = aus): höchstens so
+     * viele Proben entlang der langen Achse, 2–16 (mehr wird auf 16 begrenzt).
+     * Verlangt filter LINEAR und mip_filter LINEAR, sonst INVALID_ARGUMENT.
+     * Geräte ohne Anisotropie (bei Vulkan optional) filtern dann isotrop. */
+    uint32_t max_anisotropy;
 } nhal_gfx_sampler_desc;
 
 /* ── Shader und Bindungen ──────────────────────────────────────────────── */
