@@ -36,6 +36,10 @@ if(NOT NHAL_PLATFORM_FREESTANDING)
     if("fs.file" IN_LIST NHAL_SELECTED_FEATURES)
         nhal_c_test(fs features/fs_test.c)
     endif()
+    if("fs.nworld" IN_LIST NHAL_SELECTED_FEATURES AND "fs.file" IN_LIST NHAL_SELECTED_FEATURES
+       AND "fs.async_read" IN_LIST NHAL_SELECTED_FEATURES)
+        nhal_c_test(nworld features/nworld_test.c)
+    endif()
     if(NHAL_PLATFORM STREQUAL "web" AND "fs.async_read" IN_LIST NHAL_SELECTED_FEATURES)
         # HTTP-Range über fetch (url:); die Datei liefert der Testserver im Browser aus.
         nhal_c_test(fetch features/fetch_test.c)

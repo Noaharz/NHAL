@@ -47,8 +47,9 @@
    (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web
    `url:`/`http(s)://` über fetch mit HTTP-Range. ✅ `cancel()` für noch
    nicht ausgeführte Aufträge (im Web bricht es auch ein laufendes fetch
-   ab). Offen: `.nworld`-Streaming mit Index und Prüfsummen (gehört in eine
-   Schicht über `fs.*`).
+   ab). ✅ `fs.nworld` – Container mit sortiertem Index und CRC-32C (Kopf,
+   Index, jeder Teil), eine Schicht über `fs.async_read` (Lesen, im Web auch
+   von URLs) und `fs.file` (Schreiben); prüft alle Werte, mit Fuzzing getestet.
 4. ✅ **2D und UI:** `gfx2d.batch` – Sprites (Drehung, Drehpunkt),
    Rechtecke, Tilemaps mit Culling, Text mit eingebauter 5×8-Schrift (ASCII,
    Umlaute, ß, °, €) und eigenen Bitmap-Schriften, freie Dreiecke mit Textur

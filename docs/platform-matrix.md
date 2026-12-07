@@ -17,6 +17,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
+| `fs.nworld` – .nworld-Container: viele Teile in einer Datei mit Index (sortierte Schlüssel) und CRC-32C – asynchron lesen über fs.async_read, schreiben über fs.file | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -71,6 +72,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `fs.file` auf Windows: Win32 mit UTF-16-Pfaden
 - `fs.file` auf Xernel: POSIX-Dateien aus xlibc (ab Xernel 0.33.0): flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein rename
 - `fs.file` auf Web (WebAssembly): virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners
+- `fs.nworld` auf macOS (Apple Silicon): plattformunabhängig über die Tabellen von fs.async_read und fs.file
+- `fs.nworld` auf Windows: plattformunabhängig über die Tabellen von fs.async_read und fs.file
+- `fs.nworld` auf Linux: plattformunabhängig über die Tabellen von fs.async_read und fs.file
+- `fs.nworld` auf Xernel: plattformunabhängig über die Tabellen von fs.async_read und fs.file
+- `fs.nworld` auf Web (WebAssembly): liest auch von URLs (fs.async_read mit HTTP-Range); geschrieben wird ins virtuelle Dateisystem
 - `gfx.allocator` auf macOS (Apple Silicon): plattformunabhängig über gfx.device (Metal)
 - `gfx.allocator` auf Windows: plattformunabhängig über gfx.device (D3D12)
 - `gfx.allocator` auf Linux: plattformunabhängig über gfx.device (Vulkan)

@@ -1,0 +1,33 @@
+id = "fs.nworld"
+version = 1
+status = "experimental"
+summary = ".nworld-Container: viele Teile in einer Datei mit Index (sortierte Schlüssel) und CRC-32C – asynchron lesen über fs.async_read, schreiben über fs.file"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/fs/nworld.c"]
+note = "plattformunabhängig über die Tabellen von fs.async_read und fs.file"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/fs/nworld.c"]
+note = "plattformunabhängig über die Tabellen von fs.async_read und fs.file"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/fs/nworld.c"]
+note = "plattformunabhängig über die Tabellen von fs.async_read und fs.file"
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/fs/nworld.c"]
+note = "plattformunabhängig über die Tabellen von fs.async_read und fs.file"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/fs/nworld.c"]
+note = "liest auch von URLs (fs.async_read mit HTTP-Range); geschrieben wird ins virtuelle Dateisystem"
+
+[platforms.console]
+policy = "external"

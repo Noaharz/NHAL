@@ -12,9 +12,9 @@ Auswahl auf die jeweilige Plattform.
 - Ein **Cloud-Dienst** nimmt Netzwerk, Storage und Compute und lässt
   Gamepad-Haptik und Fenster weg.
 
-> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 33 Features:
+> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 34 Features:
 > System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
-> `fs.async_read`, `fs.async_write`, `thread.scheduler`, `thread.basic`,
+> `fs.async_read`, `fs.async_write`, `fs.nworld`, `thread.scheduler`, `thread.basic`,
 > `net.socket_udp`, `net.socket_tcp`, `net.resolve`, `net.websocket`, `net.tls`, `ipc.local_socket`, `sys.shell`, `sys.info`,
 > `sys.crash_report`), Fenster und Eingabe (`window.basic`, `input.state`,
 > `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan,
