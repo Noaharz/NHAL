@@ -70,8 +70,12 @@
    Kerning). ✅ Shaping über GSUB (`shape()`: Ligaturen, Kontext-Regeln,
    Mehrfach-Ersetzungen, Lookup-Flags mit GDEF; bei 218 Schriften Glyph für
    Glyph wie HarfBuzz, sofern die Schrift kein `morx` hat und keine
-   Normalisierung nötig ist). Offen: CFF2 (variable Schriften), Unicode-
-   Normalisierung und Umordnung für komplexe Schriften.
+   Normalisierung nötig ist). ✅ CFF2 und Variationen (`axes()`,
+   `set_variation()`: fvar, avar, blend/vsindex über den ItemVariationStore,
+   HVAR-Breiten; bei SFIndia an neun Achsenpunkten Glyph für Glyph wie
+   fontTools, auch mit zusätzlichem avar). Offen: `gvar` (TrueType-Umrisse
+   variieren), zusammengesetzte Glyphen mit Punkt-Anbindung (statt Versatz),
+   Unicode-Normalisierung und Umordnung für komplexe Schriften.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

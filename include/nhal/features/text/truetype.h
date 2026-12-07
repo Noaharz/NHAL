@@ -9,10 +9,10 @@
  *     mit Subroutinen, auch CID-Schriften wie Hiragino), Zeichentabellen
  *     'cmap' Format 4 und 12, Abstände aus 'hmtx', Kerning aus 'GPOS'
  *     (Feature 'kern', Paare und Klassenpaare, XAdvance der ersten Glyphe)
- *     oder, ohne GPOS-Kerning, aus 'kern' (Format 0).
- *     Nicht unterstützt: 'CFF2' (variable OpenType-Schriften) liefert
- *     NHAL_ERR_UNSUPPORTED; Hinting wird ignoriert, ebenso die seac-Form von
- *     endchar (Akzent fehlt) und andere GPOS-Positionierungen.
+ *     oder, ohne GPOS-Kerning, aus 'kern' (Format 0), dazu 'CFF2' (variable
+ *     OpenType-Schriften, siehe Variationen). Nicht unterstützt: Hinting wird
+ *     ignoriert, ebenso die seac-Form von endchar (Akzent fehlt) und andere
+ *     GPOS-Positionierungen.
  *   - Die Datei gilt als nicht vertrauenswürdig: Jeder Lesezugriff wird
  *     geprüft; kaputte Schriften geben Fehler oder leere Glyphen, nie einen
  *     Zugriff außerhalb der Daten.
@@ -36,6 +36,15 @@
  * ohne fertige Formen). clusters[k] ist der Index des Zeichens, aus dem
  * Glyphe k entstand (bei Ligaturen das erste). Positionen kommen weiter aus
  * glyph_info() und kerning().
+ *
+ * Variationen (neu, hinten an der Tabelle): axes() nennt die Achsen aus
+ * 'fvar' (z. B. 'wght' 100–900), set_variation() wählt Werte in Nutzer-
+ * Einheiten; fehlende Achsen bleiben auf dem Standard, Werte werden auf den
+ * Bereich begrenzt, 'avar' wird angewandt. Wirkt auf CFF2-Umrisse (blend)
+ * und Breiten ('HVAR'). TrueType-Umrisse mit 'gvar' werden noch nicht
+ * variiert: set_variation liefert dort NHAL_ERR_UNSUPPORTED. set_variation
+ * ändert die Schrift und darf nicht gleichzeitig mit anderen Aufrufen auf
+ * derselben Schrift laufen.
  *
  * bake() packt Zeichen in einen RGBA-Atlas (weiß, Alpha = Abdeckung) und
  * füllt nhal_gfx2d_glyph – passend für gfx2d.batch font_create() und damit
@@ -92,6 +101,16 @@ typedef struct nhal_ttf_shape_desc {
     uint32_t feature_count;
 } nhal_ttf_shape_desc;
 
+typedef struct nhal_ttf_axis {
+    uint32_t tag; /* NHAL_TTF_TAG('w','g','h','t') */
+    float min, def, max;
+} nhal_ttf_axis;
+
+typedef struct nhal_ttf_variation {
+    uint32_t tag;
+    float value; /* Nutzer-Einheiten wie in axes() */
+} nhal_ttf_variation;
+
 typedef struct nhal_text_truetype_v1 {
     uint32_t struct_size;
     nhal_status (*load)(const void* data, size_t size, nhal_ttf_font** out);
@@ -118,6 +137,11 @@ typedef struct nhal_text_truetype_v1 {
     nhal_status (*shape)(const nhal_ttf_font* font, const uint32_t* codepoints, uint32_t count,
                          const nhal_ttf_shape_desc* desc, uint32_t* glyphs, uint32_t* clusters, uint32_t capacity,
                          uint32_t* glyph_count);
+
+    /* Variationen (neu): Zahl der Achsen; schreibt höchstens capacity nach out (darf NULL sein). */
+    uint32_t (*axes)(const nhal_ttf_font* font, nhal_ttf_axis* out, uint32_t capacity);
+    /* count 0 = zurück zum Standard. Unbekannte Tags werden ignoriert. */
+    nhal_status (*set_variation)(nhal_ttf_font* font, const nhal_ttf_variation* values, uint32_t count);
 } nhal_text_truetype_v1;
 
 static inline const nhal_text_truetype_v1* nhal_get_text_truetype_v1(const nhal_context* ctx) {
