@@ -606,6 +606,33 @@ static inline nhal_status nhal_gfx_check_render_pass(const nhal_gfx_render_pass_
     return nhal_status_ok();
 }
 
+/* Tiefen-/Stencil-Resolve des Passes; support = depth_resolve_support() des Backends. */
+static inline nhal_status nhal_gfx_check_depth_resolve(const nhal_gfx_render_pass_desc* d, const nhal_gfx_tex_info* depth,
+                                                       const nhal_gfx_tex_info* res, uint32_t support) {
+    const nhal_gfx_resolve_mode dm = d->depth_resolve_mode, sm = d->stencil_resolve_mode;
+    if ((unsigned)dm > NHAL_GFX_RESOLVE_MAX || (unsigned)sm > NHAL_GFX_RESOLVE_MAX)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Resolve-Modus");
+    if (!res->present) {
+        if (dm || sm) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Resolve-Modus ohne depth_resolve");
+        return nhal_status_ok();
+    }
+    if (!support) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefen-Resolve gibt es hier nicht (depth_resolve_support)");
+    if (!depth->present || depth->samples <= 1u)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_resolve nur bei MSAA-Tiefe");
+    if (res->samples != 1u || !(res->usage & NHAL_GFX_TEXTURE_RENDER_TARGET) || res->format != depth->format ||
+        res->width != depth->width || res->height != depth->height || !res->single)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT,
+                                 "depth_resolve braucht eine RENDER_TARGET-Textur ohne MSAA, gleich groß, gleiches Format");
+    const bool stencil = nhal_gfx_has_stencil(depth->format);
+    if (sm && !stencil) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "stencil_resolve_mode ohne Stencil-Format");
+    if (!dm && !sm) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_resolve ohne Modus");
+    if ((dm && !(support & NHAL_GFX_DEPTH_RESOLVE(dm))) || (sm && !(support & NHAL_GFX_STENCIL_RESOLVE(sm))))
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Resolve-Modus hier nicht vorhanden (depth_resolve_support)");
+    if (stencil && dm != sm && !(support & NHAL_GFX_RESOLVE_INDEPENDENT))
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefe und Stencil brauchen hier denselben Modus");
+    return nhal_status_ok();
+}
+
 static inline nhal_status nhal_gfx_check_query_set_desc(const nhal_gfx_query_set_desc* d, bool timestamps) {
     if (!d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Beschreibung fehlt");
     if (d->type != NHAL_GFX_QUERY_OCCLUSION && d->type != NHAL_GFX_QUERY_TIMESTAMP)

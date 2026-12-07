@@ -161,6 +161,7 @@ static struct {
     bool error_lock_ready;
     nhal_gfx_error_ring errors;
     bool uma, tearing;
+    uint32_t depth_resolve; /* Bits für depth_resolve_support() */
     double timestamp_period;
     char name[128];
 } V;
@@ -194,6 +195,8 @@ struct nhal_gfx_pass {
     nhal_gfx_texture* resolves[NHAL_GFX_MAX_COLOR_TARGETS];
     uint32_t color_count;
     nhal_gfx_texture* depth;
+    nhal_gfx_texture* depth_resolve;
+    nhal_gfx_resolve_mode depth_resolve_mode;
     nhal_gfx_query_set* occlusion;
     uint32_t occlusion_index;
     bool occlusion_open;
@@ -1995,6 +1998,8 @@ static void set_scissor(ID3D12GraphicsCommandList* cl, uint32_t x, uint32_t y, u
     ID3D12GraphicsCommandList_RSSetScissorRects(cl, 1, &r);
 }
 
+static uint32_t depth_resolve_support(void) { return V.depth_resolve; }
+
 static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_render_pass_desc* d) {
     nhal_gfx_pass* p = open_pass(c);
     if (!p) return NULL;
@@ -2008,6 +2013,8 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     const nhal_gfx_tex_info depth = tex_info(d->depth);
     nhal_status s = nhal_gfx_check_render_pass(d, color, resolve, &depth, &p->shape, &p->width, &p->height);
     if (s.code) return fail(c, s);
+    const nhal_gfx_tex_info dres = tex_info(d->depth_resolve);
+    if ((s = nhal_gfx_check_depth_resolve(d, &depth, &dres, V.depth_resolve)).code) return fail(c, s);
     if (d->occlusion && d->occlusion->desc.type != NHAL_GFX_QUERY_OCCLUSION)
         return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "occlusion braucht ein OCCLUSION-Set"));
     if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
@@ -2029,6 +2036,8 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
         use(L, d->depth->tr, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         dsv = cpu_at(&V.dsvs, d->depth->dsv);
         p->depth = d->depth;
+        p->depth_resolve = d->depth_resolve_mode ? d->depth_resolve : NULL;
+        p->depth_resolve_mode = d->depth_resolve_mode;
     }
     ID3D12GraphicsCommandList_OMSetRenderTargets(cl, n, n ? rtv : NULL, FALSE, d->depth ? &dsv : NULL);
     for (uint32_t i = 0; i < n; ++i) {
@@ -2080,6 +2089,21 @@ static void pass_end(nhal_gfx_pass* p) {
             use(L, p->resolves[i]->tr, D3D12_RESOURCE_STATE_RESOLVE_DEST);
             ID3D12GraphicsCommandList_ResolveSubresource(cl, p->resolves[i]->t.res, subresource(p->resolves[i]),
                                                          p->colors[i]->t.res, 0, p->colors[i]->dxgi);
+        }
+        if (p->depth_resolve) {
+            ID3D12GraphicsCommandList1* cl1 = NULL;
+            if (SUCCEEDED(ID3D12GraphicsCommandList_QueryInterface(cl, &IID_ID3D12GraphicsCommandList1, (void**)&cl1))) {
+                use(L, p->depth->tr, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+                use(L, p->depth_resolve->tr, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+                ID3D12GraphicsCommandList1_ResolveSubresourceRegion(
+                    cl1, p->depth_resolve->t.res, subresource(p->depth_resolve), 0, 0, p->depth->t.res, 0, NULL,
+                    dxgi_format(p->depth->format),
+                    p->depth_resolve_mode == NHAL_GFX_RESOLVE_MIN ? D3D12_RESOLVE_MODE_MIN : D3D12_RESOLVE_MODE_MAX);
+                ID3D12GraphicsCommandList1_Release(cl1);
+            } else {
+                record(p->owner, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefen-Resolve braucht ID3D12GraphicsCommandList1"));
+            }
+            p->depth_resolve = NULL;
         }
     }
     if (p->ts_set) ID3D12GraphicsCommandList_EndQuery(cl, p->ts_set->heap, D3D12_QUERY_TYPE_TIMESTAMP, p->ts_end);
@@ -2650,6 +2674,14 @@ static nhal_status make_device(void) {
     D3D12_FEATURE_DATA_ARCHITECTURE arch;
     memset(&arch, 0, sizeof arch);
     if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch))) V.uma = arch.UMA != 0;
+    /* Tiefen-Resolve über ResolveSubresourceRegion (MIN/MAX): nur mit Tier 2 der Sample-Positionen. */
+    D3D12_FEATURE_DATA_D3D12_OPTIONS2 o2;
+    memset(&o2, 0, sizeof o2);
+    V.depth_resolve = 0;
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_D3D12_OPTIONS2, &o2, sizeof o2)) &&
+        o2.ProgrammableSamplePositionsTier >= D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_2)
+        V.depth_resolve = NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MIN) | NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MAX) |
+                          NHAL_GFX_RESOLVE_INDEPENDENT;
     IDXGIFactory5* f5 = NULL;
     if (SUCCEEDED(IDXGIFactory4_QueryInterface(V.factory, &IID_IDXGIFactory5, (void**)&f5))) {
         BOOL allow = FALSE;
@@ -3040,7 +3072,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

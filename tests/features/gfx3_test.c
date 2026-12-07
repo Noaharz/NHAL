@@ -4,7 +4,9 @@
  * sRGB-View, Stencil, Tiefentextur mit Vergleichs-Sampler und Depth-Bias,
  * manuelle Barrieren im Compute-Pass, Fences und Gruppen-Pools, anisotrope
  * Filterung (Stufe 0 weiß, alle anderen schwarz; Abtasten mit Gradienten
- * 8:1 – isotrop landet es auf Stufe 3, anisotrop nahe Stufe 0). Dazu die
+ * 8:1 – isotrop landet es auf Stufe 3, anisotrop nahe Stufe 0), Resolve von
+ * MSAA-Tiefe und -Stencil (Kante mitten durch Spalte 4: MIN sieht die
+ * Fläche, MAX den Hintergrund; geprüft über Tiefen- und Stencil-Test). Dazu die
  * Prüfungen, die vor der GPU greifen. Alles wird zurückgelesen und geprüft.
  *
  * Zustandsmaschine wie gfx2_test, weil im Browser Gerät, Lesen und
@@ -232,6 +234,13 @@ static nhal_gfx_buffer *g_out, *g_bbuf, *g_rb_l2m1, *g_rb_l1m1, *g_rb_srgb, *g_r
 
 static uint8_t g_l2m1[ROW * 8], g_l1m1[ROW * 8], g_srgb_px[ROW * 4], g_color_px[ROW * S];
 static float g_probe_out[64], g_b[NB];
+/* Tiefen-/Stencil-Resolve (nur wenn depth_resolve_support() es kann). */
+static uint32_t g_dres;
+static nhal_gfx_resolve_mode g_dm, g_sm;
+static nhal_gfx_texture *g_ms_ds, *g_rs_ds, *g_vd, *g_vs;
+static nhal_gfx_pipeline *g_ms_mark, *g_dverify;
+static nhal_gfx_buffer *g_rb_vd, *g_rb_vs;
+static uint8_t g_vd_px[ROW * S], g_vs_px[ROW * S];
 
 static void arr_color(uint32_t l, uint32_t m, uint8_t out[4]) {
     out[0] = (uint8_t)(20 + l * 80);
@@ -281,6 +290,14 @@ static void finish(void) {
         G->sampler_destroy(g_trilinear);
         G->sampler_destroy(g_aniso16);
         G->fence_destroy(g_fence);
+        G->texture_destroy(g_ms_ds);
+        G->texture_destroy(g_rs_ds);
+        G->texture_destroy(g_vd);
+        G->texture_destroy(g_vs);
+        G->buffer_destroy(g_rb_vd);
+        G->buffer_destroy(g_rb_vs);
+        G->pipeline_destroy(g_ms_mark);
+        G->pipeline_destroy(g_dverify);
         G->shader_destroy(g_rsh);
         G->shader_destroy(g_csh);
     }
@@ -314,6 +331,67 @@ static nhal_gfx_texture* make_view(nhal_gfx_texture* t, nhal_gfx_format f, nhal_
 }
 
 /* ── Aufbau ────────────────────────────────────────────────────────────── */
+
+/* Modi wählen und alles für den Tiefen-/Stencil-Resolve anlegen. */
+static void resolve_setup(void) {
+    g_dres = G->struct_size >= sizeof *G ? G->depth_resolve_support() : 0u;
+    if (!g_dres) return;
+    const bool indep = (g_dres & NHAL_GFX_RESOLVE_INDEPENDENT) != 0;
+    g_dm = (g_dres & NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MAX))   ? NHAL_GFX_RESOLVE_MAX
+         : (g_dres & NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MIN))   ? NHAL_GFX_RESOLVE_MIN
+         : (g_dres & NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_SAMPLE0)) ? NHAL_GFX_RESOLVE_SAMPLE0
+                                                                      : NHAL_GFX_RESOLVE_NONE;
+    g_sm = (g_dres & NHAL_GFX_STENCIL_RESOLVE(NHAL_GFX_RESOLVE_SAMPLE0)) ? NHAL_GFX_RESOLVE_SAMPLE0
+                                                                        : NHAL_GFX_RESOLVE_NONE;
+    if (!indep) { /* gleicher Modus für beide */
+        const nhal_gfx_resolve_mode m = NHAL_GFX_RESOLVE_SAMPLE0;
+        const bool both = (g_dres & NHAL_GFX_DEPTH_RESOLVE(m)) && (g_dres & NHAL_GFX_STENCIL_RESOLVE(m));
+        g_dm = g_sm = both ? m : NHAL_GFX_RESOLVE_NONE;
+    }
+    if (!g_dm) {
+        g_dres = 0;
+        return;
+    }
+    const uint32_t rt = NHAL_GFX_TEXTURE_RENDER_TARGET;
+    const nhal_gfx_texture_desc ms = { S, S, NHAL_GFX_FORMAT_DEPTH24_STENCIL8, rt, 4, 1, 1, NHAL_GFX_DIM_2D };
+    g_ms_ds = make_texture(&ms);
+    const nhal_gfx_texture_desc rs = { S, S, NHAL_GFX_FORMAT_DEPTH24_STENCIL8, rt, 1, 1, 1, NHAL_GFX_DIM_2D };
+    g_rs_ds = make_texture(&rs);
+    const nhal_gfx_texture_desc vc = { S, S, NHAL_GFX_FORMAT_RGBA8_UNORM, rt | NHAL_GFX_TEXTURE_COPY_SRC, 1, 1, 1,
+                                       NHAL_GFX_DIM_2D };
+    g_vd = make_texture(&vc);
+    g_vs = make_texture(&vc);
+    g_rb_vd = make_buffer(ROW * S, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC);
+    g_rb_vs = make_buffer(ROW * S, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC);
+
+    nhal_gfx_render_pipeline_desc rp;
+    memset(&rp, 0, sizeof rp);
+    rp.shader = g_rsh;
+    rp.vertex_entry = "band";
+    rp.constants_size = 32;
+    rp.depth_format = NHAL_GFX_FORMAT_DEPTH24_STENCIL8;
+    rp.sample_count = 4;
+    rp.depth_test = true;
+    rp.depth_write = true;
+    rp.depth_compare = NHAL_GFX_COMPARE_ALWAYS;
+    rp.stencil_test = true;
+    const nhal_gfx_stencil_face mark = { NHAL_GFX_COMPARE_ALWAYS, NHAL_GFX_STENCIL_KEEP, NHAL_GFX_STENCIL_KEEP,
+                                         NHAL_GFX_STENCIL_REPLACE };
+    rp.stencil_front = rp.stencil_back = mark;
+    CHECK_OK(G->render_pipeline_create(&rp, &g_ms_mark));
+    memset(&rp, 0, sizeof rp);
+    rp.shader = g_rsh;
+    rp.vertex_entry = "band";
+    rp.fragment_entry = "paint";
+    rp.constants_size = 32;
+    rp.color_count = 1;
+    rp.colors[0].format = NHAL_GFX_FORMAT_RGBA8_UNORM;
+    rp.depth_format = NHAL_GFX_FORMAT_DEPTH24_STENCIL8;
+    rp.depth_test = true;
+    rp.depth_compare = NHAL_GFX_COMPARE_LESS;
+    CHECK_OK(G->render_pipeline_create(&rp, &g_dverify));
+    if (!g_ms_ds || !g_rs_ds || !g_vd || !g_vs || !g_rb_vd || !g_rb_vs || !g_ms_mark || !g_dverify) g_dres = 0;
+}
 
 static void setup(void) {
     const nhal_gfx_shader_desc rd = { k_msl, k_wgsl_render, k_hlsl_render, NULL, 0, k_glsl_render };
@@ -524,6 +602,7 @@ static void setup(void) {
     const nhal_gfx_group_pool_desc pd = { 2 };
     CHECK_OK(G->group_pool_create(&pd, &g_pool));
     CHECK_OK(G->fence_create(&g_fence));
+    resolve_setup();
 }
 
 static bool all_created(void) {
@@ -688,6 +767,48 @@ static void record_work(void) {
     G->pass_dispatch(p, 1, 1, 1);
     G->pass_end(p);
 
+    /* 5b. MSAA-Tiefe: links bis Mitte von Spalte 4 Tiefe 0.25 und Stencil 1, auflösen,
+     *     dann mit der aufgelösten Tiefe bzw. dem Stencil testen. */
+    if (g_dres) {
+        nhal_gfx_render_pass_desc ms;
+        memset(&ms, 0, sizeof ms);
+        ms.depth = g_ms_ds;
+        ms.clear_depth = 1.0f;
+        ms.depth_store = NHAL_GFX_STORE_DISCARD;
+        ms.stencil_store = NHAL_GFX_STORE_DISCARD;
+        ms.depth_resolve = g_rs_ds;
+        ms.depth_resolve_mode = g_dm;
+        ms.stencil_resolve_mode = g_sm;
+        p = G->render_pass_begin(c, &ms);
+        G->pass_set_pipeline(p, g_ms_mark);
+        G->pass_set_stencil_reference(p, 1);
+        draw_quad(p, 0, 0, 0, -1.0f, -1.0f + 4.5f * 2.0f / S, 0.25f);
+        G->pass_end(p);
+
+        nhal_gfx_render_pass_desc v;
+        memset(&v, 0, sizeof v);
+        v.color_count = 1;
+        v.colors[0].texture = g_vd;
+        v.colors[0].clear_color[2] = v.colors[0].clear_color[3] = 1.0f;
+        v.depth = g_rs_ds;
+        v.depth_load = NHAL_GFX_LOAD_KEEP;
+        v.stencil_load = NHAL_GFX_LOAD_KEEP;
+        p = G->render_pass_begin(c, &v);
+        G->pass_set_pipeline(p, g_dverify);
+        draw_quad(p, 0, 1, 0, -1.0f, 1.0f, 0.5f); /* grün, wo die aufgelöste Tiefe > 0.5 */
+        G->pass_end(p);
+        if (g_sm) {
+            v.colors[0].texture = g_vs;
+            p = G->render_pass_begin(c, &v);
+            G->pass_set_pipeline(p, g_fill_pl);
+            G->pass_set_stencil_reference(p, 1);
+            draw_quad(p, 0, 1, 0, -1.0f, 1.0f, 0.5f); /* grün, wo Stencil = 1 */
+            G->pass_end(p);
+        }
+        G->commands_copy_texture_to_buffer(c, g_vd, g_rb_vd, 0, ROW);
+        G->commands_copy_texture_to_buffer(c, g_vs, g_rb_vs, 0, ROW);
+    }
+
     /* 6. Mip-Stufen aus Stufe 0 erzeugen. */
     G->commands_generate_mipmaps(c, g_mip);
 
@@ -719,6 +840,11 @@ static void record_work(void) {
         CHECK_OK(G->buffer_read(reads[i].b, 0, reads[i].size, reads[i].dst, read_done, NULL));
         ++g_pending;
     }
+    if (g_dres) {
+        CHECK_OK(G->buffer_read(g_rb_vd, 0, sizeof g_vd_px, g_vd_px, read_done, NULL));
+        CHECK_OK(G->buffer_read(g_rb_vs, 0, sizeof g_vs_px, g_vs_px, read_done, NULL));
+        g_pending += 2;
+    }
 }
 
 /* ── Auswertung ────────────────────────────────────────────────────────── */
@@ -730,6 +856,34 @@ static bool vec_is(const float* v, const uint8_t c[4]) {
         if (fabsf(v[i] - (float)c[i] / 255.0f) > 1.5f / 255.0f) return false;
     }
     return true;
+}
+
+static bool green_at(const uint8_t* px, int x) { return px[8 * ROW + x * 4 + 1] == 255 && px[8 * ROW + x * 4 + 2] == 0; }
+
+static void verify_resolve(void) {
+    static const char* names[4] = { "-", "Sample 0", "Min", "Max" };
+    if (!g_dres) {
+        printf("gfx3_test: Tiefen-Resolve gibt es hier nicht (übersprungen)\n");
+        return;
+    }
+    int wrong = 0;
+    for (int x = 0; x < S; ++x) {
+        if (x == 4) continue;
+        wrong += green_at(g_vd_px, x) != (x > 4); /* links Tiefe 0.25: Test 0.5 < 0.25 scheitert */
+    }
+    CHECK(wrong == 0);
+    if (g_dm == NHAL_GFX_RESOLVE_MAX) CHECK(green_at(g_vd_px, 4));  /* Max: Hintergrund 1.0 */
+    if (g_dm == NHAL_GFX_RESOLVE_MIN) CHECK(!green_at(g_vd_px, 4)); /* Min: Fläche 0.25 */
+    int swrong = 0;
+    if (g_sm) {
+        for (int x = 0; x < S; ++x) {
+            if (x == 4) continue;
+            swrong += green_at(g_vs_px, x) != (x < 4);
+        }
+        CHECK(swrong == 0);
+    }
+    printf("gfx3_test: MSAA-Resolve – Tiefe %s (Kantenspalte %s), Stencil %s, %d Fehler\n", names[g_dm],
+           green_at(g_vd_px, 4) ? "Hintergrund" : "Fläche", g_sm ? names[g_sm] : "nicht aufgelöst", wrong + swrong);
 }
 
 static void verify(void) {
@@ -797,6 +951,7 @@ static void verify(void) {
     for (int i = 0; i < NB; ++i) bad += g_b[i] != (float)(2 * (i + 1));
     CHECK(bad == 0);
     printf("gfx3_test: manuelle Barriere %d/%d, Fence und Gruppen-Pool geprüft\n", NB - bad, NB);
+    verify_resolve();
 }
 
 static void frame(void) {

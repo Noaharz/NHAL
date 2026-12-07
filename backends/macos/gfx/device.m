@@ -1037,6 +1037,16 @@ static void apply_sample_buffer(MTLRenderPassDescriptor* rp, const nhal_gfx_pass
     a.endOfFragmentSampleIndex = t->end_index;
 }
 
+/* Apple-GPUs: Tiefe mit Sample 0, Min, Max; Stencil mit Sample 0; unabhängig. */
+static uint32_t depth_resolve_support(void) {
+    if (!nhal_mtl.device) return 0;
+    if (![nhal_mtl.device supportsFamily:MTLGPUFamilyApple3] && ![nhal_mtl.device supportsFamily:MTLGPUFamilyMetal3])
+        return 0;
+    return NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_SAMPLE0) | NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MIN) |
+           NHAL_GFX_DEPTH_RESOLVE(NHAL_GFX_RESOLVE_MAX) | NHAL_GFX_STENCIL_RESOLVE(NHAL_GFX_RESOLVE_SAMPLE0) |
+           NHAL_GFX_RESOLVE_INDEPENDENT;
+}
+
 static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_render_pass_desc* d) {
     nhal_gfx_pass* p = open_pass(c);
     if (!p) return NULL;
@@ -1050,6 +1060,8 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     const nhal_gfx_tex_info depth = tex_info(d->depth);
     nhal_status s = nhal_gfx_check_render_pass(d, color, resolve, &depth, &p->shape, &p->width, &p->height);
     if (s.code) return fail(c, s);
+    const nhal_gfx_tex_info dres = tex_info(d->depth_resolve);
+    if ((s = nhal_gfx_check_depth_resolve(d, &depth, &dres, depth_resolve_support())).code) return fail(c, s);
     if (d->occlusion && d->occlusion->desc.type != NHAL_GFX_QUERY_OCCLUSION)
         return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "occlusion braucht ein OCCLUSION-Set"));
     if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
@@ -1076,12 +1088,29 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
         rp.depthAttachment.clearDepth = d->clear_depth;
         rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
                                                                                : MTLStoreActionDontCare;
+        if (d->depth_resolve_mode) {
+            rp.depthAttachment.resolveTexture = d->depth_resolve->mtl;
+            rp.depthAttachment.depthResolveFilter =
+                d->depth_resolve_mode == NHAL_GFX_RESOLVE_MIN   ? MTLMultisampleDepthResolveFilterMin
+                : d->depth_resolve_mode == NHAL_GFX_RESOLVE_MAX ? MTLMultisampleDepthResolveFilterMax
+                                                                : MTLMultisampleDepthResolveFilterSample0;
+            rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP
+                                                 ? MTLStoreActionStoreAndMultisampleResolve
+                                                 : MTLStoreActionMultisampleResolve;
+        }
         if (nhal_gfx_has_stencil(d->depth->format)) {
             rp.stencilAttachment.texture = d->depth->mtl;
             rp.stencilAttachment.loadAction = d->stencil_load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
             rp.stencilAttachment.clearStencil = d->clear_stencil & 0xFFu;
             rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
                                                                                        : MTLStoreActionDontCare;
+            if (d->stencil_resolve_mode) {
+                rp.stencilAttachment.resolveTexture = d->depth_resolve->mtl;
+                rp.stencilAttachment.stencilResolveFilter = MTLMultisampleStencilResolveFilterSample0;
+                rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP
+                                                       ? MTLStoreActionStoreAndMultisampleResolve
+                                                       : MTLStoreActionMultisampleResolve;
+            }
         }
     }
     if (d->occlusion) { /* Werte wie dokumentiert zurücksetzen, dann zählen */
@@ -1640,7 +1669,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

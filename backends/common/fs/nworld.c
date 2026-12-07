@@ -382,7 +382,7 @@ static nhal_status put(nhal_nworld_writer* w, const void* data, size_t size) {
 }
 
 static nhal_status pad(nhal_nworld_writer* w) {
-    static const uint8_t zero[ALIGN];
+    static const uint8_t zero[ALIGN] = { 0 };
     return put(w, zero, (size_t)((ALIGN - w->pos % ALIGN) % ALIGN));
 }
 
@@ -400,7 +400,7 @@ static nhal_status writer_create(const nhal_fs_file_v1* f, const char* path, nha
         writer_free(w);
         return s;
     }
-    static const uint8_t head[HEAD]; /* Platzhalter, finish() schreibt den echten Kopf */
+    static const uint8_t head[HEAD] = { 0 }; /* Platzhalter, finish() schreibt den echten Kopf */
     s = put(w, head, HEAD);
     if (s.code) {
         writer_free(w);

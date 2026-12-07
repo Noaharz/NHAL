@@ -84,6 +84,7 @@ static struct {
     nhal_gfx_error_ring errors;
     VkDebugUtilsMessengerEXT messenger;
     bool timestamps, first_instance, precise_occlusion, anisotropy;
+    uint32_t depth_resolve; /* Bits für depth_resolve_support() */
     double timestamp_period;
     uint64_t max_buffer;
     bool glslang_ready;
@@ -1674,6 +1675,15 @@ static void set_viewport(VkCommandBuffer cb, float x, float y, float w, float h)
     vkCmdSetViewport(cb, 0, 1, &vp);
 }
 
+static uint32_t depth_resolve_support(void) { return V.depth_resolve; }
+
+static VkResolveModeFlagBits vk_resolve(nhal_gfx_resolve_mode m) {
+    return m == NHAL_GFX_RESOLVE_SAMPLE0 ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
+         : m == NHAL_GFX_RESOLVE_MIN     ? VK_RESOLVE_MODE_MIN_BIT
+         : m == NHAL_GFX_RESOLVE_MAX     ? VK_RESOLVE_MODE_MAX_BIT
+                                         : VK_RESOLVE_MODE_NONE;
+}
+
 static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_render_pass_desc* d) {
     nhal_gfx_pass* p = open_pass(c);
     if (!p) return NULL;
@@ -1687,6 +1697,8 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
     const nhal_gfx_tex_info depth = tex_info(d->depth);
     nhal_status s = nhal_gfx_check_render_pass(d, color, resolve, &depth, &p->shape, &p->width, &p->height);
     if (s.code) return fail(c, s);
+    const nhal_gfx_tex_info dres = tex_info(d->depth_resolve);
+    if ((s = nhal_gfx_check_depth_resolve(d, &depth, &dres, V.depth_resolve)).code) return fail(c, s);
     if (d->occlusion && d->occlusion->desc.type != NHAL_GFX_QUERY_OCCLUSION)
         return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "occlusion braucht ein OCCLUSION-Set"));
     if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
@@ -1720,6 +1732,11 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
         da.loadOp = d->depth_load == NHAL_GFX_LOAD_KEEP ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
         da.storeOp = d->depth_store == NHAL_GFX_STORE_DISCARD ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         da.clearValue.depthStencil.depth = d->clear_depth;
+        if (d->depth_resolve_mode) {
+            da.resolveMode = vk_resolve(d->depth_resolve_mode);
+            da.resolveImageView = d->depth_resolve->view;
+            da.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
     }
     VkRenderingAttachmentInfo sa = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     const bool stencil = d->depth && nhal_gfx_has_stencil(d->depth->format);
@@ -1729,6 +1746,11 @@ static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_ren
         sa.loadOp = d->stencil_load == NHAL_GFX_LOAD_KEEP ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
         sa.storeOp = d->stencil_store == NHAL_GFX_STORE_DISCARD ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         sa.clearValue.depthStencil.stencil = d->clear_stencil & 0xFFu;
+        if (d->stencil_resolve_mode) {
+            sa.resolveMode = vk_resolve(d->stencil_resolve_mode);
+            sa.resolveImageView = d->depth_resolve->view;
+            sa.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
     }
     VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     ri.renderArea = (VkRect2D){ { 0, 0 }, { p->width, p->height } };
@@ -2547,8 +2569,20 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
     vkGetPhysicalDeviceProperties(nhal_vk.phys, &nhal_vk.props);
     vkGetPhysicalDeviceMemoryProperties(nhal_vk.phys, &nhal_vk.mem);
     VkPhysicalDeviceMaintenance4Properties m4 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES };
+    VkPhysicalDeviceDepthStencilResolveProperties dsr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES };
+    m4.pNext = &dsr;
     VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &m4 };
     vkGetPhysicalDeviceProperties2(nhal_vk.phys, &p2);
+    {
+        static const VkResolveModeFlagBits vk_mode[4] = { VK_RESOLVE_MODE_NONE, VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
+                                                          VK_RESOLVE_MODE_MIN_BIT, VK_RESOLVE_MODE_MAX_BIT };
+        V.depth_resolve = 0;
+        for (uint32_t m = 1; m < 4; ++m) {
+            if (dsr.supportedDepthResolveModes & vk_mode[m]) V.depth_resolve |= NHAL_GFX_DEPTH_RESOLVE(m);
+            if (dsr.supportedStencilResolveModes & vk_mode[m]) V.depth_resolve |= NHAL_GFX_STENCIL_RESOLVE(m);
+        }
+        if (dsr.independentResolve) V.depth_resolve |= NHAL_GFX_RESOLVE_INDEPENDENT;
+    }
     V.max_buffer = m4.maxBufferSize ? m4.maxBufferSize : (1ull << 30);
     V.timestamps = nhal_vk.props.limits.timestampComputeAndGraphics && nhal_vk.props.limits.timestampPeriod > 0.0f;
     V.timestamp_period = nhal_vk.props.limits.timestampPeriod;
@@ -2625,7 +2659,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

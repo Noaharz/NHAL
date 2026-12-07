@@ -25,8 +25,10 @@
    Gruppen-Pools, manuelle Barrieren im Compute-Pass.
    ✅ Mip-Stufen erzeugen (`commands_generate_mipmaps`, gemeinsam über Views
    und einen Render-Pass je Stufe). ✅ Anisotrope Filterung
-   (`sampler_desc.max_anisotropy`, bis 16, auf allen vier Backends). Offen:
-   MSAA mit Stencil-Resolve.
+   (`sampler_desc.max_anisotropy`, bis 16, auf allen vier Backends). ✅ MSAA-
+   Resolve von Tiefe und Stencil (`depth_resolve`, Modi Sample 0/Min/Max,
+   `depth_resolve_support()`): Metal und Vulkan im Pass, D3D12 Tiefe über
+   `ResolveSubresourceRegion`; im Web abgelehnt (WebGPU kann es nicht).
    ✅ `gfx.raytracing`: BLAS/TLAS und Ray Queries auf Metal; im Web
    abgelehnt (WebGPU kennt kein Raytracing). ✅ Refit von BLAS und TLAS
    (`allow_update`, `commands_refit_blas`, `build_tlas_ex` mit `refit`) und

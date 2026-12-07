@@ -152,6 +152,13 @@
  *   Render-Ziel; das Ergebnis landet über resolve in einer normalen Textur
  *   gleicher Größe und gleichen Formats. Pipeline und Pass brauchen dieselbe
  *   Zahl.
+ *   Tiefe und Stencil (neu): render_pass_desc.depth_resolve bekommt am Ende
+ *   des Passes die aufgelöste MSAA-Tiefe (gleiches Format, sample_count 1,
+ *   RENDER_TARGET). Je Ebene ein Modus: SAMPLE0 (Sample 0), MIN, MAX; NONE =
+ *   diese Ebene nicht auflösen (sie bleibt dann unbestimmt). Was geht, sagt
+ *   depth_resolve_support(): Metal und Vulkan im Pass, D3D12 danach über
+ *   ResolveSubresourceRegion (nur MIN/MAX, Tiefe), im Web nichts (WebGPU
+ *   kennt keinen Tiefen-Resolve) – dann lehnt render_pass_begin ab.
  *
  * Abfragen:
  *   OCCLUSION: zählt Samples, die Tiefen- und Scissor-Test bestehen, zwischen
@@ -566,6 +573,18 @@ typedef struct nhal_gfx_pass_timestamps {
 typedef enum nhal_gfx_load { NHAL_GFX_LOAD_CLEAR = 0, NHAL_GFX_LOAD_KEEP = 1 } nhal_gfx_load;
 typedef enum nhal_gfx_store { NHAL_GFX_STORE_KEEP = 0, NHAL_GFX_STORE_DISCARD = 1 } nhal_gfx_store;
 
+typedef enum nhal_gfx_resolve_mode {
+    NHAL_GFX_RESOLVE_NONE = 0,
+    NHAL_GFX_RESOLVE_SAMPLE0 = 1,
+    NHAL_GFX_RESOLVE_MIN = 2,
+    NHAL_GFX_RESOLVE_MAX = 3
+} nhal_gfx_resolve_mode;
+
+/* Bits von depth_resolve_support(). */
+#define NHAL_GFX_DEPTH_RESOLVE(mode) (1u << (mode))         /* Tiefe mit diesem Modus */
+#define NHAL_GFX_STENCIL_RESOLVE(mode) (1u << (4u + (mode))) /* Stencil mit diesem Modus */
+#define NHAL_GFX_RESOLVE_INDEPENDENT (1u << 8) /* Tiefe und Stencil mit verschiedenen Modi bzw. nur eins */
+
 typedef struct nhal_gfx_color_attachment {
     nhal_gfx_texture* texture; /* Render-Target oder Textur aus surface_acquire */
     nhal_gfx_texture* resolve; /* nur bei MSAA: Ziel des Auflösens, sonst NULL */
@@ -587,6 +606,10 @@ typedef struct nhal_gfx_render_pass_desc {
     nhal_gfx_load stencil_load;
     nhal_gfx_store stencil_store;
     uint32_t clear_stencil;
+    /* Neu: MSAA-Tiefe/-Stencil auflösen (siehe MSAA oben). */
+    nhal_gfx_texture* depth_resolve;
+    nhal_gfx_resolve_mode depth_resolve_mode;
+    nhal_gfx_resolve_mode stencil_resolve_mode; /* nur DEPTH24_STENCIL8 */
 } nhal_gfx_render_pass_desc;
 
 typedef struct nhal_gfx_compute_pass_desc {
@@ -767,6 +790,8 @@ typedef struct nhal_gfx_device_v2 {
     /* Füllt Stufe 1.. aller Layer aus Stufe 0 (linear verkleinert); außerhalb eines Passes.
      * Farbtextur ohne MSAA mit Usage SAMPLED | RENDER_TARGET, keine View. */
     void (*commands_generate_mipmaps)(nhal_gfx_commands* commands, nhal_gfx_texture* texture);
+    /* Bits NHAL_GFX_DEPTH_RESOLVE/STENCIL_RESOLVE/RESOLVE_INDEPENDENT; 0 = kein Tiefen-Resolve. Erst nach ready(). */
+    uint32_t (*depth_resolve_support)(void);
 } nhal_gfx_device_v2;
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {
