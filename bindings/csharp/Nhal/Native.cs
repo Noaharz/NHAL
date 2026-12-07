@@ -130,6 +130,36 @@ public unsafe struct TensorBasicV1
     public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Softmax;
     public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> SumLast;
     public delegate* unmanaged[Cdecl]<Tensor*, ulong> ElementCount;
+    // hinten angehängt; vorhanden, wenn StructSize sie abdeckt
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Tensor*, Status> Sub;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Tensor*, Status> Div;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Sigmoid;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Tanh;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Gelu;
+    public delegate* unmanaged[Cdecl]<Tensor*, float, Tensor*, Status> LayerNorm;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> MaxLast;
+    public delegate* unmanaged[Cdecl]<Tensor*, Tensor*, Status> Transpose;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TlsOptions
+{
+    public uint StructSize;
+    public byte* CaFile;
+    public byte* ServerName;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetTlsV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, ushort, TlsOptions*, nint*, Status> Connect;
+    public delegate* unmanaged[Cdecl]<nint, Status> State;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Send;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Recv;
+    public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, uint> Version;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
 }
 
 public static unsafe partial class Api

@@ -1,4 +1,4 @@
-// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, fs.file und compute.tensor_basic.
+// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, fs.file, compute.tensor_basic und net.tls.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -142,6 +142,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("compute.tensor_basic", 1);
             return t == 0 ? null : new Tensors(this, (N.TensorBasicV1*)t);
+        }
+    }
+
+    /// <summary>TLS-Client aus net.tls; null, wenn nicht aktiv.</summary>
+    public Tls? Tls
+    {
+        get
+        {
+            var t = Table("net.tls", 1);
+            return t == 0 ? null : new Tls(this, (N.NetTlsV1*)t);
         }
     }
 
@@ -352,7 +362,46 @@ public sealed unsafe class Tensors
     public Tensor Relu(Tensor a) => Unary(_t->Relu, a, a.Shape);
     public Tensor Softmax(Tensor a) => Unary(_t->Softmax, a, a.Shape);
     /// <summary>Summe über die letzte Achse.</summary>
-    public Tensor SumLast(Tensor a) => Unary(_t->SumLast, a, a.Shape.Length > 1 ? a.Shape[..^1] : new uint[] { 1 });
+    public Tensor SumLast(Tensor a) => Unary(_t->SumLast, a, WithoutLast(a));
+
+    static uint[] WithoutLast(Tensor a) => a.Shape.Length > 1 ? a.Shape[..^1] : new uint[] { 1 };
+
+    /// <summary>Neuere Einträge gibt es nur, wenn die Tabelle lang genug ist (StructSize).</summary>
+    void Need(string field)
+    {
+        var end = (uint)Marshal.OffsetOf<N.TensorBasicV1>(field) + (uint)IntPtr.Size;
+        if (_t->StructSize < end)
+            throw new NotSupportedException($"Diese NHAL-Bibliothek ist älter und kennt {field} nicht");
+    }
+
+    public Tensor Sub(Tensor a, Tensor b) { Need(nameof(N.TensorBasicV1.Sub)); return Binary(_t->Sub, a, b); }
+    public Tensor Div(Tensor a, Tensor b) { Need(nameof(N.TensorBasicV1.Div)); return Binary(_t->Div, a, b); }
+    public Tensor Sigmoid(Tensor a) { Need(nameof(N.TensorBasicV1.Sigmoid)); return Unary(_t->Sigmoid, a, a.Shape); }
+    public Tensor Tanh(Tensor a) { Need(nameof(N.TensorBasicV1.Tanh)); return Unary(_t->Tanh, a, a.Shape); }
+    /// <summary>GELU in der tanh-Näherung.</summary>
+    public Tensor Gelu(Tensor a) { Need(nameof(N.TensorBasicV1.Gelu)); return Unary(_t->Gelu, a, a.Shape); }
+    /// <summary>Maximum über die letzte Achse.</summary>
+    public Tensor MaxLast(Tensor a) { Need(nameof(N.TensorBasicV1.MaxLast)); return Unary(_t->MaxLast, a, WithoutLast(a)); }
+    /// <summary>Rang 2: [M, N] → [N, M].</summary>
+    public Tensor Transpose(Tensor a)
+    {
+        Need(nameof(N.TensorBasicV1.Transpose));
+        return Unary(_t->Transpose, a, a.Shape.Length == 2 ? new[] { a.Shape[1], a.Shape[0] } : a.Shape);
+    }
+
+    /// <summary>Über die letzte Achse normieren: (x − Mittel) / √(Varianz + eps).</summary>
+    public Tensor LayerNorm(Tensor a, float eps)
+    {
+        Need(nameof(N.TensorBasicV1.LayerNorm));
+        _ctx.EnsureAlive();
+        var o = Tensor.Zeros(a.Shape);
+        fixed (float* pa = a.Data) fixed (float* po = o.Data)
+        {
+            var ra = Raw(a, pa); var ro = Raw(o, po);
+            NhalException.Check(_t->LayerNorm(&ra, eps, &ro));
+        }
+        return o;
+    }
 
     public Tensor Scale(Tensor a, float factor)
     {
@@ -364,5 +413,68 @@ public sealed unsafe class Tensors
             NhalException.Check(_t->Scale(&ra, factor, &ro));
         }
         return o;
+    }
+}
+
+/// <summary>TLS-Client aus net.tls; gültig, solange der Kontext lebt.</summary>
+public sealed unsafe class Tls
+{
+    readonly Context _ctx;
+    readonly N.NetTlsV1* _t;
+    internal Tls(Context ctx, N.NetTlsV1* t) { _ctx = ctx; _t = t; }
+
+    static byte[]? Utf8(string? s) => s is null ? null : Encoding.UTF8.GetBytes(s + "\0");
+
+    /// <summary>Verbindung anstoßen (kehrt sofort zurück; nur die Namensauflösung blockiert).</summary>
+    public TlsStream Connect(string host, ushort port, string? caFile = null, string? serverName = null)
+    {
+        _ctx.EnsureAlive();
+        nint s = 0;
+        fixed (byte* h = Utf8(host)) fixed (byte* ca = Utf8(caFile)) fixed (byte* sn = Utf8(serverName))
+        {
+            var o = new N.TlsOptions { StructSize = (uint)sizeof(N.TlsOptions), CaFile = ca, ServerName = sn };
+            NhalException.Check(_t->Connect(h, port, &o, &s));
+        }
+        return new TlsStream(_t, s);
+    }
+}
+
+/// <summary>Offene TLS-Verbindung. Fehler wie in C: Code.Busy = gerade nicht.</summary>
+public sealed unsafe class TlsStream : IDisposable
+{
+    readonly N.NetTlsV1* _t;
+    nint _s;
+    internal TlsStream(N.NetTlsV1* t, nint s) { _t = t; _s = s; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(TlsStream));
+
+    /// <summary>Wirft bei Busy (Aufbau läuft), Unavailable oder Io (gescheitert bzw. beendet).</summary>
+    public void State() => NhalException.Check(_t->State(Handle));
+    public int Send(ReadOnlySpan<byte> data)
+    {
+        nuint n = 0;
+        fixed (byte* p = data) NhalException.Check(_t->Send(Handle, p, (nuint)data.Length, &n));
+        return (int)n;
+    }
+    public int Recv(Span<byte> buffer)
+    {
+        nuint n = 0;
+        fixed (byte* p = buffer) NhalException.Check(_t->Recv(Handle, p, (nuint)buffer.Length, &n));
+        return (int)n;
+    }
+    /// <summary>Wartet bis zu timeoutNs; liefert (lesbar, schreibbar). Busy = Zeit um.</summary>
+    public (bool Readable, bool Writable) Wait(bool readable, bool writable, ulong timeoutNs)
+    {
+        uint r = 0;
+        NhalException.Check(_t->Wait(Handle, (readable ? 1u : 0u) | (writable ? 2u : 0u), timeoutNs, &r));
+        return ((r & 1u) != 0, (r & 2u) != 0);
+    }
+    /// <summary>12 oder 13 nach dem Handshake, sonst 0.</summary>
+    public uint Version => _t->Version(Handle);
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s);
+        _s = 0;
     }
 }

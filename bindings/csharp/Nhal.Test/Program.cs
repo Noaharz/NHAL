@@ -21,7 +21,7 @@ try { using var bad = new Context(Request.Need("time.monotonic", 99)); Check(fal
 catch (NhalException e) { Check(e.Feature == "time.monotonic" && e.Reason.Length > 0, "Fehler nennt Feature und Grund"); }
 
 using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("gibt.es.nicht", 1),
-                             Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1)))
+                             Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -81,7 +81,40 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         Check(ts.SumLast(a).Data.SequenceEqual(new float[] { 6, 15 }), "sum_last");
         try { ts.Matmul(a, a); Check(false, "falsche Form"); }
         catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "falsche Form liefert InvalidArgument"); }
-        Console.WriteLine("csharp_test: compute.tensor_basic – matmul, add, relu, softmax, sum_last");
+        Check(ts.Sub(c, new Tensor(new uint[] { 2 }, new float[] { -4, -6 })).Data.SequenceEqual(new float[] { 8, 11, 14, 17 }), "sub");
+        Check(ts.Div(c, new Tensor(new uint[] { 1 }, new float[] { 2 })).Data.SequenceEqual(new float[] { 2, 2.5f, 5, 5.5f }), "div");
+        var z = new Tensor(new uint[] { 3 }, new float[] { 0, 1, -1 });
+        Check(ts.Sigmoid(z).Data[0] == 0.5f, "sigmoid");
+        var th = ts.Tanh(z);
+        Check(Math.Abs(th.Data[1] - 0.7615942f) < 1e-6f && th.Data[2] == -th.Data[1], "tanh");
+        Check(Math.Abs(ts.Gelu(z).Data[1] - 0.841192f) < 1e-5f, "gelu");
+        Check(Math.Abs(ts.LayerNorm(new Tensor(new uint[] { 1, 4 }, new float[] { 1, 2, 3, 4 }), 0).Data[0] + 1.3416408f) < 1e-5f, "layer_norm");
+        Check(ts.MaxLast(a).Data.SequenceEqual(new float[] { 3, 6 }), "max_last");
+        var tr = ts.Transpose(a);
+        Check(tr.Shape.SequenceEqual(new uint[] { 3, 2 }) && tr.Data.SequenceEqual(new float[] { 1, 4, 2, 5, 3, 6 }), "transpose");
+        Console.WriteLine("csharp_test: compute.tensor_basic – matmul, add, relu, softmax, sum_last, sub, div, sigmoid, tanh, gelu, layer_norm, max_last, transpose");
+    }
+    var tls = ctx.Tls;
+    if (tls is not null)
+    {
+        try { tls.Connect("", 443).Dispose(); Check(false, "leerer Name"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "leerer Name liefert InvalidArgument"); }
+        try { tls.Connect("gibt-es-nicht.invalid", 443).Dispose(); Check(false, "unbekannter Rechner"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "unbekannter Rechner liefert NotFound"); }
+        try
+        {
+            using var s = tls.Connect("127.0.0.1", 1, null, "localhost");
+            Code got = Code.Busy;
+            for (int i = 0; i < 1000 && got == Code.Busy; ++i)
+            {
+                try { s.State(); got = Code.Ok; }
+                catch (NhalException e) { got = e.Code; }
+                if (got == Code.Busy) { try { s.Wait(false, true, 10_000_000); } catch (NhalException) { } }
+            }
+            Check(got == Code.Unavailable && s.Version == 0, "abgelehnter Port liefert Unavailable");
+        }
+        catch (NhalException e) { Check(e.Code == Code.Unavailable, "abgelehnter Port sofort Unavailable"); }
+        Console.WriteLine("csharp_test: net.tls – Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
     }
 }
 using (var again = new Context(Request.Need("time.monotonic", 1))) { Check(again.Clock is not null, "neuer Kontext nach Dispose"); }

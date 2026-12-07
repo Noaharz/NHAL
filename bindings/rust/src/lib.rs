@@ -5,9 +5,9 @@
 //! Feature, kommt ein [`Error`] mit dem Grund. Es gibt höchstens einen
 //! aktiven Kontext pro Prozess (sonst `Code::Busy`).
 //!
-//! Abgedeckt sind der Kern, `time.monotonic`, `sys.info`, `fs.file` und
-//! `compute.tensor_basic`; weitere Features folgen demselben Muster
-//! ([`Feature`] + sichere Hülle).
+//! Abgedeckt sind der Kern, `time.monotonic`, `sys.info`, `fs.file`,
+//! `compute.tensor_basic` und `net.tls`; weitere Features folgen demselben
+//! Muster ([`Feature`] + sichere Hülle).
 
 pub mod sys;
 
@@ -527,8 +527,146 @@ impl Tensors<'_> {
     }
     /// Summe über die letzte Achse.
     pub fn sum_last(&self, a: &Tensor) -> Result<Tensor, Error> {
-        let shape: Vec<u32> = if a.shape.len() > 1 { a.shape[..a.shape.len() - 1].to_vec() } else { vec![1] };
-        self.unary(self.table.sum_last, a, &shape)
+        self.unary(self.table.sum_last, a, &Self::without_last(a))
+    }
+
+    fn without_last(a: &Tensor) -> Vec<u32> {
+        if a.shape.len() > 1 { a.shape[..a.shape.len() - 1].to_vec() } else { vec![1] }
+    }
+    /// Neuere Einträge gibt es nur, wenn die Tabelle lang genug ist (`struct_size`).
+    fn has(&self, end: usize) -> Result<(), Error> {
+        if self.table.struct_size as usize >= end {
+            return Ok(());
+        }
+        Err(Error {
+            code: Code::Unsupported,
+            feature: Some(TensorBasic::NAME.to_string()),
+            reason: "Diese NHAL-Bibliothek ist älter und kennt die Rechenart nicht".to_string(),
+        })
+    }
+    fn end_of(offset: usize) -> usize {
+        offset + std::mem::size_of::<usize>()
+    }
+
+    pub fn sub(&self, a: &Tensor, b: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, sub)))?;
+        self.binary(self.table.sub, a, b)
+    }
+    pub fn div(&self, a: &Tensor, b: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, div)))?;
+        self.binary(self.table.div, a, b)
+    }
+    pub fn sigmoid(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, sigmoid)))?;
+        self.unary(self.table.sigmoid, a, &a.shape)
+    }
+    pub fn tanh(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, tanh_op)))?;
+        self.unary(self.table.tanh_op, a, &a.shape)
+    }
+    /// GELU in der tanh-Näherung.
+    pub fn gelu(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, gelu)))?;
+        self.unary(self.table.gelu, a, &a.shape)
+    }
+    /// Über die letzte Achse normieren: (x − Mittel) / √(Varianz + eps).
+    pub fn layer_norm(&self, a: &Tensor, eps: f32) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, layer_norm)))?;
+        let mut out = Tensor::zeros(&a.shape);
+        let (ra, mut ro) = (a.raw(), out.raw_mut());
+        check(unsafe { (self.table.layer_norm)(&ra, eps, &mut ro) })?;
+        Ok(out)
+    }
+    /// Maximum über die letzte Achse.
+    pub fn max_last(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, max_last)))?;
+        self.unary(self.table.max_last, a, &Self::without_last(a))
+    }
+    /// Rang 2: [M, N] → [N, M].
+    pub fn transpose(&self, a: &Tensor) -> Result<Tensor, Error> {
+        self.has(Self::end_of(std::mem::offset_of!(sys::nhal_compute_tensor_basic_v1, transpose)))?;
+        let shape: Vec<u32> = if a.shape.len() == 2 { vec![a.shape[1], a.shape[0]] } else { a.shape.clone() };
+        self.unary(self.table.transpose, a, &shape)
+    }
+}
+
+/* ── net.tls ────────────────────────────────────────────────────────────── */
+
+pub struct NetTls;
+impl Feature for NetTls {
+    const NAME: &'static str = "net.tls";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_tls_v1;
+}
+
+/// TLS-Client aus net.tls; gültig, solange der Kontext lebt.
+#[derive(Clone, Copy)]
+pub struct Tls<'a> {
+    table: &'a sys::nhal_net_tls_v1,
+}
+
+/// Bereitschaft aus `TlsStream::wait`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ready {
+    pub readable: bool,
+    pub writable: bool,
+}
+
+impl<'a> Tls<'a> {
+    /// Verbindung anstoßen (kehrt sofort zurück; nur die Namensauflösung blockiert).
+    /// `ca_file` fügt eigene Wurzeln hinzu, `server_name` ersetzt den Namen für SNI und Prüfung.
+    pub fn connect(&self, host: &str, port: u16, ca_file: Option<&str>, server_name: Option<&str>) -> Result<TlsStream<'a>, Error> {
+        let h = c_path(host)?;
+        let ca = ca_file.map(c_path).transpose()?;
+        let sn = server_name.map(c_path).transpose()?;
+        let o = sys::nhal_tls_options {
+            struct_size: std::mem::size_of::<sys::nhal_tls_options>() as u32,
+            ca_file: ca.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            server_name: sn.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.connect)(h.as_ptr(), port, &o, &mut raw) })?;
+        Ok(TlsStream { table: self.table, raw })
+    }
+}
+
+/// Offene TLS-Verbindung; `Drop` schließt sie. Fehler wie in C: `Code::Busy` = gerade nicht.
+pub struct TlsStream<'a> {
+    table: &'a sys::nhal_net_tls_v1,
+    raw: *mut sys::nhal_tls_stream,
+}
+
+impl TlsStream<'_> {
+    /// Ok = bereit; `Busy` = Aufbau läuft; `Unavailable`/`Io` = gescheitert oder beendet.
+    pub fn state(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.state)(self.raw) })
+    }
+    pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.send)(self.raw, data.as_ptr().cast(), data.len(), &mut n) })?;
+        Ok(n)
+    }
+    pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.recv)(self.raw, buf.as_mut_ptr().cast(), buf.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// Wartet bis zu `timeout_ns`; `Busy` = Zeit um.
+    pub fn wait(&mut self, readable: bool, writable: bool, timeout_ns: u64) -> Result<Ready, Error> {
+        let events = (if readable { sys::NHAL_TLS_READABLE } else { 0 }) | (if writable { sys::NHAL_TLS_WRITABLE } else { 0 });
+        let mut r = 0u32;
+        check(unsafe { (self.table.wait)(self.raw, events, timeout_ns, &mut r) })?;
+        Ok(Ready { readable: r & sys::NHAL_TLS_READABLE != 0, writable: r & sys::NHAL_TLS_WRITABLE != 0 })
+    }
+    /// 12 oder 13 nach dem Handshake, sonst 0.
+    pub fn version(&mut self) -> u32 {
+        unsafe { (self.table.version)(self.raw) }
+    }
+}
+
+impl Drop for TlsStream<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
     }
 }
 
@@ -540,5 +678,9 @@ impl Context {
     /// Tensor-Rechenarten aus compute.tensor_basic, falls aktiv.
     pub fn tensors(&self) -> Option<Tensors<'_>> {
         self.table::<TensorBasic>().map(|t| Tensors { table: t })
+    }
+    /// TLS-Client aus net.tls, falls aktiv.
+    pub fn tls(&self) -> Option<Tls<'_>> {
+        self.table::<NetTls>().map(|t| Tls { table: t })
     }
 }

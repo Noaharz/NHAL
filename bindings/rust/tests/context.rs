@@ -1,6 +1,6 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
-use nhal::{Code, Context, FsFile, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic, TimeMonotonic};
+use nhal::{Code, Context, FsFile, NetTls, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic, TimeMonotonic};
 
 #[test]
 fn context_features_and_errors() {
@@ -18,6 +18,7 @@ fn context_features_and_errors() {
         Request::optional::<SysInfo>(),
         Request::optional::<FsFile>(),
         Request::optional::<TensorBasic>(),
+        Request::optional::<NetTls>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -76,7 +77,39 @@ fn context_features_and_errors() {
         assert!((s.data[0] - 0.5).abs() < 1e-6);
         assert_eq!(t.sum_last(&a).unwrap(), Tensor::new(&[2], vec![6.0, 15.0]));
         assert_eq!(t.matmul(&a, &a, false, false).err().unwrap().code, Code::InvalidArgument);
-        println!("compute.tensor_basic: matmul, add, relu, softmax, sum_last");
+        assert_eq!(t.sub(&c, &bias).unwrap().data, vec![8.0, 11.0, 14.0, 17.0]);
+        assert_eq!(t.div(&c, &Tensor::new(&[1], vec![2.0])).unwrap().data, vec![2.0, 2.5, 5.0, 5.5]);
+        let z = Tensor::new(&[3], vec![0.0, 1.0, -1.0]);
+        assert_eq!(t.sigmoid(&z).unwrap().data[0], 0.5);
+        let th = t.tanh(&z).unwrap();
+        assert!((th.data[1] - 0.761_594_2).abs() < 1e-6 && th.data[2] == -th.data[1]);
+        assert!((t.gelu(&z).unwrap().data[1] - 0.841_192).abs() < 1e-5);
+        let ln = t.layer_norm(&Tensor::new(&[1, 4], vec![1.0, 2.0, 3.0, 4.0]), 0.0).unwrap();
+        assert!((ln.data[0] + 1.341_640_8).abs() < 1e-5);
+        assert_eq!(t.max_last(&a).unwrap(), Tensor::new(&[2], vec![3.0, 6.0]));
+        assert_eq!(t.transpose(&a).unwrap(), Tensor::new(&[3, 2], vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]));
+        println!("compute.tensor_basic: matmul, add, relu, softmax, sum_last, sub, div, sigmoid, tanh, gelu, layer_norm, max_last, transpose");
+    }
+    if let Some(tls) = ctx.tls() {
+        assert_eq!(tls.connect("", 443, None, None).err().unwrap().code, Code::InvalidArgument);
+        assert_eq!(tls.connect("gibt-es-nicht.invalid", 443, None, None).err().unwrap().code, Code::NotFound);
+        /* Port 1 auf dem eigenen Rechner: abgelehnt, sofort oder beim Aufbau. */
+        match tls.connect("127.0.0.1", 1, None, Some("localhost")) {
+            Err(e) => assert_eq!(e.code, Code::Unavailable),
+            Ok(mut s) => {
+                let mut st = s.state();
+                for _ in 0..1000 {
+                    if !matches!(&st, Err(e) if e.code == Code::Busy) {
+                        break;
+                    }
+                    let _ = s.wait(false, true, 10_000_000);
+                    st = s.state();
+                }
+                assert_eq!(st.err().unwrap().code, Code::Unavailable);
+                assert_eq!(s.version(), 0);
+            }
+        }
+        println!("net.tls: Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
     }
     drop(ctx);
 

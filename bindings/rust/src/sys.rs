@@ -202,4 +202,37 @@ pub struct nhal_compute_tensor_basic_v1 {
     pub softmax: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
     pub sum_last: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
     pub element_count: unsafe extern "C" fn(*const nhal_tensor) -> u64,
+    /* hinten angehängt; vorhanden, wenn struct_size sie abdeckt */
+    pub sub: unsafe extern "C" fn(*const nhal_tensor, *const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub div: unsafe extern "C" fn(*const nhal_tensor, *const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub sigmoid: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub tanh_op: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub gelu: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub layer_norm: unsafe extern "C" fn(*const nhal_tensor, f32, *mut nhal_tensor) -> nhal_status,
+    pub max_last: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+    pub transpose: unsafe extern "C" fn(*const nhal_tensor, *mut nhal_tensor) -> nhal_status,
+}
+
+/* net.tls v1 */
+pub enum nhal_tls_stream {}
+pub const NHAL_TLS_READABLE: u32 = 1 << 0;
+pub const NHAL_TLS_WRITABLE: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct nhal_tls_options {
+    pub struct_size: u32,
+    pub ca_file: *const c_char,
+    pub server_name: *const c_char,
+}
+
+#[repr(C)]
+pub struct nhal_net_tls_v1 {
+    pub struct_size: u32,
+    pub connect: unsafe extern "C" fn(*const c_char, u16, *const nhal_tls_options, *mut *mut nhal_tls_stream) -> nhal_status,
+    pub state: unsafe extern "C" fn(*mut nhal_tls_stream) -> nhal_status,
+    pub send: unsafe extern "C" fn(*mut nhal_tls_stream, *const c_void, usize, *mut usize) -> nhal_status,
+    pub recv: unsafe extern "C" fn(*mut nhal_tls_stream, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_tls_stream, u32, u64, *mut u32) -> nhal_status,
+    pub version: unsafe extern "C" fn(*mut nhal_tls_stream) -> u32,
+    pub close: unsafe extern "C" fn(*mut nhal_tls_stream),
 }

@@ -5,7 +5,9 @@ Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
 holen. Höchstens ein aktiver Kontext pro Prozess.
 
 Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `fs.file`
-(Dateien und Ordner) und `compute.tensor_basic` (float32-Tensoren). Weitere
+(Dateien und Ordner), `compute.tensor_basic` (float32-Tensoren, auch die
+später angehängten Rechenarten – geprüft über `struct_size`) und `net.tls`
+(TLS-Client). Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 
