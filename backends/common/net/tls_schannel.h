@@ -1,8 +1,10 @@
 /*
  * TLS-Client für Windows über SChannel (SSPI); eingebunden aus tls.h.
  *
- * Nur TLS 1.2 (Neuverhandlungen nach dem Handshake, wie TLS 1.3 sie für
- * Session-Tickets nutzt, behandelt NHAL noch nicht). Ohne ca_file prüft
+ * TLS 1.2 und 1.3 über SCH_CREDENTIALS (ab Windows 10 1809); ältere Systeme
+ * fallen auf SCHANNEL_CRED mit TLS 1.2 zurück. Nachrichten nach dem
+ * Handshake (TLS 1.3 schickt so Session-Tickets) meldet DecryptMessage als
+ * SEC_I_RENEGOTIATE; sie gehen zurück an InitializeSecurityContext. Ohne ca_file prüft
  * SChannel Kette und Rechnername selbst; mit ca_file prüft NHAL beides gegen
  * die eigenen Wurzeln (Kette mit exklusiver Wurzel, Policy SSL).
  */
@@ -17,7 +19,7 @@ struct nhal_tls {
     sock_t fd;
     CredHandle cred;
     CtxtHandle ctx;
-    bool have_cred, have_ctx, done;
+    bool have_cred, have_ctx, done, verified;
     SecPkgContext_StreamSizes sizes;
     HCERTSTORE anchors;
     char host[256];
@@ -101,15 +103,32 @@ static nhal_status tls_new(sock_t fd, const char* host, const char* ca_file, nha
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "ca_file enthält kein Zertifikat");
         }
     }
-    SCHANNEL_CRED sc;
-    memset(&sc, 0, sizeof sc);
-    sc.dwVersion = SCHANNEL_CRED_VERSION;
-    sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
-    sc.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
-                 (t->anchors ? SCH_CRED_MANUAL_CRED_VALIDATION : SCH_CRED_AUTO_CRED_VALIDATION);
+    const DWORD vflags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                         (t->anchors ? SCH_CRED_MANUAL_CRED_VALIDATION : SCH_CRED_AUTO_CRED_VALIDATION);
     TimeStamp expiry;
-    if (AcquireCredentialsHandleA(NULL, (LPSTR)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &t->cred,
-                                  &expiry) != SEC_E_OK) {
+    SECURITY_STATUS r = SEC_E_UNSUPPORTED_FUNCTION;
+#if defined(SCH_CREDENTIALS_VERSION) && defined(SP_PROT_TLS1_3_CLIENT)
+    TLS_PARAMETERS tp;
+    memset(&tp, 0, sizeof tp);
+    tp.grbitDisabledProtocols = (DWORD) ~(SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT);
+    SCH_CREDENTIALS cr;
+    memset(&cr, 0, sizeof cr);
+    cr.dwVersion = SCH_CREDENTIALS_VERSION;
+    cr.dwFlags = vflags;
+    cr.cTlsParameters = 1;
+    cr.pTlsParameters = &tp;
+    r = AcquireCredentialsHandleA(NULL, (LPSTR)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cr, NULL, NULL, &t->cred, &expiry);
+#endif
+    if (r != SEC_E_OK) { /* älteres Windows oder SDK: nur TLS 1.2 */
+        SCHANNEL_CRED sc;
+        memset(&sc, 0, sizeof sc);
+        sc.dwVersion = SCHANNEL_CRED_VERSION;
+        sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
+        sc.dwFlags = vflags;
+        r = AcquireCredentialsHandleA(NULL, (LPSTR)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &sc, NULL, NULL, &t->cred,
+                                      &expiry);
+    }
+    if (r != SEC_E_OK) {
         tls_free(t);
         return nhal_status_error(NHAL_ERR_UNAVAILABLE, "SChannel: AcquireCredentialsHandle fehlgeschlagen");
     }
@@ -195,11 +214,15 @@ static int tls_handshake(nhal_tls* t) {
                 t->enc_len = 0;
             }
             if (r == SEC_E_OK) {
-                if (t->anchors && !sch_verify(t)) {
+                if (t->anchors && !t->verified && !sch_verify(t)) {
                     if (outb.pvBuffer) FreeContextBuffer(outb.pvBuffer);
                     return -1;
                 }
-                if (QueryContextAttributes(&t->ctx, SECPKG_ATTR_STREAM_SIZES, &t->sizes) != SEC_E_OK) return -1;
+                if (QueryContextAttributes(&t->ctx, SECPKG_ATTR_STREAM_SIZES, &t->sizes) != SEC_E_OK) {
+                    if (outb.pvBuffer) FreeContextBuffer(outb.pvBuffer);
+                    return -1;
+                }
+                t->verified = true;
                 t->done = true;
             }
         }
@@ -214,6 +237,10 @@ static int tls_handshake(nhal_tls* t) {
 }
 
 static long tls_write(nhal_tls* t, const void* p, size_t n) {
+    if (!t->done) { /* Nachverhandlung läuft */
+        const int h = tls_handshake(t);
+        if (h <= 0) return h;
+    }
     if (!sch_flush(t)) return t->eof ? -1 : 0;
     const size_t chunk = n < t->sizes.cbMaximumMessage ? n : t->sizes.cbMaximumMessage;
     const size_t total = t->sizes.cbHeader + chunk + t->sizes.cbTrailer;
@@ -235,6 +262,10 @@ static long tls_write(nhal_tls* t, const void* p, size_t n) {
 static long tls_read(nhal_tls* t, void* p, size_t n) {
     sch_flush(t);
     for (;;) {
+        if (!t->done) {
+            const int h = tls_handshake(t);
+            if (h <= 0) return h;
+        }
         if (t->plain_len) {
             const size_t k = n < t->plain_len ? n : t->plain_len;
             memcpy(p, t->plain + t->plain_off, k);
@@ -267,10 +298,35 @@ static long tls_read(nhal_tls* t, void* p, size_t n) {
                 t->enc_len = extra;
                 continue;
             }
+            if (r == SEC_I_RENEGOTIATE) {
+                /* Nachricht nach dem Handshake: der Rest (EXTRA) gehört InitializeSecurityContext */
+                size_t extra = 0;
+                unsigned char* extra_at = NULL;
+                for (int i = 0; i < 4; ++i) {
+                    if (bufs[i].BufferType == SECBUFFER_EXTRA) {
+                        extra = bufs[i].cbBuffer;
+                        extra_at = (unsigned char*)bufs[i].pvBuffer;
+                    }
+                }
+                if (extra && extra_at) memmove(t->enc, extra_at, extra);
+                t->enc_len = extra;
+                if (extra) t->done = false; /* sonst ist nichts nachzureichen */
+                continue;
+            }
             if (r != SEC_E_INCOMPLETE_MESSAGE) return -1; /* auch close_notify (SEC_I_CONTEXT_EXPIRED) */
         }
         const int got = sch_fill(t);
         if (got < 0) return -1;
         if (got == 0) return 0;
     }
+}
+
+static inline uint32_t tls_version(nhal_tls* t) {
+    if (!t->have_ctx) return 0;
+    SecPkgContext_ConnectionInfo ci;
+    if (QueryContextAttributes(&t->ctx, SECPKG_ATTR_CONNECTION_INFO, &ci) != SEC_E_OK) return 0;
+#if defined(SP_PROT_TLS1_3_CLIENT)
+    if (ci.dwProtocol & SP_PROT_TLS1_3_CLIENT) return 13u;
+#endif
+    return (ci.dwProtocol & SP_PROT_TLS1_2_CLIENT) ? 12u : 0u;
 }

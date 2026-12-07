@@ -1,16 +1,17 @@
 /*
  * TLS-Client über einem verbundenen, nicht blockierenden Socket – mit der
- * TLS-Bibliothek des Systems (intern, nur für net.websocket):
+ * TLS-Bibliothek des Systems (intern, für net.websocket und net.tls):
  *   macOS    SecureTransport (veraltet, aber vorhanden; ohne Socket-Wechsel)
  *   Linux    OpenSSL 3, zur Laufzeit geladen (libssl.so.3)
  *   Windows  SChannel (SSPI)
  * Geprüft werden Kette und Rechnername; ca_file fügt eigene Wurzeln hinzu.
  *
- * Einbinden nach den Socket-Definitionen von websocket.c (sock_t, g_alloc).
+ * Einbinden nach common/net/sock.h und einem `g_alloc`.
  *   tls_new        nhal_status
  *   tls_handshake  1 = fertig, 0 = später weiter, -1 = Fehler
  *   tls_write      >0 Bytes, 0 = würde blockieren, -1 = Fehler
  *   tls_read       >0 Bytes, 0 = würde blockieren, -1 = Fehler oder Ende
+ *   tls_version    nach dem Handshake 12 oder 13, sonst 0
  */
 #ifndef NHAL_COMMON_NET_TLS_H
 #define NHAL_COMMON_NET_TLS_H
@@ -191,6 +192,12 @@ static long tls_read(nhal_tls* t, void* p, size_t n) {
     if (got) return (long)got;
     return s == errSSLWouldBlock ? 0 : -1;
 }
+
+static inline uint32_t tls_version(nhal_tls* t) {
+    SSLProtocol p = kSSLProtocolUnknown;
+    if (SSLGetNegotiatedProtocolVersion(t->ctx, &p)) return 0;
+    return p == kTLSProtocol13 ? 13u : p == kTLSProtocol12 ? 12u : 0u;
+}
 #pragma clang diagnostic pop
 
 /* ══ Linux: OpenSSL 3, zur Laufzeit ═══════════════════════════════════ */
@@ -202,6 +209,7 @@ static struct {
     const void* (*method)(void);
     void* (*ctx_new)(const void*);
     void (*ctx_free)(void*);
+    long (*ctx_ctrl)(void*, int, long, void*);
     int (*def_paths)(void*);
     int (*load_loc)(void*, const char*, const char*);
     void (*set_verify)(void*, int, void*);
@@ -215,6 +223,7 @@ static struct {
     int (*write)(void*, const void*, int);
     int (*get_error)(const void*, int);
     int (*shutdown)(void*);
+    int (*version)(const void*);
 } O;
 
 static bool ossl_load(void) {
@@ -227,6 +236,7 @@ static bool ossl_load(void) {
     SYM(method, "TLS_client_method");
     SYM(ctx_new, "SSL_CTX_new");
     SYM(ctx_free, "SSL_CTX_free");
+    SYM(ctx_ctrl, "SSL_CTX_ctrl");
     SYM(def_paths, "SSL_CTX_set_default_verify_paths");
     SYM(load_loc, "SSL_CTX_load_verify_locations");
     SYM(set_verify, "SSL_CTX_set_verify");
@@ -240,9 +250,10 @@ static bool ossl_load(void) {
     SYM(write, "SSL_write");
     SYM(get_error, "SSL_get_error");
     SYM(shutdown, "SSL_shutdown");
+    SYM(version, "SSL_version");
 #undef SYM
-    O.ok = O.method && O.ctx_new && O.ctx_free && O.def_paths && O.load_loc && O.set_verify && O.ssl_new &&
-           O.ssl_free && O.set_fd && O.ctrl && O.set1_host && O.connect && O.read && O.write && O.get_error && O.shutdown;
+    O.ok = O.method && O.ctx_new && O.ctx_free && O.ctx_ctrl && O.def_paths && O.load_loc && O.set_verify && O.ssl_new &&
+           O.ssl_free && O.set_fd && O.ctrl && O.set1_host && O.connect && O.read && O.write && O.get_error && O.shutdown && O.version;
     return O.ok; /* die Bibliothek bleibt geladen */
 }
 
@@ -278,6 +289,7 @@ static nhal_status tls_new(sock_t fd, const char* host, const char* ca_file, nha
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "ca_file ließ sich nicht laden");
     }
     O.set_verify(t->ctx, 1 /* SSL_VERIFY_PEER */, NULL);
+    O.ctx_ctrl(t->ctx, 123 /* SSL_CTRL_SET_MIN_PROTO_VERSION */, 0x0303 /* TLS 1.2 */, NULL);
     t->ssl = O.ssl_new(t->ctx);
     if (!t->ssl || O.set_fd(t->ssl, fd) != 1 || O.set1_host(t->ssl, host) != 1) {
         tls_free(t);
@@ -307,6 +319,11 @@ static long tls_read(nhal_tls* t, void* p, size_t n) {
     if (r > 0) return r;
     const int e = O.get_error(t->ssl, r);
     return (e == 2 || e == 3) ? 0 : -1;
+}
+
+static inline uint32_t tls_version(nhal_tls* t) {
+    const int v = O.version(t->ssl);
+    return v == 0x0304 ? 13u : v == 0x0303 ? 12u : 0u;
 }
 
 /* ══ Windows: SChannel ════════════════════════════════════════════════ */

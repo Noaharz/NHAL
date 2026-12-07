@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""wss_echo – WebSocket-Echo über TLS für den Test von net.websocket.
+"""wss_echo – Echo über TLS für die Tests von net.websocket und net.tls.
 
 Erzeugt mit dem openssl-Werkzeug ein frisches, selbst signiertes Zertifikat
 für "localhost" (nur für diesen Lauf, im Temp-Ordner), startet einen Echo-
 Server auf einem freien Port (IPv4 und IPv6) und ruft das Testprogramm mit
   NHAL_WSS_URL=wss://localhost:<port>/echo   NHAL_WSS_CA=<zertifikat.pem>
-auf. Ohne openssl läuft das Programm ohne diese Variablen (wss übersprungen).
+sowie NHAL_TLS_PORT=<port> und NHAL_TLS_CA=<zertifikat.pem> auf. Beginnt die
+erste Anfrage nicht mit "GET ", schickt der Server einfach alle Bytes zurück
+(für net.tls). Ohne openssl läuft das Programm ohne diese Variablen (TLS-Teil
+übersprungen).
 
 Aufruf: wss_echo.py <testprogramm> [argumente …]
 """
@@ -67,10 +70,16 @@ def serve_one(conn) -> None:
     try:
         req = b""
         while b"\r\n\r\n" not in req:
-            part = conn.recv(4096)
+            part = conn.recv(65536)
             if not part:
                 return
             req += part
+            if len(req) >= 4 and not req.startswith(b"GET "):
+                data = req  # reines Echo
+                while data:
+                    conn.sendall(data)
+                    data = conn.recv(65536)
+                return
         key = b""
         for line in req.split(b"\r\n"):
             if line.lower().startswith(b"sec-websocket-key:"):
@@ -131,6 +140,8 @@ def main() -> int:
             threading.Thread(target=accept_loop, daemon=True).start()
             env["NHAL_WSS_URL"] = f"wss://localhost:{port}/echo"
             env["NHAL_WSS_CA"] = made[0]
+            env["NHAL_TLS_PORT"] = str(port)
+            env["NHAL_TLS_CA"] = made[0]
         else:
             print("wss_echo: kein openssl-Werkzeug – wss:// wird übersprungen", flush=True)
         return subprocess.run(sys.argv[1:], env=env).returncode

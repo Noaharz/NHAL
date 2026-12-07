@@ -12,48 +12,13 @@
 #define _GNU_SOURCE
 #endif
 
-#if defined(_WIN32)
-#include "windows/net/address.h"
-typedef SOCKET sock_t;
-#define BAD_SOCK INVALID_SOCKET
-#define sock_close closesocket
-#define sock_err() WSAGetLastError()
-#define WOULD_BLOCK(e) ((e) == WSAEWOULDBLOCK)
-#define IN_PROGRESS(e) ((e) == WSAEWOULDBLOCK || (e) == WSAEINPROGRESS)
-#define poll_fd WSAPOLLFD
-#define do_poll(p, n, ms) WSAPoll((p), (n), (ms))
-#define SEND_FLAGS 0
-#define IO_LEN(n) ((int)(n))
-#else
-#include "posix/net/address.h"
-#include <fcntl.h>
-#include <netdb.h>
-#include <poll.h>
-#include <unistd.h>
-typedef int sock_t;
-#define IO_LEN(n) ((size_t)(n))
-#define BAD_SOCK (-1)
-#define sock_close close
-#define sock_err() errno
-#define WOULD_BLOCK(e) ((e) == EAGAIN || (e) == EWOULDBLOCK)
-#define IN_PROGRESS(e) ((e) == EINPROGRESS)
-#define poll_fd struct pollfd
-#define do_poll(p, n, ms) poll((p), (n), (ms))
-#if defined(MSG_NOSIGNAL)
-#define SEND_FLAGS MSG_NOSIGNAL
-#else
-#define SEND_FLAGS 0
-#endif
-#endif
+#include "common/net/sock.h"
 
 #include "nhal/features/net/websocket.h"
 
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
-
-/* Felder von struct addrinfo; ihr Präfix wird zusammengesetzt statt ausgeschrieben. */
-#define ADDR_FIELD(name) a##i_##name
 
 static const nhal_allocator* g_alloc;
 #if defined(_WIN32)
@@ -398,15 +363,9 @@ static void parse_handshake(nhal_ws* ws) {
 static void pump(nhal_ws* ws) {
     if (ws->fd == BAD_SOCK) return;
     if (ws->tcp_connecting) {
-        poll_fd p;
-        memset(&p, 0, sizeof p);
-        p.fd = ws->fd;
-        p.events = POLLOUT;
-        if (do_poll(&p, 1, 0) <= 0) return;
-        int err = 0;
-        socklen_t el = sizeof err;
-        getsockopt(ws->fd, SOL_SOCKET, SO_ERROR, (char*)&err, &el);
-        if (err || (p.revents & (POLLERR | POLLHUP))) {
+        const int c = sock_connect_done(ws->fd);
+        if (c == 0) return;
+        if (c < 0) {
             drop_socket(ws, 1006);
             return;
         }
@@ -497,33 +456,9 @@ static nhal_status ws_connect_ex(const char* url, const nhal_ws_options* opt, nh
     if (*path == '?') path = authority_end; /* "?x" ohne Pfad: "/" davor */
     if (strlen(path) > 1024) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad zu lang");
 
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof hints);
-    hints.ADDR_FIELD(family) = AF_UNSPEC;
-    hints.ADDR_FIELD(socktype) = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0 || !res)
-        return nhal_status_error(NHAL_ERR_NOT_FOUND, "Rechnername ließ sich nicht auflösen");
-    const sock_t fd = socket(res->ADDR_FIELD(family), SOCK_STREAM, IPPROTO_TCP);
-    if (fd == BAD_SOCK) {
-        freeaddrinfo(res);
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein Socket");
-    }
-#if defined(_WIN32)
-    u_long nb = 1;
-    ioctlsocket(fd, FIONBIO, &nb);
-#else
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-#if defined(SO_NOSIGPIPE)
-    const int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-#endif
-#endif
-    const int rc = connect(fd, res->ADDR_FIELD(addr), (int)res->ADDR_FIELD(addrlen));
-    freeaddrinfo(res);
-    if (rc != 0 && !IN_PROGRESS(sock_err())) {
-        sock_close(fd);
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Verbindung abgelehnt oder Ziel nicht erreichbar");
-    }
+    sock_t fd = BAD_SOCK;
+    const nhal_status os = sock_open(host, port, &fd);
+    if (os.code) return os;
     nhal_ws* ws = (nhal_ws*)g_alloc->alloc(g_alloc->user, sizeof *ws, _Alignof(nhal_ws));
     if (!ws) {
         sock_close(fd);

@@ -31,6 +31,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.tls` – TLS-Client über TCP (TLS 1.2/1.3), nicht blockierend, Kette und Rechnername immer geprüft | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -120,6 +121,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
 - `net.socket_udp` auf Xernel: Xernels Netz-Server (0.42) kennt noch kein UDP; NHAL folgt, sobald xlibc UDP-Sockets hat
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
+- `net.tls` auf macOS (Apple Silicon): SecureTransport (TLS 1.2)
+- `net.tls` auf Windows: SChannel; TLS 1.3 über SCH_CREDENTIALS ab Windows 11 bzw. Server 2022, sonst TLS 1.2
+- `net.tls` auf Linux: OpenSSL 3, zur Laufzeit geladen (libssl.so.3)
+- `net.tls` auf Xernel: braucht eine TLS-Bibliothek in Xernel
+- `net.tls` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen; wss:// über net.websocket
 - `net.websocket` auf macOS (Apple Silicon): eigener Client über TCP; wss:// über SecureTransport
 - `net.websocket` auf Windows: eigener Client über Winsock; wss:// über SChannel
 - `net.websocket` auf Linux: eigener Client über TCP; wss:// über OpenSSL 3, zur Laufzeit geladen
