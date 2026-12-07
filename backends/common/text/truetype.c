@@ -8,6 +8,8 @@
  * Type-2-Charstrings, kubisch; auch CID-Schriften mit FDSelect/FDArray).
  * Kerning: 'GPOS' (Feature 'kern', PairPos Format 1 und 2, auch über
  * Extension-Lookups) hat Vorrang vor der alten 'kern'-Tabelle.
+ * Shaping: 'GSUB' (Lookup-Typen 1–7, Lookup-Flags über 'GDEF'), siehe
+ * tt_shape() am Ende.
  *
  * Rastern: Umrisse werden in Pixelkoordinaten umgerechnet, Kurven in Strecken
  * zerlegt. Jede Strecke trägt ihre vorzeichenbehaftete Fläche in
@@ -43,6 +45,7 @@ struct nhal_ttf_font {
     /* GPOS: Lookups des Features 'kern' (absolute Anfänge) */
     uint32_t gpos_lookup[MAX_GPOS_LOOKUPS];
     int gpos_lookups;
+    uint32_t gsub, gdef; /* 0 = fehlt */
 };
 
 static const nhal_allocator* g_alloc;
@@ -424,6 +427,10 @@ static nhal_status tt_load(const void* data, size_t size, nhal_ttf_font** out) {
     if (!why) {
         const uint32_t gpos = find_table(f, dir, TAG('G', 'P', 'O', 'S'), NULL);
         if (gpos) load_gpos(f, gpos);
+        f->gsub = find_table(f, dir, TAG('G', 'S', 'U', 'B'), NULL);
+        if (f->gsub && rd16(f, f->gsub) != 1u) f->gsub = 0;
+        f->gdef = find_table(f, dir, TAG('G', 'D', 'E', 'F'), NULL);
+        if (f->gdef && rd16(f, f->gdef) != 1u) f->gdef = 0;
     }
     if (!why) {
         choose_cmap(f, cmap);
@@ -1353,6 +1360,382 @@ static nhal_status tt_bake(const nhal_ttf_font* f, const nhal_ttf_bake_desc* d, 
 
 /* ── Feature ──────────────────────────────────────────────────────────── */
 
+/* ── Shaping über GSUB ─────────────────────────────────────────────────── */
+
+#define SHAPE_MAX_LOOKUPS 256
+#define SHAPE_MAX_DEPTH 8
+#define SHAPE_MAX_SEQ 64
+
+typedef struct shaper {
+    const nhal_ttf_font* f;
+    uint32_t* g;
+    uint32_t* cl; /* NULL = ohne Cluster */
+    uint32_t n, cap;
+    uint32_t lookups; /* Anfang der LookupList */
+    uint32_t budget;  /* Schutz vor Endlosschleifen in kaputten Schriften */
+    bool overflow;
+} shaper;
+
+static uint32_t gdef_class(const nhal_ttf_font* f, uint32_t g) {
+    if (!f->gdef || !rd16(f, f->gdef + 4u)) return 0;
+    return class_of(f, f->gdef + rd16(f, f->gdef + 4u), g);
+}
+
+/* Lookup-Flag: soll die Glyphe übersprungen werden? */
+static bool skip_glyph(const shaper* s, uint32_t lookup, uint32_t g) {
+    const uint16_t flag = rd16(s->f, lookup + 2u);
+    if (!(flag & 0xFF1Eu)) return false;
+    const uint32_t c = gdef_class(s->f, g);
+    if (((flag & 2u) && c == 1) || ((flag & 4u) && c == 2) || ((flag & 8u) && c == 3)) return true;
+    if (c != 3 || !s->f->gdef) return false;
+    const nhal_ttf_font* f = s->f;
+    if ((flag & 0xFF00u) && rd16(f, f->gdef + 10u) &&
+        class_of(f, f->gdef + rd16(f, f->gdef + 10u), g) != (uint32_t)(flag >> 8))
+        return true;
+    if ((flag & 0x10u) && rd16(f, f->gdef + 2u) >= 2u && rd16(f, f->gdef + 12u)) { /* Mark-Filter (GDEF 1.2) */
+        const uint32_t sets = f->gdef + rd16(f, f->gdef + 12u);
+        const uint16_t idx = rd16(f, lookup + 6u + 2u * rd16(f, lookup + 4u));
+        if (idx >= rd16(f, sets + 2u)) return true;
+        return coverage_index(f, sets + rd32(f, sets + 4u + 4u * idx), g) < 0;
+    }
+    return false;
+}
+
+static int32_t next_pos(const shaper* s, uint32_t lookup, int32_t i) {
+    for (++i; (uint32_t)i < s->n; ++i)
+        if (!skip_glyph(s, lookup, s->g[i])) return i;
+    return -1;
+}
+
+static int32_t prev_pos(const shaper* s, uint32_t lookup, int32_t i) {
+    for (--i; i >= 0; --i)
+        if (!skip_glyph(s, lookup, s->g[i])) return i;
+    return -1;
+}
+
+/* Ersetzt count Glyphen ab at durch k neue (Cluster von at). */
+static bool splice(shaper* s, uint32_t at, uint32_t count, const uint32_t* repl, uint32_t k) {
+    if (s->n - count + k > s->cap) {
+        s->overflow = true;
+        return false;
+    }
+    const uint32_t cl = s->cl ? s->cl[at] : 0;
+    const uint32_t tail = s->n - at - count;
+    memmove(s->g + at + k, s->g + at + count, tail * sizeof *s->g);
+    if (s->cl) memmove(s->cl + at + k, s->cl + at + count, tail * sizeof *s->cl);
+    for (uint32_t j = 0; j < k; ++j) {
+        s->g[at + j] = repl[j];
+        if (s->cl) s->cl[at + j] = cl;
+    }
+    s->n = s->n - count + k;
+    return true;
+}
+
+static void remove_at(shaper* s, uint32_t at) { splice(s, at, 1, NULL, 0); }
+
+/* Wert k einer Folge passt? kind 1 = Glyphe, 2 = Klasse (data = ClassDef), 3 = Coverage (data = Basis). */
+static bool seq_match(const nhal_ttf_font* f, int kind, uint32_t data, uint32_t value_at, uint32_t g) {
+    const uint16_t v = rd16(f, value_at);
+    if (kind == 1) return v == g;
+    if (kind == 2) return class_of(f, data, g) == v;
+    return coverage_index(f, data + v, g) >= 0;
+}
+
+static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int depth);
+
+/* Kontext-Regel prüfen und anwenden. Werte-Arrays: back (nächster zuerst), input (ab dem zweiten
+ * Element, bei Coverage ab dem ersten), ahead. */
+typedef struct ctx_rule {
+    int kind;
+    uint32_t back_data, in_data, ahead_data;
+    uint32_t back, back_n, in, in_n, ahead, ahead_n, rec, rec_n;
+    bool in_has_first; /* Format 3: input enthält die erste Glyphe */
+} ctx_rule;
+
+static bool apply_ctx(shaper* s, uint32_t lookup, const ctx_rule* r, uint32_t* i, int depth) {
+    const nhal_ttf_font* f = s->f;
+    if (!r->in_n || r->in_n > SHAPE_MAX_SEQ) return false;
+    uint32_t pos[SHAPE_MAX_SEQ];
+    pos[0] = *i;
+    if (r->in_has_first && !seq_match(f, r->kind, r->in_data, r->in, s->g[*i])) return false;
+    const uint32_t first = r->in_has_first ? 1u : 0u;
+    int32_t p = (int32_t)*i;
+    for (uint32_t k = 1; k < r->in_n; ++k) {
+        p = next_pos(s, lookup, p);
+        if (p < 0 || !seq_match(f, r->kind, r->in_data, r->in + 2u * (k - 1u + first), s->g[p])) return false;
+        pos[k] = (uint32_t)p;
+    }
+    int32_t b = (int32_t)*i;
+    for (uint32_t k = 0; k < r->back_n; ++k) {
+        b = prev_pos(s, lookup, b);
+        if (b < 0 || !seq_match(f, r->kind, r->back_data, r->back + 2u * k, s->g[b])) return false;
+    }
+    int32_t a = (int32_t)pos[r->in_n - 1u];
+    for (uint32_t k = 0; k < r->ahead_n; ++k) {
+        a = next_pos(s, lookup, a);
+        if (a < 0 || !seq_match(f, r->kind, r->ahead_data, r->ahead + 2u * k, s->g[a])) return false;
+    }
+    uint32_t end = pos[r->in_n - 1u] + 1u;
+    for (uint32_t k = 0; k < r->rec_n && depth < SHAPE_MAX_DEPTH; ++k) {
+        const uint16_t seq = rd16(f, r->rec + 4u * k), li = rd16(f, r->rec + 4u * k + 2u);
+        if (seq >= r->in_n) continue;
+        const uint32_t before = s->n;
+        uint32_t at = pos[seq];
+        if (at >= s->n) continue;
+        apply_lookup_at(s, li, &at, depth + 1);
+        const int32_t delta = (int32_t)s->n - (int32_t)before;
+        if (delta) {
+            for (uint32_t m = 0; m < r->in_n; ++m)
+                if (pos[m] > pos[seq]) pos[m] = (uint32_t)((int32_t)pos[m] + delta);
+            end = (uint32_t)((int32_t)end + delta);
+        }
+    }
+    *i = end > s->n ? s->n : end;
+    if (*i <= pos[0]) *i = pos[0] + 1u;
+    return true;
+}
+
+/* Eine Untertabelle an Position *i; true = angewandt (*i = nächste Position). */
+static bool apply_subtable(shaper* s, uint32_t lookup, uint16_t type, uint32_t st, uint32_t* i, int depth) {
+    const nhal_ttf_font* f = s->f;
+    const uint32_t g = s->g[*i];
+    const uint16_t fmt = rd16(f, st);
+    if (type == 7) {
+        if (fmt != 1u) return false;
+        const uint16_t real = rd16(f, st + 2u);
+        if (real == 7u) return false;
+        return apply_subtable(s, lookup, real, st + rd32(f, st + 4u), i, depth);
+    }
+    if (type <= 4) {
+        const int32_t ci = coverage_index(f, st + rd16(f, st + 2u), g);
+        if (ci < 0) return false;
+        if (type == 1) {
+            if (fmt == 1) s->g[*i] = (uint16_t)(g + (uint32_t)rd16(f, st + 4u));
+            else if (fmt == 2 && (uint32_t)ci < rd16(f, st + 4u)) s->g[*i] = rd16(f, st + 6u + 2u * (uint32_t)ci);
+            else return false;
+            ++*i;
+            return true;
+        }
+        if (fmt != 1 || (uint32_t)ci >= rd16(f, st + 4u)) return false;
+        const uint32_t set = st + rd16(f, st + 6u + 2u * (uint32_t)ci);
+        if (type == 2) { /* Multiple: eine Glyphe → Folge */
+            uint32_t repl[SHAPE_MAX_SEQ];
+            const uint16_t k = rd16(f, set);
+            if (k > SHAPE_MAX_SEQ) return false;
+            for (uint32_t j = 0; j < k; ++j) repl[j] = rd16(f, set + 2u + 2u * j);
+            if (!splice(s, *i, 1, repl, k)) return false;
+            *i += k;
+            return true;
+        }
+        if (type == 3) { /* Alternate: die erste */
+            if (!rd16(f, set)) return false;
+            s->g[*i] = rd16(f, set + 2u);
+            ++*i;
+            return true;
+        }
+        /* Ligatur: erste passende in der Reihenfolge der Schrift */
+        const uint16_t nl = rd16(f, set);
+        for (uint32_t l = 0; l < nl; ++l) {
+            const uint32_t lig = set + rd16(f, set + 2u + 2u * l);
+            const uint16_t comps = rd16(f, lig + 2u);
+            if (!comps || comps > SHAPE_MAX_SEQ) continue;
+            uint32_t pos[SHAPE_MAX_SEQ];
+            int32_t p = (int32_t)*i;
+            bool ok = true;
+            for (uint32_t c = 1; c < comps && ok; ++c) {
+                p = next_pos(s, lookup, p);
+                ok = p >= 0 && s->g[p] == rd16(f, lig + 4u + 2u * (c - 1u));
+                if (ok) pos[c] = (uint32_t)p;
+            }
+            if (!ok) continue;
+            s->g[*i] = rd16(f, lig);
+            for (uint32_t c = comps - 1u; c >= 1u; --c) remove_at(s, pos[c]); /* von hinten: Positionen bleiben gültig */
+            ++*i;
+            return true;
+        }
+        return false;
+    }
+    if (type != 5 && type != 6) return false;
+    ctx_rule r;
+    memset(&r, 0, sizeof r);
+    if (fmt == 3) {
+        r.kind = 3;
+        r.in_has_first = true;
+        r.back_data = r.in_data = r.ahead_data = st;
+        uint32_t q = st + 2u;
+        if (type == 6) {
+            r.back_n = rd16(f, q);
+            r.back = q + 2u;
+            q += 2u + 2u * r.back_n;
+        }
+        r.in_n = rd16(f, q);
+        if (type == 5) {
+            r.rec_n = rd16(f, q + 2u);
+            r.in = q + 4u;
+            r.rec = r.in + 2u * r.in_n;
+        } else {
+            r.in = q + 2u;
+            q += 2u + 2u * r.in_n;
+            r.ahead_n = rd16(f, q);
+            r.ahead = q + 2u;
+            q += 2u + 2u * r.ahead_n;
+            r.rec_n = rd16(f, q);
+            r.rec = q + 2u;
+        }
+        return apply_ctx(s, lookup, &r, i, depth);
+    }
+    if (fmt != 1 && fmt != 2) return false;
+    const int32_t ci = coverage_index(f, st + rd16(f, st + 2u), g);
+    if (ci < 0) return false;
+    uint32_t sets, set_n, index = (uint32_t)ci;
+    r.kind = (int)fmt;
+    if (fmt == 1) {
+        set_n = rd16(f, st + 4u);
+        sets = st + 6u;
+    } else if (type == 5) {
+        r.in_data = st + rd16(f, st + 4u);
+        set_n = rd16(f, st + 6u);
+        sets = st + 8u;
+        index = class_of(f, r.in_data, g);
+    } else {
+        r.back_data = st + rd16(f, st + 4u);
+        r.in_data = st + rd16(f, st + 6u);
+        r.ahead_data = st + rd16(f, st + 8u);
+        set_n = rd16(f, st + 10u);
+        sets = st + 12u;
+        index = class_of(f, r.in_data, g);
+    }
+    if (index >= set_n || !rd16(f, sets + 2u * index)) return false;
+    const uint32_t set = st + rd16(f, sets + 2u * index);
+    const uint16_t rules = rd16(f, set);
+    for (uint32_t k = 0; k < rules; ++k) {
+        const uint32_t rule = set + rd16(f, set + 2u + 2u * k);
+        if (type == 5) {
+            r.in_n = rd16(f, rule);
+            r.rec_n = rd16(f, rule + 2u);
+            r.in = rule + 4u;
+            r.rec = r.in + 2u * (r.in_n ? r.in_n - 1u : 0u);
+        } else {
+            uint32_t q = rule;
+            r.back_n = rd16(f, q);
+            r.back = q + 2u;
+            q += 2u + 2u * r.back_n;
+            r.in_n = rd16(f, q);
+            r.in = q + 2u;
+            q += 2u + 2u * (r.in_n ? r.in_n - 1u : 0u);
+            r.ahead_n = rd16(f, q);
+            r.ahead = q + 2u;
+            q += 2u + 2u * r.ahead_n;
+            r.rec_n = rd16(f, q);
+            r.rec = q + 2u;
+        }
+        if (apply_ctx(s, lookup, &r, i, depth)) return true;
+    }
+    return false;
+}
+
+static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int depth) {
+    const nhal_ttf_font* f = s->f;
+    if (lookup_index >= rd16(f, s->lookups) || *i >= s->n || !s->budget) return false;
+    --s->budget;
+    const uint32_t lk = s->lookups + rd16(f, s->lookups + 2u + 2u * lookup_index);
+    if (skip_glyph(s, lk, s->g[*i])) return false;
+    const uint16_t type = rd16(f, lk), n = rd16(f, lk + 4u);
+    for (uint32_t k = 0; k < n; ++k)
+        if (apply_subtable(s, lk, type, lk + rd16(f, lk + 6u + 2u * k), i, depth)) return true;
+    return false;
+}
+
+/* Lookups der gewünschten Features im Sprachsystem, aufsteigend und ohne Doppelte. */
+static uint32_t collect_lookups(const nhal_ttf_font* f, const nhal_ttf_shape_desc* d, uint16_t* out) {
+    const uint32_t gs = f->gsub;
+    const uint32_t sl = gs + rd16(f, gs + 4u), fl = gs + rd16(f, gs + 6u);
+    static const uint32_t k_default[] = { TAG('c', 'c', 'm', 'p'), TAG('l', 'o', 'c', 'l'), TAG('r', 'l', 'i', 'g'),
+                                          TAG('r', 'c', 'l', 't'), TAG('c', 'a', 'l', 't'), TAG('c', 'l', 'i', 'g'),
+                                          TAG('l', 'i', 'g', 'a') };
+    const uint32_t* feats = d && d->features ? d->features : k_default;
+    const uint32_t nfeat = d && d->features ? d->feature_count : (uint32_t)(sizeof k_default / sizeof k_default[0]);
+    const uint32_t want_script = d && d->script ? d->script : TAG('l', 'a', 't', 'n');
+    /* Schrift: gewünscht, sonst DFLT, sonst die erste */
+    const uint16_t ns = rd16(f, sl);
+    uint32_t script = 0, dflt = 0;
+    for (uint32_t k = 0; k < ns; ++k) {
+        const uint32_t tag = rd32(f, sl + 2u + 6u * k), at = sl + rd16(f, sl + 6u + 6u * k);
+        if (tag == want_script) script = at;
+        if (tag == TAG('D', 'F', 'L', 'T')) dflt = at;
+    }
+    if (!script) script = dflt;
+    if (!script && ns) script = sl + rd16(f, sl + 6u);
+    if (!script) return 0;
+    uint32_t ls = rd16(f, script) ? script + rd16(f, script) : 0;
+    if (d && d->language) {
+        const uint16_t nl = rd16(f, script + 2u);
+        for (uint32_t k = 0; k < nl; ++k)
+            if (rd32(f, script + 4u + 6u * k) == d->language) ls = script + rd16(f, script + 8u + 6u * k);
+    }
+    if (!ls) return 0;
+    const uint16_t nfi = rd16(f, ls + 4u), req = rd16(f, ls + 2u), nfl = rd16(f, fl);
+    uint32_t count = 0;
+    for (uint32_t k = 0; k <= nfi; ++k) {
+        const uint16_t fi = k < nfi ? rd16(f, ls + 6u + 2u * k) : req; /* zuletzt das Pflicht-Feature */
+        if (fi >= nfl) continue;
+        const uint32_t tag = rd32(f, fl + 2u + 6u * fi);
+        bool wanted = k == nfi; /* Pflicht-Feature gilt immer */
+        for (uint32_t w = 0; w < nfeat && !wanted; ++w) wanted = feats[w] == tag;
+        if (!wanted) continue;
+        const uint32_t ft = fl + rd16(f, fl + 6u + 6u * fi);
+        const uint16_t nli = rd16(f, ft + 2u);
+        for (uint32_t j = 0; j < nli; ++j) {
+            const uint16_t li = rd16(f, ft + 4u + 2u * j);
+            uint32_t at = 0;
+            while (at < count && out[at] < li) ++at;
+            if (at < count && out[at] == li) continue;
+            if (count == SHAPE_MAX_LOOKUPS) break;
+            memmove(out + at + 1, out + at, (count - at) * sizeof *out);
+            out[at] = li;
+            ++count;
+        }
+    }
+    return count;
+}
+
+static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, const nhal_ttf_shape_desc* d,
+                            uint32_t* glyphs, uint32_t* clusters, uint32_t capacity, uint32_t* glyph_count) {
+    if (glyph_count) *glyph_count = 0;
+    if (!f || !glyph_count || (count && (!cps || !glyphs)))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "font, codepoints, glyphs oder glyph_count fehlt");
+    if (d && d->struct_size < sizeof(uint32_t)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc.struct_size fehlt");
+    if (d && d->struct_size < sizeof *d) d = NULL; /* ältere Beschreibung: Standard */
+    if (count > capacity) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity kleiner als count");
+    for (uint32_t k = 0; k < count; ++k) {
+        glyphs[k] = tt_glyph_index(f, cps[k]);
+        if (clusters) clusters[k] = k;
+    }
+    shaper s;
+    memset(&s, 0, sizeof s);
+    s.f = f;
+    s.g = glyphs;
+    s.cl = clusters;
+    s.n = count;
+    s.cap = capacity;
+    s.budget = 64u * (count + 16u) * 16u;
+    if (f->gsub && count) {
+        s.lookups = f->gsub + rd16(f, f->gsub + 8u);
+        uint16_t list[SHAPE_MAX_LOOKUPS];
+        const uint32_t nl = collect_lookups(f, d, list);
+        for (uint32_t k = 0; k < nl && !s.overflow; ++k) {
+            const uint32_t lk = s.lookups + rd16(f, s.lookups + 2u + 2u * list[k]);
+            if (rd16(f, lk) == 8u) continue; /* Rückwärts-Verkettung: nicht unterstützt */
+            for (uint32_t i = 0; i < s.n && s.budget && !s.overflow;) {
+                if (!apply_lookup_at(&s, list[k], &i, 0)) ++i;
+            }
+        }
+    }
+    *glyph_count = s.n;
+    if (s.overflow) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity reicht für die Ersetzungen nicht");
+    return nhal_status_ok();
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     g_alloc = allocator;
     return nhal_status_ok();
@@ -1363,7 +1746,7 @@ static void feature_shutdown(void) { g_alloc = NULL; }
 static const nhal_text_truetype_v1 table = {
     sizeof(nhal_text_truetype_v1),
     tt_load, tt_destroy, tt_scale_for_pixel_height, tt_metrics, tt_glyph_index, tt_glyph_info, tt_kerning,
-    tt_rasterize, tt_bake,
+    tt_rasterize, tt_bake, tt_shape,
 };
 
 const nhal_feature_impl nhal_impl_text_truetype = { 1u, feature_init, feature_shutdown, &table };

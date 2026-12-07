@@ -61,7 +61,11 @@
    CID-Schriften; cmap 4/12; Kerning aus GPOS bzw. 'kern') mit eigener
    Rasterung mit Kantenglättung und Atlas für `gfx2d.batch`; `ui.basic`
    übernimmt sie mit `set_font`. Gegen fontTools geprüft (Grenzen, Flächen,
-   Kerning). Offen: CFF2 (variable Schriften), Shaping (GSUB, Ligaturen).
+   Kerning). ✅ Shaping über GSUB (`shape()`: Ligaturen, Kontext-Regeln,
+   Mehrfach-Ersetzungen, Lookup-Flags mit GDEF; bei 218 Schriften Glyph für
+   Glyph wie HarfBuzz, sofern die Schrift kein `morx` hat und keine
+   Normalisierung nötig ist). Offen: CFF2 (variable Schriften), Unicode-
+   Normalisierung und Umordnung für komplexe Schriften.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

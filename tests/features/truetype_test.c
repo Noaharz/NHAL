@@ -2,7 +2,8 @@
  * text.truetype: Der Test baut sich eine kleine TrueType-Datei selbst
  * (Quadrat, Kreis nur aus Kontrollpunkten, zusammengesetzte Glyphe mit
  * Skalierung, Kerning, cmap Format 4 bzw. 12), dazu eine Fassung mit GPOS und
- * eine OpenType-Schrift mit CFF-Umrissen, und prüft Maße, Rasterung
+ * eine OpenType-Schrift mit CFF-Umrissen und eine mit GSUB/GDEF (Ligatur,
+ * verketteter Kontext, Mehrfach-Ersetzung, Extension, Lookup-Flag), und prüft Maße, Rasterung
  * (exakte Abdeckung, Kantenglättung bei halben Pixeln), Atlas und Fehler.
  * Kaputte Dateien (abgeschnitten, Bytes verfälscht) dürfen nur Fehler oder
  * leere Glyphen liefern.
@@ -198,7 +199,86 @@ static size_t put_gpos(size_t at) {
     return p1 + 32 - at;
 }
 
-enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4 };
+/* GSUB (Glyphen: A = 1, O = 2, C = 3), Sprachsystem 'latn':
+ *   L0 liga: Ligatur (1, 3) → 2          L1 calt: Kontext – 3 vor 2 → L2
+ *   L2 (nur verschachtelt): 3 → 1         L3 ccmp: Mehrfach 2 → (1, 1)
+ *   L4 ss01: Extension → einfach 1 → 3   L5 dlig: Ligatur (1, 3) → 3, Marks überspringen
+ * GDEF: 1 und 3 Basis, 2 Mark. */
+static size_t lookup_head(size_t lk, uint32_t type, uint32_t flag) {
+    w16(lk, type), w16(lk + 2, flag), w16(lk + 4, 1), w16(lk + 6, 8);
+    return lk + 8;
+}
+
+static void coverage1(size_t at, uint32_t glyph) { w16(at, 1), w16(at + 2, 1), w16(at + 4, glyph); }
+
+static size_t put_ligature(size_t st, uint32_t lig) {
+    w16(st, 1), w16(st + 2, 8), w16(st + 4, 1), w16(st + 6, 14);
+    coverage1(st + 8, 1);
+    w16(st + 14, 1), w16(st + 16, 4);
+    w16(st + 18, lig), w16(st + 20, 2), w16(st + 22, 3);
+    return st + 24;
+}
+
+static size_t put_gsub(size_t at) {
+    const size_t sl = at + 10, fl = sl + 28, ll = fl + 62;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(sl, 1), memcpy(&g_font[sl + 2], "latn", 4), w16(sl + 6, 8);
+    w16(sl + 8, 4), w16(sl + 10, 0);                 /* Script: Standard-Sprachsystem */
+    w16(sl + 12, 0), w16(sl + 14, 0xFFFF), w16(sl + 16, 5);
+    for (uint32_t k = 0; k < 5; ++k) w16(sl + 18 + 2 * k, k);
+    static const char* tags[5] = { "calt", "ccmp", "dlig", "liga", "ss01" };
+    static const uint32_t feature_lookup[5] = { 1, 3, 5, 0, 4 };
+    w16(fl, 5);
+    for (uint32_t k = 0; k < 5; ++k) {
+        memcpy(&g_font[fl + 2 + 6 * k], tags[k], 4);
+        w16(fl + 6 + 6 * k, 32 + 6 * k);
+        w16(fl + 32 + 6 * k + 2, 1), w16(fl + 32 + 6 * k + 4, feature_lookup[k]);
+    }
+    w16(ll, 6);
+    size_t p = ll + 14;
+    /* L0 */
+    w16(ll + 2, (uint32_t)(p - ll));
+    p = put_ligature(lookup_head(p, 4, 0), 2);
+    /* L1: verkettet, Format 3 */
+    w16(ll + 4, (uint32_t)(p - ll));
+    size_t st = lookup_head(p, 6, 0);
+    w16(st, 3), w16(st + 2, 0), w16(st + 4, 1), w16(st + 6, 18), w16(st + 8, 1), w16(st + 10, 24);
+    w16(st + 12, 1), w16(st + 14, 0), w16(st + 16, 2);
+    coverage1(st + 18, 3), coverage1(st + 24, 2);
+    p = st + 30;
+    /* L2: einfach, Format 1 (Delta −2) */
+    w16(ll + 6, (uint32_t)(p - ll));
+    st = lookup_head(p, 1, 0);
+    w16(st, 1), w16(st + 2, 6), w16(st + 4, (uint16_t)-2);
+    coverage1(st + 6, 3);
+    p = st + 12;
+    /* L3: mehrfach */
+    w16(ll + 8, (uint32_t)(p - ll));
+    st = lookup_head(p, 2, 0);
+    w16(st, 1), w16(st + 2, 8), w16(st + 4, 1), w16(st + 6, 14);
+    coverage1(st + 8, 2);
+    w16(st + 14, 2), w16(st + 16, 1), w16(st + 18, 1);
+    p = st + 20;
+    /* L4: Extension → einfach, Format 2 */
+    w16(ll + 10, (uint32_t)(p - ll));
+    st = lookup_head(p, 7, 0);
+    w16(st, 1), w16(st + 2, 1), w32(st + 4, 8);
+    w16(st + 8, 2), w16(st + 10, 8), w16(st + 12, 1), w16(st + 14, 3);
+    coverage1(st + 16, 1);
+    p = st + 22;
+    /* L5: Ligatur, Marks überspringen */
+    w16(ll + 12, (uint32_t)(p - ll));
+    p = put_ligature(lookup_head(p, 4, 8), 3);
+    return p - at;
+}
+
+static size_t put_gdef(size_t at) {
+    w16(at, 1), w16(at + 4, 12);
+    w16(at + 12, 1), w16(at + 14, 1), w16(at + 16, 3), w16(at + 18, 1), w16(at + 20, 3), w16(at + 22, 1);
+    return 24;
+}
+
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8 };
 
 static size_t build(int kind) {
     memset(g_font, 0, sizeof g_font);
@@ -245,6 +325,14 @@ static size_t build(int kind) {
     if (kind & FONT_GPOS) {
         table* x = &t[nt++];
         x->tag = "GPOS", x->at = p, x->len = put_gpos(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
+    if (kind & FONT_GSUB) {
+        table* x = &t[nt++];
+        x->tag = "GSUB", x->at = p, x->len = put_gsub(p);
+        p += (x->len + 3) & ~(size_t)3;
+        x = &t[nt++];
+        x->tag = "GDEF", x->at = p, x->len = put_gdef(p);
         p += (x->len + 3) & ~(size_t)3;
     }
     /* head */
@@ -429,6 +517,61 @@ static void gpos_and_cff(void) {
            144.0 * 5.0 / 6.0, diff);
 }
 
+/* Formen mit gewählten Features; prüft Glyphen und Cluster. */
+static bool shaped(const nhal_ttf_font* f, const char* text, const char* feature, const uint32_t* want_g,
+                   const uint32_t* want_c, uint32_t want_n) {
+    uint32_t cps[16], g[16], c[16], n = 0, count = 0;
+    for (; text[count]; ++count) cps[count] = (unsigned char)text[count];
+    uint32_t tag = 0;
+    if (feature) tag = NHAL_TTF_TAG(feature[0], feature[1], feature[2], feature[3]);
+    const nhal_ttf_shape_desc d = { sizeof d, 0, 0, &tag, 1 };
+    if (T->shape(f, cps, count, feature ? &d : NULL, g, c, 16, &n).code != NHAL_OK || n != want_n) return false;
+    for (uint32_t i = 0; i < n; ++i)
+        if (g[i] != want_g[i] || c[i] != want_c[i]) return false;
+    return true;
+}
+
+static void gsub(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_GSUB);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    static const uint32_t g2[1] = { 2 }, c0[4] = { 0, 0, 2, 2 }, g12[2] = { 1, 2 }, c01[3] = { 0, 1, 1 },
+                          g123[3] = { 1, 2, 3 }, c012[3] = { 0, 1, 2 }, g32[2] = { 3, 2 }, g33[2] = { 3, 3 },
+                          g11[2] = { 1, 1 }, g1111[4] = { 1, 1, 1, 1 }, g111[3] = { 1, 1, 1 }, g132[3] = { 1, 3, 2 };
+    CHECK(shaped(f, "AC", "liga", g2, c0, 1));          /* Ligatur, Cluster 0 */
+    CHECK(shaped(f, "AAC", "liga", g12, c012, 2));      /* erst ab der zweiten A */
+    CHECK(shaped(f, "AOC", "liga", g123, c012, 3));     /* Mark dazwischen: ohne Flag keine Ligatur */
+    CHECK(shaped(f, "AOC", "dlig", g32, c012, 2));      /* mit Flag: Mark übersprungen, bleibt stehen */
+    CHECK(shaped(f, "CO", "calt", g12, c012, 2));       /* Kontext: C vor O → A */
+    CHECK(shaped(f, "CC", "calt", g33, c012, 2));
+    CHECK(shaped(f, "O", "ccmp", g11, c0, 2));          /* Mehrfach: beide aus Zeichen 0 */
+    CHECK(shaped(f, "AC", "ss01", g33, c012, 2));       /* Extension */
+    CHECK(shaped(f, "ACO", NULL, g1111, c0, 4));        /* Standard: liga, calt, ccmp nacheinander */
+    CHECK(shaped(f, "CO", NULL, g111, c01, 3));
+    uint32_t cps[3] = { 'O', 'O', 'O' }, g[8], n = 99;
+    CHECK(T->shape(f, cps, 3, NULL, g, NULL, 5, &n).code == NHAL_ERR_OUT_OF_MEMORY); /* 6 Glyphen nötig */
+    CHECK(T->shape(f, cps, 3, NULL, g, NULL, 2, &n).code == NHAL_ERR_OUT_OF_MEMORY && n == 0);
+    CHECK(T->shape(f, cps, 3, NULL, NULL, NULL, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(T->shape(NULL, cps, 3, NULL, g, NULL, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    const nhal_ttf_shape_desc bad = { 0, 0, 0, NULL, 0 };
+    CHECK(T->shape(f, cps, 3, &bad, g, NULL, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(T->shape(f, cps, 0, NULL, NULL, NULL, 0, &n));
+    CHECK(n == 0);
+    const nhal_ttf_shape_desc cyrl = { sizeof cyrl, NHAL_TTF_TAG('c', 'y', 'r', 'l'), 0, NULL, 0 };
+    CHECK_OK(T->shape(f, cps, 1, &cyrl, g, NULL, 8, &n)); /* fehlt: erstes Sprachsystem */
+    CHECK(n == 2);
+    T->destroy(f);
+    g_size = build(FONT_TT); /* ohne GSUB: nur cmap */
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (f) {
+        CHECK(shaped(f, "ACO", NULL, g132, c012, 3));
+        T->destroy(f);
+    }
+    printf("truetype_test: GSUB – Ligatur, Kontext, Mehrfach, Extension, Mark-Flag, Standard-Features\n");
+}
+
 static void broken(void) {
     nhal_ttf_font* f = NULL;
     CHECK(T->load(NULL, 0, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f);
@@ -447,9 +590,9 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[3] = { FONT_TT, FONT_GPOS, FONT_CFF };
-    for (int round = 0; round < 3000; ++round) {
-        g_size = build(kinds[round % 3]);
+    static const int kinds[4] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB };
+    for (int round = 0; round < 4000; ++round) {
+        g_size = build(kinds[round % 4]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -469,11 +612,14 @@ static void broken(void) {
         }
         (void)T->glyph_index(f, 'A');
         (void)T->glyph_index(f, 0x1F600);
+        static const uint32_t text[6] = { 'A', 'C', 'O', 'C', 'O', 'A' };
+        uint32_t sg[32], sc[32], sn = 0;
+        if (T->struct_size >= sizeof *T) (void)T->shape(f, text, 6, NULL, sg, sc, 32, &sn);
         T->destroy(f);
         f = NULL;
     }
     CHECK(loaded > 100);
-    printf("truetype_test: 3000 verfälschte Dateien, %d davon geladen und gerastert\n", loaded);
+    printf("truetype_test: 4000 verfälschte Dateien, %d davon geladen und gerastert\n", loaded);
 }
 
 static void real_font(void) {
@@ -522,6 +668,20 @@ static void real_font(void) {
     const uint32_t ga = T->glyph_index(f, 'A'), gv = T->glyph_index(f, 'V');
     printf("truetype_test: echte Schrift – %u Zeichen, Zeile %u px, Atlas %u Zeilen, Kerning A/V %.2f px\n",
            br.glyph_count, br.line_height, br.used_height, T->kerning(f, ga, gv, T->scale_for_pixel_height(f, 32.0f)));
+    const char* text = getenv("NHAL_TTF_SHAPE"); /* Glyphen nach GSUB ausgeben (Abgleich mit anderen Shapern) */
+    if (text && T->struct_size >= sizeof *T) {
+        uint32_t cps[256], gl[512], cl[512], n = 0, count = 0;
+        for (const unsigned char* c = (const unsigned char*)text; *c && count < 256;) { /* UTF-8 */
+            uint32_t cp = *c++, extra = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
+            cp &= extra ? (0x3Fu >> extra) : 0x7Fu;
+            for (; extra && (*c & 0xC0) == 0x80; --extra) cp = cp << 6 | (*c++ & 0x3Fu);
+            cps[count++] = cp;
+        }
+        CHECK_OK(T->shape(f, cps, count, NULL, gl, cl, 512, &n));
+        printf("truetype_test: shape");
+        for (uint32_t i = 0; i < n; ++i) printf(" %u=%u", gl[i], cl[i]);
+        printf("\n");
+    }
     const char* out = getenv("NHAL_TTF_DUMP");
     FILE* d = out ? fopen(out, "wb") : NULL;
     if (d) {
@@ -543,6 +703,7 @@ int main(void) {
     if (!T) return check_report("truetype_test");
     synthetic();
     gpos_and_cff();
+    if (T->struct_size >= sizeof *T) gsub();
     broken();
     real_font();
     nhal_shutdown(ctx);

@@ -24,6 +24,19 @@
  *   - Kein libm, keine globalen Zustände; Schriften sind nach load() nur
  *     lesend und dürfen von mehreren Threads gleichzeitig benutzt werden.
  *
+ * shape() (neu, hinten an der Tabelle; vorher struct_size prüfen) macht aus
+ * Zeichen Glyphen und wendet die Ersetzungen aus 'GSUB' an: einfache,
+ * mehrfache, alternative (die erste), Ligaturen und Kontext-Regeln (auch
+ * verkettet, alle drei Formate, Extension-Lookups); Lookup-Flags mit den
+ * Glyphenklassen aus 'GDEF' (Basis, Ligatur, Mark, Mark-Klassen und
+ * Mark-Filter). Standard-Features: ccmp, locl, rlig, rclt, calt, clig, liga
+ * im Sprachsystem 'latn' (sonst DFLT, sonst das erste). Nicht unterstützt:
+ * Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften üblich), Unicode-
+ * Normalisierung und Umordnung für komplexe Schriften (Indisch, Arabisch
+ * ohne fertige Formen). clusters[k] ist der Index des Zeichens, aus dem
+ * Glyphe k entstand (bei Ligaturen das erste). Positionen kommen weiter aus
+ * glyph_info() und kerning().
+ *
  * bake() packt Zeichen in einen RGBA-Atlas (weiß, Alpha = Abdeckung) und
  * füllt nhal_gfx2d_glyph – passend für gfx2d.batch font_create() und damit
  * auch für ui.basic set_font().
@@ -68,6 +81,17 @@ typedef struct nhal_ttf_bake_result {
     uint32_t used_height; /* belegte Zeilen im Atlas */
 } nhal_ttf_bake_result;
 
+#define NHAL_TTF_TAG(a, b, c, d) \
+    (((uint32_t)(uint8_t)(a) << 24) | ((uint32_t)(uint8_t)(b) << 16) | ((uint32_t)(uint8_t)(c) << 8) | (uint32_t)(uint8_t)(d))
+
+typedef struct nhal_ttf_shape_desc {
+    uint32_t struct_size;
+    uint32_t script;          /* NHAL_TTF_TAG('l','a','t','n'); 0 = 'latn' */
+    uint32_t language;        /* 0 = Standard-Sprachsystem der Schrift */
+    const uint32_t* features; /* NULL = Standard (siehe oben); sonst genau diese */
+    uint32_t feature_count;
+} nhal_ttf_shape_desc;
+
 typedef struct nhal_text_truetype_v1 {
     uint32_t struct_size;
     nhal_status (*load)(const void* data, size_t size, nhal_ttf_font** out);
@@ -87,6 +111,13 @@ typedef struct nhal_text_truetype_v1 {
                              uint32_t height, uint32_t stride);
     /* Atlas packen; NHAL_ERR_OUT_OF_MEMORY, wenn Atlas oder glyphs nicht reichen. */
     nhal_status (*bake)(const nhal_ttf_font* font, const nhal_ttf_bake_desc* desc, nhal_ttf_bake_result* out);
+
+    /* Shaping (neu): count Zeichen → *glyph_count Glyphen (höchstens capacity;
+     * capacity ≥ count). desc und clusters dürfen NULL sein.
+     * NHAL_ERR_OUT_OF_MEMORY, wenn Mehrfach-Ersetzungen nicht hineinpassen. */
+    nhal_status (*shape)(const nhal_ttf_font* font, const uint32_t* codepoints, uint32_t count,
+                         const nhal_ttf_shape_desc* desc, uint32_t* glyphs, uint32_t* clusters, uint32_t capacity,
+                         uint32_t* glyph_count);
 } nhal_text_truetype_v1;
 
 static inline const nhal_text_truetype_v1* nhal_get_text_truetype_v1(const nhal_context* ctx) {
