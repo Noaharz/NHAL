@@ -1,9 +1,15 @@
 /*
  * compute.tensor_gpu – plattformunabhängig auf der Tabelle von gfx.device.
  *
- * Ein Shader-Modul mit sieben Einstiegspunkten; jede Rechenart ist ein
- * Compute-Pass mit einem Thread je Ergebniswert (softmax und sum_last: je
- * Zeile). Bindungen: Slot 0 = a, Slot 1 = b (sonst ein kleiner Platzhalter),
+ * Ein Shader-Modul mit einem Einstiegspunkt je Rechenart; jede ist ein
+ * Compute-Pass mit einem Thread je Ergebniswert (softmax, layer_norm,
+ * sum_last und max_last: je Zeile). tanh und gelu klemmen das Argument von
+ * tanh auf ±15 (dort ist es in float schon ±1; manche GPUs liefern sonst NaN). matmul rechnet in Kacheln: eine Gruppe (64 Threads) je 8×8-Block
+ * von out; Stücke von a und b (8×8) laden die Threads gemeinsam in den
+ * Gruppenspeicher. Jeder Thread summiert seinen Wert weiter über q
+ * aufsteigend – dieselbe Reihenfolge wie ohne Kacheln. Die Kachel ergibt sich
+ * aus der Gruppen-ID (nb = Kacheln je Zeile), damit die Barrieren in
+ * gleichförmigem Kontrollfluss liegen. Bindungen: Slot 0 = a, Slot 1 = b (sonst ein kleiner Platzhalter),
  * Slot 2 = Ziel; Größen und Faktor als Push-Konstanten (32 Bytes).
  * Große Tensoren verteilen sich über zwei Dispatch-Achsen (höchstens 65535
  * Gruppen je Achse): Index = y · stride + x.
@@ -15,8 +21,11 @@
 
 #define WG 64u
 
-enum { OP_MATMUL, OP_ADD, OP_MUL, OP_SCALE, OP_RELU, OP_SOFTMAX, OP_SUM, OP_COUNT };
-static const char* const k_entries[OP_COUNT] = { "t_matmul", "t_add", "t_mul", "t_scale", "t_relu", "t_softmax", "t_sum" };
+enum { OP_MATMUL, OP_ADD, OP_MUL, OP_SCALE, OP_RELU, OP_SOFTMAX, OP_SUM, OP_SUB, OP_DIV, OP_SIGMOID, OP_TANH, OP_GELU,
+       OP_LNORM, OP_MAX, OP_TRANSPOSE, OP_COUNT };
+static const char* const k_entries[OP_COUNT] = { "t_matmul", "t_add",  "t_mul",  "t_scale", "t_relu",
+                                                 "t_softmax", "t_sum", "t_sub",  "t_div",   "t_sigmoid",
+                                                 "t_tanh",   "t_gelu", "t_lnorm", "t_max",  "t_transpose" };
 
 /* Push-Konstanten (32 Bytes, gleiche Reihenfolge in allen Sprachen). */
 typedef struct params {
@@ -26,19 +35,28 @@ typedef struct params {
 
 /* ── Shader ────────────────────────────────────────────────────────────── */
 
-static const char* k_msl =
+static const char* const k_msl[2] = {
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct P { uint total, m, n, k, flags, nb, stride; float f; };\n"
     "#define ARGS device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* o [[buffer(2)]], "
     "constant P& p [[buffer(30)]], uint2 gid [[thread_position_in_grid]]\n"
     "#define IDX uint i = gid.y * p.stride + gid.x; if (i >= p.total) return;\n"
-    "kernel void t_matmul(ARGS) { IDX uint r = i / p.n, c = i % p.n; float s = 0.0;\n"
-    "    for (uint q = 0; q < p.k; ++q) {\n"
-    "        float x = (p.flags & 1u) ? a[q * p.m + r] : a[r * p.k + q];\n"
-    "        float y = (p.flags & 2u) ? b[c * p.k + q] : b[q * p.n + c];\n"
-    "        s += x * y; }\n"
-    "    o[i] = s; }\n"
+    "kernel void t_matmul(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]],\n"
+    "                     device float* o [[buffer(2)]], constant P& p [[buffer(30)]],\n"
+    "                     uint2 wg [[threadgroup_position_in_grid]], uint l [[thread_index_in_threadgroup]]) {\n"
+    "    threadgroup float As[64]; threadgroup float Bs[64];\n"
+    "    uint g = wg.y * (p.stride / 64u) + wg.x; if (g * 64u >= p.total) return;\n"
+    "    uint lr = l / 8u, lc = l % 8u, r = (g / p.nb) * 8u + lr, c = (g % p.nb) * 8u + lc; float s = 0.0;\n"
+    "    for (uint t = 0; t < p.k; t += 8u) {\n"
+    "        uint qa = t + lc, qb = t + lr;\n"
+    "        As[l] = (r < p.m && qa < p.k) ? ((p.flags & 1u) ? a[qa * p.m + r] : a[r * p.k + qa]) : 0.0;\n"
+    "        Bs[l] = (c < p.n && qb < p.k) ? ((p.flags & 2u) ? b[c * p.k + qb] : b[qb * p.n + c]) : 0.0;\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "        uint e = min(8u, p.k - t);\n"
+    "        for (uint q = 0; q < e; ++q) s += As[lr * 8u + q] * Bs[q * 8u + lc];\n"
+    "        threadgroup_barrier(mem_flags::mem_threadgroup); }\n"
+    "    if (r < p.m && c < p.n) o[r * p.n + c] = s; }\n"
     "kernel void t_add(ARGS) { IDX o[i] = a[i] + b[i % p.nb]; }\n"
     "kernel void t_mul(ARGS) { IDX o[i] = a[i] * b[i % p.nb]; }\n"
     "kernel void t_scale(ARGS) { IDX o[i] = a[i] * p.f; }\n"
@@ -46,25 +64,48 @@ static const char* k_msl =
     "kernel void t_softmax(ARGS) { IDX uint base = i * p.k; float mx = a[base];\n"
     "    for (uint q = 1; q < p.k; ++q) mx = max(mx, a[base + q]);\n"
     "    float s = 0.0; for (uint q = 0; q < p.k; ++q) { float e = exp(a[base + q] - mx); o[base + q] = e; s += e; }\n"
-    "    for (uint q = 0; q < p.k; ++q) o[base + q] = o[base + q] / s; }\n"
+    "    for (uint q = 0; q < p.k; ++q) o[base + q] = o[base + q] / s; }\n",
     "kernel void t_sum(ARGS) { IDX uint base = i * p.k; float s = 0.0;\n"
-    "    for (uint q = 0; q < p.k; ++q) s += a[base + q]; o[i] = s; }\n";
+    "    for (uint q = 0; q < p.k; ++q) s += a[base + q]; o[i] = s; }\n"
+    "kernel void t_sub(ARGS) { IDX o[i] = a[i] - b[i % p.nb]; }\n"
+    "kernel void t_div(ARGS) { IDX o[i] = a[i] / b[i % p.nb]; }\n"
+    "kernel void t_sigmoid(ARGS) { IDX o[i] = 1.0 / (1.0 + precise::exp(-a[i])); }\n"
+    "kernel void t_tanh(ARGS) { IDX o[i] = precise::tanh(clamp(a[i], -15.0f, 15.0f)); }\n"
+    "kernel void t_gelu(ARGS) { IDX float x = a[i];\n"
+    "    o[i] = x / (1.0 + precise::exp(clamp(-1.5957691216f * (x + 0.044715f * x * x * x), -80.0f, 80.0f))); }\n"
+    "kernel void t_lnorm(ARGS) { IDX uint base = i * p.k; float s = 0.0;\n"
+    "    for (uint q = 0; q < p.k; ++q) s += a[base + q]; float mean = s / float(p.k); float v = 0.0;\n"
+    "    for (uint q = 0; q < p.k; ++q) { float d = a[base + q] - mean; v += d * d; }\n"
+    "    float inv = 1.0 / precise::sqrt(v / float(p.k) + p.f);\n"
+    "    for (uint q = 0; q < p.k; ++q) o[base + q] = (a[base + q] - mean) * inv; }\n"
+    "kernel void t_max(ARGS) { IDX uint base = i * p.k; float s = a[base];\n"
+    "    for (uint q = 1; q < p.k; ++q) s = max(s, a[base + q]); o[i] = s; }\n"
+    "kernel void t_transpose(ARGS) { IDX o[i] = a[(i % p.m) * p.n + i / p.m]; }\n"
+};
 
-static const char* k_wgsl =
+static const char* const k_wgsl[2] = {
     "struct P { total: u32, m: u32, n: u32, k: u32, flags: u32, nb: u32, stride: u32, f: f32 };\n"
     "@group(0) @binding(0) var<storage, read> a: array<f32>;\n"
     "@group(0) @binding(1) var<storage, read> b: array<f32>;\n"
     "@group(0) @binding(2) var<storage, read_write> o: array<f32>;\n"
     "@group(3) @binding(0) var<uniform> p: P;\n"
     "fn idx(g: vec3<u32>) -> u32 { return g.y * p.stride + g.x; }\n"
-    "@compute @workgroup_size(64) fn t_matmul(@builtin(global_invocation_id) g: vec3<u32>) {\n"
-    "    let i = idx(g); if (i >= p.total) { return; }\n"
-    "    let r = i / p.n; let c = i % p.n; var s = 0.0;\n"
-    "    for (var q = 0u; q < p.k; q++) {\n"
-    "        var x = a[r * p.k + q]; if ((p.flags & 1u) != 0u) { x = a[q * p.m + r]; }\n"
-    "        var y = b[q * p.n + c]; if ((p.flags & 2u) != 0u) { y = b[c * p.k + q]; }\n"
-    "        s += x * y; }\n"
-    "    o[i] = s; }\n"
+    "var<workgroup> As: array<f32, 64>;\n"
+    "var<workgroup> Bs: array<f32, 64>;\n"
+    "@compute @workgroup_size(64) fn t_matmul(@builtin(workgroup_id) wg: vec3<u32>,\n"
+    "                                         @builtin(local_invocation_index) l: u32) {\n"
+    "    let g = wg.y * (p.stride / 64u) + wg.x; if (g * 64u >= p.total) { return; }\n"
+    "    let lr = l / 8u; let lc = l % 8u; let r = (g / p.nb) * 8u + lr; let c = (g % p.nb) * 8u + lc; var s = 0.0;\n"
+    "    for (var t = 0u; t < p.k; t += 8u) {\n"
+    "        let qa = t + lc; let qb = t + lr;\n"
+    "        var x = 0.0; if (r < p.m && qa < p.k) { if ((p.flags & 1u) != 0u) { x = a[qa * p.m + r]; } else { x = a[r * p.k + qa]; } }\n"
+    "        var y = 0.0; if (c < p.n && qb < p.k) { if ((p.flags & 2u) != 0u) { y = b[c * p.k + qb]; } else { y = b[qb * p.n + c]; } }\n"
+    "        As[l] = x; Bs[l] = y;\n"
+    "        workgroupBarrier();\n"
+    "        let e = min(8u, p.k - t);\n"
+    "        for (var q = 0u; q < e; q++) { s += As[lr * 8u + q] * Bs[q * 8u + lc]; }\n"
+    "        workgroupBarrier(); }\n"
+    "    if (r < p.m && c < p.n) { o[r * p.n + c] = s; } }\n"
     "@compute @workgroup_size(64) fn t_add(@builtin(global_invocation_id) g: vec3<u32>) {\n"
     "    let i = idx(g); if (i >= p.total) { return; } o[i] = a[i] + b[i % p.nb]; }\n"
     "@compute @workgroup_size(64) fn t_mul(@builtin(global_invocation_id) g: vec3<u32>) {\n"
@@ -78,24 +119,57 @@ static const char* k_wgsl =
     "    let base = i * p.k; var mx = a[base];\n"
     "    for (var q = 1u; q < p.k; q++) { mx = max(mx, a[base + q]); }\n"
     "    var s = 0.0; for (var q = 0u; q < p.k; q++) { let e = exp(a[base + q] - mx); o[base + q] = e; s += e; }\n"
-    "    for (var q = 0u; q < p.k; q++) { o[base + q] = o[base + q] / s; } }\n"
+    "    for (var q = 0u; q < p.k; q++) { o[base + q] = o[base + q] / s; } }\n",
     "@compute @workgroup_size(64) fn t_sum(@builtin(global_invocation_id) g: vec3<u32>) {\n"
     "    let i = idx(g); if (i >= p.total) { return; }\n"
-    "    let base = i * p.k; var s = 0.0; for (var q = 0u; q < p.k; q++) { s += a[base + q]; } o[i] = s; }\n";
+    "    let base = i * p.k; var s = 0.0; for (var q = 0u; q < p.k; q++) { s += a[base + q]; } o[i] = s; }\n"
+    "@compute @workgroup_size(64) fn t_sub(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } o[i] = a[i] - b[i % p.nb]; }\n"
+    "@compute @workgroup_size(64) fn t_div(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } o[i] = a[i] / b[i % p.nb]; }\n"
+    "@compute @workgroup_size(64) fn t_sigmoid(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } o[i] = 1.0 / (1.0 + exp(-a[i])); }\n"
+    "@compute @workgroup_size(64) fn t_tanh(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } o[i] = tanh(clamp(a[i], -15.0, 15.0)); }\n"
+    "@compute @workgroup_size(64) fn t_gelu(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } let x = a[i];\n"
+    "    o[i] = x / (1.0 + exp(clamp(-1.5957691216 * (x + 0.044715 * x * x * x), -80.0, 80.0))); }\n"
+    "@compute @workgroup_size(64) fn t_lnorm(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; }\n"
+    "    let base = i * p.k; var s = 0.0; for (var q = 0u; q < p.k; q++) { s += a[base + q]; }\n"
+    "    let mean = s / f32(p.k); var v = 0.0;\n"
+    "    for (var q = 0u; q < p.k; q++) { let d = a[base + q] - mean; v += d * d; }\n"
+    "    let inv = 1.0 / sqrt(v / f32(p.k) + p.f);\n"
+    "    for (var q = 0u; q < p.k; q++) { o[base + q] = (a[base + q] - mean) * inv; } }\n"
+    "@compute @workgroup_size(64) fn t_max(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; }\n"
+    "    let base = i * p.k; var s = a[base]; for (var q = 1u; q < p.k; q++) { s = max(s, a[base + q]); } o[i] = s; }\n"
+    "@compute @workgroup_size(64) fn t_transpose(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+    "    let i = idx(g); if (i >= p.total) { return; } o[i] = a[(i % p.m) * p.n + i / p.m]; }\n"
+};
 
-static const char* k_hlsl =
+static const char* const k_hlsl[2] = {
     "StructuredBuffer<float> a : register(t0, space0);\n"
     "StructuredBuffer<float> b : register(t1, space0);\n"
     "RWStructuredBuffer<float> o : register(u2, space0);\n"
     "cbuffer P : register(b0, space3) { uint total, m, n, k, flags, nb, stride; float f; };\n"
     "#define KERNEL(name) [numthreads(NHAL_WORKGROUP_SIZE)] void name(uint3 g : SV_DispatchThreadID)\n"
     "#define IDX uint i = g.y * stride + g.x; if (i >= total) return;\n"
-    "KERNEL(t_matmul) { IDX uint r = i / n, c = i % n; float s = 0.0;\n"
-    "    for (uint q = 0; q < k; ++q) {\n"
-    "        float x = (flags & 1u) ? a[q * m + r] : a[r * k + q];\n"
-    "        float y = (flags & 2u) ? b[c * k + q] : b[q * n + c];\n"
-    "        s += x * y; }\n"
-    "    o[i] = s; }\n"
+    "groupshared float As[64]; groupshared float Bs[64];\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void t_matmul(uint3 wg : SV_GroupID, uint l : SV_GroupIndex) {\n"
+    "    uint g = wg.y * (stride / 64u) + wg.x; if (g * 64u >= total) return;\n"
+    "    uint lr = l / 8u, lc = l % 8u, r = (g / nb) * 8u + lr, c = (g % nb) * 8u + lc; float s = 0.0;\n"
+    "    for (uint t = 0; t < k; t += 8u) {\n"
+    "        uint qa = t + lc, qb = t + lr;\n"
+    "        float x = 0.0, y = 0.0;\n"
+    "        if (r < m && qa < k) x = (flags & 1u) ? a[qa * m + r] : a[r * k + qa];\n"
+    "        if (c < n && qb < k) y = (flags & 2u) ? b[c * k + qb] : b[qb * n + c];\n"
+    "        As[l] = x; Bs[l] = y;\n"
+    "        GroupMemoryBarrierWithGroupSync();\n"
+    "        uint e = min(8u, k - t);\n"
+    "        for (uint q = 0; q < e; ++q) s += As[lr * 8u + q] * Bs[q * 8u + lc];\n"
+    "        GroupMemoryBarrierWithGroupSync(); }\n"
+    "    if (r < m && c < n) o[r * n + c] = s; }\n"
     "KERNEL(t_add) { IDX o[i] = a[i] + b[i % nb]; }\n"
     "KERNEL(t_mul) { IDX o[i] = a[i] * b[i % nb]; }\n"
     "KERNEL(t_scale) { IDX o[i] = a[i] * f; }\n"
@@ -103,22 +177,45 @@ static const char* k_hlsl =
     "KERNEL(t_softmax) { IDX uint base = i * k; float mx = a[base];\n"
     "    for (uint q = 1; q < k; ++q) mx = max(mx, a[base + q]);\n"
     "    float s = 0.0; for (uint q2 = 0; q2 < k; ++q2) { float e = exp(a[base + q2] - mx); o[base + q2] = e; s += e; }\n"
-    "    for (uint q3 = 0; q3 < k; ++q3) o[base + q3] = o[base + q3] / s; }\n"
+    "    for (uint q3 = 0; q3 < k; ++q3) o[base + q3] = o[base + q3] / s; }\n",
     "KERNEL(t_sum) { IDX uint base = i * k; float s = 0.0;\n"
-    "    for (uint q = 0; q < k; ++q) s += a[base + q]; o[i] = s; }\n";
+    "    for (uint q = 0; q < k; ++q) s += a[base + q]; o[i] = s; }\n"
+    "KERNEL(t_sub) { IDX o[i] = a[i] - b[i % nb]; }\n"
+    "KERNEL(t_div) { IDX o[i] = a[i] / b[i % nb]; }\n"
+    "KERNEL(t_sigmoid) { IDX o[i] = 1.0 / (1.0 + exp(-a[i])); }\n"
+    "KERNEL(t_tanh) { IDX o[i] = tanh(clamp(a[i], -15.0, 15.0)); }\n"
+    "KERNEL(t_gelu) { IDX float x = a[i];\n"
+    "    o[i] = x / (1.0 + exp(clamp(-1.5957691216 * (x + 0.044715 * x * x * x), -80.0, 80.0))); }\n"
+    "KERNEL(t_lnorm) { IDX uint base = i * k; float s = 0.0;\n"
+    "    for (uint q = 0; q < k; ++q) s += a[base + q]; float mean = s / (float)k; float v = 0.0;\n"
+    "    for (uint q2 = 0; q2 < k; ++q2) { float d = a[base + q2] - mean; v += d * d; }\n"
+    "    float inv = 1.0 / sqrt(v / (float)k + f);\n"
+    "    for (uint q3 = 0; q3 < k; ++q3) o[base + q3] = (a[base + q3] - mean) * inv; }\n"
+    "KERNEL(t_max) { IDX uint base = i * k; float s = a[base];\n"
+    "    for (uint q = 1; q < k; ++q) s = max(s, a[base + q]); o[i] = s; }\n"
+    "KERNEL(t_transpose) { IDX o[i] = a[(i % m) * n + i / m]; }\n"
+};
 
-static const char* k_glsl =
+static const char* const k_glsl[2] = {
     "layout(set = 0, binding = 0) readonly buffer A { float a[]; };\n"
     "layout(set = 0, binding = 1) readonly buffer B { float b[]; };\n"
     "layout(set = 0, binding = 2) buffer O { float o[]; };\n"
     "layout(push_constant) uniform P { uint total, m, n, k, flags, nb, stride; float f; } p;\n"
     "uint idx() { return gl_GlobalInvocationID.y * p.stride + gl_GlobalInvocationID.x; }\n"
-    "void t_matmul() { uint i = idx(); if (i >= p.total) return; uint r = i / p.n, c = i % p.n; float s = 0.0;\n"
-    "    for (uint q = 0u; q < p.k; ++q) {\n"
-    "        float x = (p.flags & 1u) != 0u ? a[q * p.m + r] : a[r * p.k + q];\n"
-    "        float y = (p.flags & 2u) != 0u ? b[c * p.k + q] : b[q * p.n + c];\n"
-    "        s += x * y; }\n"
-    "    o[i] = s; }\n"
+    "shared float As[64]; shared float Bs[64];\n"
+    "void t_matmul() { uint g = gl_WorkGroupID.y * (p.stride / 64u) + gl_WorkGroupID.x; if (g * 64u >= p.total) return;\n"
+    "    uint l = gl_LocalInvocationIndex, lr = l / 8u, lc = l % 8u;\n"
+    "    uint r = (g / p.nb) * 8u + lr, c = (g % p.nb) * 8u + lc; float s = 0.0;\n"
+    "    for (uint t = 0u; t < p.k; t += 8u) {\n"
+    "        uint qa = t + lc, qb = t + lr; float x = 0.0, y = 0.0;\n"
+    "        if (r < p.m && qa < p.k) x = (p.flags & 1u) != 0u ? a[qa * p.m + r] : a[r * p.k + qa];\n"
+    "        if (c < p.n && qb < p.k) y = (p.flags & 2u) != 0u ? b[c * p.k + qb] : b[qb * p.n + c];\n"
+    "        As[l] = x; Bs[l] = y;\n"
+    "        barrier();\n"
+    "        uint e = min(8u, p.k - t);\n"
+    "        for (uint q = 0u; q < e; ++q) s += As[lr * 8u + q] * Bs[q * 8u + lc];\n"
+    "        barrier(); }\n"
+    "    if (r < p.m && c < p.n) o[r * p.n + c] = s; }\n"
     "void t_add() { uint i = idx(); if (i >= p.total) return; o[i] = a[i] + b[i % p.nb]; }\n"
     "void t_mul() { uint i = idx(); if (i >= p.total) return; o[i] = a[i] * b[i % p.nb]; }\n"
     "void t_scale() { uint i = idx(); if (i >= p.total) return; o[i] = a[i] * p.f; }\n"
@@ -126,14 +223,31 @@ static const char* k_glsl =
     "void t_softmax() { uint i = idx(); if (i >= p.total) return; uint base = i * p.k; float mx = a[base];\n"
     "    for (uint q = 1u; q < p.k; ++q) mx = max(mx, a[base + q]);\n"
     "    float s = 0.0; for (uint q = 0u; q < p.k; ++q) { float e = exp(a[base + q] - mx); o[base + q] = e; s += e; }\n"
-    "    for (uint q = 0u; q < p.k; ++q) o[base + q] = o[base + q] / s; }\n"
+    "    for (uint q = 0u; q < p.k; ++q) o[base + q] = o[base + q] / s; }\n",
     "void t_sum() { uint i = idx(); if (i >= p.total) return; uint base = i * p.k; float s = 0.0;\n"
-    "    for (uint q = 0u; q < p.k; ++q) s += a[base + q]; o[i] = s; }\n";
+    "    for (uint q = 0u; q < p.k; ++q) s += a[base + q]; o[i] = s; }\n"
+    "void t_sub() { uint i = idx(); if (i >= p.total) return; o[i] = a[i] - b[i % p.nb]; }\n"
+    "void t_div() { uint i = idx(); if (i >= p.total) return; o[i] = a[i] / b[i % p.nb]; }\n"
+    "void t_sigmoid() { uint i = idx(); if (i >= p.total) return; o[i] = 1.0 / (1.0 + exp(-a[i])); }\n"
+    "void t_tanh() { uint i = idx(); if (i >= p.total) return; o[i] = tanh(clamp(a[i], -15.0, 15.0)); }\n"
+    "void t_gelu() { uint i = idx(); if (i >= p.total) return; float x = a[i];\n"
+    "    o[i] = x / (1.0 + exp(clamp(-1.5957691216 * (x + 0.044715 * x * x * x), -80.0, 80.0))); }\n"
+    "void t_lnorm() { uint i = idx(); if (i >= p.total) return; uint base = i * p.k; float s = 0.0;\n"
+    "    for (uint q = 0u; q < p.k; ++q) s += a[base + q]; float mean = s / float(p.k); float v = 0.0;\n"
+    "    for (uint q = 0u; q < p.k; ++q) { float d = a[base + q] - mean; v += d * d; }\n"
+    "    float inv = 1.0 / sqrt(v / float(p.k) + p.f);\n"
+    "    for (uint q = 0u; q < p.k; ++q) o[base + q] = (a[base + q] - mean) * inv; }\n"
+    "void t_max() { uint i = idx(); if (i >= p.total) return; uint base = i * p.k; float s = a[base];\n"
+    "    for (uint q = 1u; q < p.k; ++q) s = max(s, a[base + q]); o[i] = s; }\n"
+    "void t_transpose() { uint i = idx(); if (i >= p.total) return; o[i] = a[(i % p.m) * p.n + i / p.m]; }\n"
+};
 
 /* ── Zustand ───────────────────────────────────────────────────────────── */
 
 struct nhal_tensor_gpu_context {
     const nhal_gfx_device_v2* G;
+    char* src[4]; /* zusammengesetzte Quelltexte (MSL, WGSL, HLSL, GLSL) */
+    size_t src_bytes[4];
     nhal_gfx_shader* shader;
     nhal_gfx_pipeline* pipelines[OP_COUNT];
     nhal_gfx_buffer* dummy;
@@ -169,6 +283,8 @@ static void ctx_destroy(nhal_tensor_gpu_context* c) {
     for (int i = 0; i < OP_COUNT; ++i) c->G->pipeline_destroy(c->pipelines[i]);
     c->G->shader_destroy(c->shader);
     c->G->buffer_destroy(c->dummy);
+    for (int i = 0; i < 4; ++i)
+        if (c->src[i]) g_alloc->free(g_alloc->user, c->src[i], c->src_bytes[i]);
     g_alloc->free(g_alloc->user, c, sizeof *c);
 }
 
@@ -182,7 +298,20 @@ static nhal_status ctx_create(const nhal_gfx_device_v2* G, nhal_tensor_gpu_conte
     if (!c) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Kontext");
     memset(c, 0, sizeof *c);
     c->G = G;
-    const nhal_gfx_shader_desc sd = { k_msl, k_wgsl, k_hlsl, NULL, 0, k_glsl };
+    /* Quelltexte stehen in zwei Teilen (ISO C garantiert nur 4095 Zeichen je Literal). */
+    const char* const* parts[4] = { k_msl, k_wgsl, k_hlsl, k_glsl };
+    for (int i = 0; i < 4; ++i) {
+        const size_t n0 = strlen(parts[i][0]), n1 = strlen(parts[i][1]);
+        c->src_bytes[i] = n0 + n1 + 1u;
+        c->src[i] = (char*)g_alloc->alloc(g_alloc->user, c->src_bytes[i], 1);
+        if (!c->src[i]) {
+            ctx_destroy(c);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Shader-Quelltexte");
+        }
+        memcpy(c->src[i], parts[i][0], n0);
+        memcpy(c->src[i] + n0, parts[i][1], n1 + 1u);
+    }
+    const nhal_gfx_shader_desc sd = { c->src[0], c->src[1], c->src[2], NULL, 0, c->src[3] };
     if ((s = G->shader_create(&sd, &c->shader)).code) {
         ctx_destroy(c);
         return s;
@@ -309,7 +438,9 @@ static nhal_status op_matmul(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd,
     const uint32_t kb = (flags & NHAL_TENSOR_TRANSPOSE_B) ? b->shape[1] : b->shape[0];
     const uint32_t n = (flags & NHAL_TENSOR_TRANSPOSE_B) ? b->shape[0] : b->shape[1];
     if (k != kb || out->shape[0] != m || out->shape[1] != n) return bad("Formen passen nicht zu out[M,N] = a[M,K] · b[K,N]");
-    const params p = { m * n, m, n, k, flags, 0, 0, 0.0f };
+    const uint32_t tiles_n = (n + 7u) / 8u, tiles = ((m + 7u) / 8u) * tiles_n;
+    if ((uint64_t)tiles * WG > 0xFFFFFFFFull) return bad("matmul zu groß");
+    const params p = { tiles * WG, m, n, k, flags, tiles_n, 0, 0.0f }; /* ein Thread je Platz in einer Kachel */
     return run(c, cmd, OP_MATMUL, a, b, out, p);
 }
 
@@ -327,6 +458,16 @@ static nhal_status elementwise(nhal_tensor_gpu_context* c, nhal_gfx_commands* cm
     if (!ok) return bad("b passt nicht (gleiche Form, letzte Achsen von a oder ein Element)");
     const params p = { (uint32_t)a->count, 0, 0, 0, 0, (uint32_t)b->count, 0, 0.0f };
     return run(c, cmd, op, a, b, out, p);
+}
+
+static nhal_status op_sub(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                          const nhal_gpu_tensor* b, nhal_gpu_tensor* out) {
+    return elementwise(c, cmd, OP_SUB, a, b, out);
+}
+
+static nhal_status op_div(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                          const nhal_gpu_tensor* b, nhal_gpu_tensor* out) {
+    return elementwise(c, cmd, OP_DIV, a, b, out);
 }
 
 static nhal_status op_add(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
@@ -358,6 +499,42 @@ static nhal_status op_relu(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, c
     return unary(c, cmd, OP_RELU, a, out, 0.0f);
 }
 
+static nhal_status op_sigmoid(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                              nhal_gpu_tensor* out) {
+    return unary(c, cmd, OP_SIGMOID, a, out, 0.0f);
+}
+
+static nhal_status op_tanh(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                           nhal_gpu_tensor* out) {
+    return unary(c, cmd, OP_TANH, a, out, 0.0f);
+}
+
+static nhal_status op_gelu(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                           nhal_gpu_tensor* out) {
+    return unary(c, cmd, OP_GELU, a, out, 0.0f);
+}
+
+static nhal_status op_transpose(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                                nhal_gpu_tensor* out) {
+    nhal_status s = check_pair(c, a, out);
+    if (s.code) return s;
+    if (a->rank != 2 || out->rank != 2 || out->shape[0] != a->shape[1] || out->shape[1] != a->shape[0])
+        return bad("transpose braucht Rang 2 und out[N, M] zu a[M, N]");
+    const params p = { (uint32_t)a->count, a->shape[0], a->shape[1], 0, 0, 0, 0, 0.0f };
+    return run(c, cmd, OP_TRANSPOSE, a, NULL, out, p);
+}
+
+static nhal_status op_layer_norm(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a, float eps,
+                                 nhal_gpu_tensor* out) {
+    nhal_status s = check_pair(c, a, out);
+    if (s.code) return s;
+    if (!same_shape(a, out)) return bad("out braucht die Form von a");
+    if (!(eps >= 0.0f)) return bad("eps muss ≥ 0 sein");
+    const uint32_t len = a->shape[a->rank - 1u];
+    const params p = { (uint32_t)(a->count / len), 0, 0, len, 0, 0, 0, eps };
+    return run(c, cmd, OP_LNORM, a, NULL, out, p);
+}
+
 static nhal_status op_softmax(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
                               nhal_gpu_tensor* out) {
     nhal_status s = check_pair(c, a, out);
@@ -368,7 +545,7 @@ static nhal_status op_softmax(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd
     return run(c, cmd, OP_SOFTMAX, a, NULL, out, p);
 }
 
-static nhal_status op_sum_last(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+static nhal_status reduce_last(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, int op, const nhal_gpu_tensor* a,
                                nhal_gpu_tensor* out) {
     nhal_status s = check_pair(c, a, out);
     if (s.code) return s;
@@ -382,7 +559,17 @@ static nhal_status op_sum_last(nhal_tensor_gpu_context* c, nhal_gfx_commands* cm
     }
     if (!ok) return bad("out braucht die Form von a ohne die letzte Achse");
     const params p = { (uint32_t)(a->count / len), 0, 0, len, 0, 0, 0, 0.0f };
-    return run(c, cmd, OP_SUM, a, NULL, out, p);
+    return run(c, cmd, op, a, NULL, out, p);
+}
+
+static nhal_status op_sum_last(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                               nhal_gpu_tensor* out) {
+    return reduce_last(c, cmd, OP_SUM, a, out);
+}
+
+static nhal_status op_max_last(nhal_tensor_gpu_context* c, nhal_gfx_commands* cmd, const nhal_gpu_tensor* a,
+                               nhal_gpu_tensor* out) {
+    return reduce_last(c, cmd, OP_MAX, a, out);
 }
 
 /* ── Feature ───────────────────────────────────────────────────────────── */
@@ -398,6 +585,7 @@ static const nhal_compute_tensor_gpu_v1 table = {
     sizeof(nhal_compute_tensor_gpu_v1),
     ctx_create, ctx_destroy, t_create, t_destroy, t_count, t_upload, t_download,
     op_matmul, op_add, op_mul, op_scale, op_relu, op_softmax, op_sum_last,
+    op_sub, op_div, op_sigmoid, op_tanh, op_gelu, op_layer_norm, op_max_last, op_transpose,
 };
 
 const nhal_feature_impl nhal_impl_compute_tensor_gpu = { 1u, feature_init, feature_shutdown, &table };

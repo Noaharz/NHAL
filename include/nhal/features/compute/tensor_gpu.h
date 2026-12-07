@@ -14,7 +14,7 @@
  *   download(out2, ziel, fertig, user)           // Meldung über device->poll()
  *
  * Semantik wie compute.tensor_basic (Formen, Broadcast, Rang 1–4), mit zwei
- * Unterschieden:
+ * Unterschieden (matmul rechnet in 8×8-Kacheln im Gruppenspeicher):
  *   - Ziel und Quelle müssen verschiedene Tensoren sein (auch elementweise):
  *     WebGPU erlaubt einen Puffer nicht zugleich lesend und schreibend.
  *   - Summen laufen auf der GPU in fester Reihenfolge, aber exp, Division und
@@ -67,6 +67,24 @@ typedef struct nhal_compute_tensor_gpu_v1 {
                            nhal_gpu_tensor* out);
     nhal_status (*sum_last)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
                             nhal_gpu_tensor* out);
+
+    /* Neu, hinten angehängt (vorhanden, wenn struct_size sie abdeckt); Bedeutung wie in tensor_basic.h. */
+    nhal_status (*sub)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                       const nhal_gpu_tensor* b, nhal_gpu_tensor* out);
+    nhal_status (*div)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                       const nhal_gpu_tensor* b, nhal_gpu_tensor* out);
+    nhal_status (*sigmoid)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                           nhal_gpu_tensor* out);
+    nhal_status (*tanh_op)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                        nhal_gpu_tensor* out);
+    nhal_status (*gelu)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                        nhal_gpu_tensor* out);
+    nhal_status (*layer_norm)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a, float eps,
+                              nhal_gpu_tensor* out);
+    nhal_status (*max_last)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                            nhal_gpu_tensor* out);
+    nhal_status (*transpose)(nhal_tensor_gpu_context* ctx, nhal_gfx_commands* c, const nhal_gpu_tensor* a,
+                             nhal_gpu_tensor* out);
 } nhal_compute_tensor_gpu_v1;
 
 static inline const nhal_compute_tensor_gpu_v1* nhal_get_compute_tensor_gpu_v1(const nhal_context* ctx) {

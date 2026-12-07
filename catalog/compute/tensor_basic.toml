@@ -1,7 +1,7 @@
 id = "compute.tensor_basic"
 version = 1
 status = "experimental"
-summary = "Grundrechenarten auf float32-Tensoren (CPU)"
+summary = "Rechenarten auf float32-Tensoren (CPU): matmul in Blöcken, elementweise mit Broadcast, Aktivierungen, softmax, layer_norm, Reduktionen"
 requires = []
 
 [platforms.macos]
