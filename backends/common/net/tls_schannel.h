@@ -9,7 +9,11 @@
  * die eigenen Wurzeln (Kette mit exklusiver Wurzel, Policy SSL).
  */
 #define SECURITY_WIN32
+#ifndef SCHANNEL_USE_BLACKLISTS
+#define SCHANNEL_USE_BLACKLISTS /* sonst fehlen SCH_CREDENTIALS und TLS_PARAMETERS */
+#endif
 #include <security.h>
+#include <subauth.h> /* UNICODE_STRING für TLS_PARAMETERS */
 #include <schannel.h>
 #include <wincrypt.h>
 
