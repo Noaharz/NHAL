@@ -11,6 +11,12 @@
  * Puffer in einem atomaren Zähler je Slot; der Steuer-Thread zählt die
  * eingereichten und lehnt ab, wenn die Schlange voll ist.
  *
+ * Hall je Bus: 8 Kammfilter mit gedämpfter Rückkopplung parallel, danach 4
+ * Allpässe in Reihe (Schroeder/Moorer); jeder Kanal hat eigene, leicht
+ * versetzte Längen, damit Stereo breit klingt. Den Speicher holt
+ * bus_set_reverb() auf dem Steuer-Thread (einmal je Bus, frei erst mit
+ * destroy); der Audio-Thread allokiert nicht.
+ *
  * render() arbeitet in Blöcken von BLOCK Frames: Bus-Puffer nullen, Stimmen
  * auf ihre Busse mischen, Busse von der höchsten Nummer abwärts filtern,
  * Lautstärke anwenden und in den Eltern-Bus addieren, am Master begrenzen.
@@ -52,7 +58,8 @@ typedef enum cmd_type {
     CMD_BUS_VOLUME,
     CMD_BUS_FILTER,
     CMD_BUS_PARENT,
-    CMD_QUEUE
+    CMD_QUEUE,
+    CMD_BUS_REVERB
 } cmd_type;
 
 typedef struct cmd {
@@ -89,6 +96,24 @@ typedef struct voice_ctl { /* Steuer-Thread */
     uint32_t submitted;
 } voice_ctl;
 
+enum { COMBS = 8, ALLPASSES = 4 };
+static const uint32_t k_comb[COMBS] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 }; /* bei 44,1 kHz */
+static const uint32_t k_allpass[ALLPASSES] = { 556, 441, 341, 225 };
+#define SPREAD 23u
+
+typedef struct reverb_ch {
+    float* comb[COMBS];
+    float* ap[ALLPASSES];
+    uint32_t cl[COMBS], cpos[COMBS], al[ALLPASSES], apos[ALLPASSES];
+    float store[COMBS];
+} reverb_ch;
+
+typedef struct reverb {
+    size_t bytes, floats;
+    float* data;
+    reverb_ch ch[NHAL_AUDIO_MAX_CHANNELS];
+} reverb;
+
 typedef struct bus {
     float volume, volume_target;
     uint32_t parent;
@@ -96,6 +121,9 @@ typedef struct bus {
     float b0, b1, b2, a1, a2;
     float z1[NHAL_AUDIO_MAX_CHANNELS], z2[NHAL_AUDIO_MAX_CHANNELS];
     float* buf; /* BLOCK × channels */
+    reverb* rev; /* NULL oder aus = kein Hall */
+    bool rev_on;
+    float feedback, damp, wet;
 } bus;
 
 struct nhal_audio_mixer {
@@ -110,6 +138,7 @@ struct nhal_audio_mixer {
     uint32_t next_gen;
     uint32_t parent_ctl[NHAL_AUDIO_MAX_BUSES];
     voice_ctl* ctl;
+    reverb* rev_ctl[NHAL_AUDIO_MAX_BUSES]; /* gehört dem Steuer-Thread, frei mit destroy */
     /* Audio-Thread */
     voice* voices;
     bus bus[NHAL_AUDIO_MAX_BUSES];
@@ -185,7 +214,54 @@ static nhal_status mixer_create(const nhal_audio_mixer_desc* d, nhal_audio_mixer
 }
 
 static void mixer_destroy(nhal_audio_mixer* m) {
-    if (m) g_alloc->free(g_alloc->user, m, m->memory_bytes);
+    if (!m) return;
+    for (uint32_t b = 0; b < NHAL_AUDIO_MAX_BUSES; ++b) {
+        reverb* r = m->rev_ctl[b];
+        if (r) g_alloc->free(g_alloc->user, r, r->bytes);
+    }
+    g_alloc->free(g_alloc->user, m, m->memory_bytes);
+}
+
+static reverb* reverb_create(const nhal_audio_mixer* m) {
+    const double scale = (double)m->rate / 44100.0;
+    uint32_t per = 0, cl[COMBS * 2], al[ALLPASSES * 2];
+    for (uint32_t odd = 0; odd < 2; ++odd) { /* Längen für gerade und ungerade Kanäle */
+        for (uint32_t k = 0; k < COMBS; ++k) {
+            cl[odd * COMBS + k] = (uint32_t)((double)(k_comb[k] + odd * SPREAD) * scale) + 1u;
+        }
+        for (uint32_t k = 0; k < ALLPASSES; ++k) {
+            al[odd * ALLPASSES + k] = (uint32_t)((double)(k_allpass[k] + odd * SPREAD) * scale) + 1u;
+        }
+    }
+    size_t floats = 0;
+    for (uint32_t c = 0; c < m->channels; ++c) {
+        per = 0;
+        for (uint32_t k = 0; k < COMBS; ++k) per += cl[(c & 1u) * COMBS + k];
+        for (uint32_t k = 0; k < ALLPASSES; ++k) per += al[(c & 1u) * ALLPASSES + k];
+        floats += per;
+    }
+    const size_t bytes = sizeof(reverb) + floats * sizeof(float) + 16u;
+    reverb* r = (reverb*)g_alloc->alloc(g_alloc->user, bytes, 16);
+    if (!r) return NULL;
+    memset(r, 0, bytes);
+    r->bytes = bytes;
+    r->floats = floats;
+    r->data = (float*)(((uintptr_t)(r + 1) + 15u) & ~(uintptr_t)15u);
+    float* p = r->data;
+    for (uint32_t c = 0; c < m->channels; ++c) {
+        reverb_ch* h = &r->ch[c];
+        for (uint32_t k = 0; k < COMBS; ++k) {
+            h->cl[k] = cl[(c & 1u) * COMBS + k];
+            h->comb[k] = p;
+            p += h->cl[k];
+        }
+        for (uint32_t k = 0; k < ALLPASSES; ++k) {
+            h->al[k] = al[(c & 1u) * ALLPASSES + k];
+            h->ap[k] = p;
+            p += h->al[k];
+        }
+    }
+    return r;
 }
 
 static bool decode_voice(const nhal_audio_mixer* m, nhal_audio_voice v, uint32_t* index, uint32_t* gen) {
@@ -356,6 +432,25 @@ static nhal_status mixer_bus_set_filter(nhal_audio_mixer* m, uint32_t b, nhal_au
     return push(m, &c);
 }
 
+static nhal_status mixer_bus_set_reverb(nhal_audio_mixer* m, uint32_t b, float room, float damping, float wet) {
+    if (!m || b >= m->buses) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bus unbekannt");
+    if (!finite_f(room) || room < 0.0f || room > 1.0f || !finite_f(damping) || damping < 0.0f || damping > 1.0f ||
+        !finite_f(wet) || wet < 0.0f || wet > 1.0f)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "room, damping und wet: 0..1");
+    if (wet > 0.0f && !m->rev_ctl[b]) {
+        m->rev_ctl[b] = reverb_create(m);
+        if (!m->rev_ctl[b]) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Hall");
+    }
+    cmd c;
+    memset(&c, 0, sizeof c);
+    c.type = CMD_BUS_REVERB;
+    c.index = b;
+    c.v[0] = room * 0.28f + 0.7f; /* Rückkopplung der Kammfilter */
+    c.v[1] = damping * 0.4f;
+    c.v[2] = wet;
+    return push(m, &c);
+}
+
 static nhal_status mixer_bus_set_parent(nhal_audio_mixer* m, uint32_t b, uint32_t parent) {
     if (!m || b == 0 || b >= m->buses || parent >= b)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bus unbekannt, Master oder parent ≥ bus");
@@ -447,6 +542,21 @@ static void apply_commands(nhal_audio_mixer* m) {
             break;
         }
         case CMD_BUS_PARENT: m->bus[c->index].parent = c->u; break;
+        case CMD_BUS_REVERB: {
+            bus* b = &m->bus[c->index];
+            reverb* r = m->rev_ctl[c->index]; /* vor dem Befehl geschrieben */
+            const bool on = c->v[2] > 0.0f && r;
+            if (on && !b->rev_on) { /* neu einschalten: ohne alten Nachhall */
+                memset(r->data, 0, r->floats * sizeof(float));
+                for (uint32_t ch = 0; ch < m->channels; ++ch) memset(r->ch[ch].store, 0, sizeof r->ch[ch].store);
+            }
+            b->rev = r;
+            b->rev_on = on;
+            b->feedback = c->v[0];
+            b->damp = c->v[1];
+            b->wet = c->v[2];
+            break;
+        }
         case CMD_QUEUE: {
             voice* v = &m->voices[c->index];
             if (!v->active || v->gen != c->gen || !v->stream) break;
@@ -533,8 +643,43 @@ static void mix_voice(nhal_audio_mixer* m, uint32_t i, uint32_t n) {
     if (done || v->stopping) finish(m, i);
 }
 
+static void reverb_run(const nhal_audio_mixer* m, bus* b, uint32_t n) {
+    const uint32_t oc = m->channels;
+    reverb* r = b->rev;
+    const float fb = b->feedback, damp = b->damp, wet = b->wet;
+    for (uint32_t f = 0; f < n; ++f) {
+        float* x = &b->buf[f * oc];
+        float in = 0.0f;
+        for (uint32_t c = 0; c < oc; ++c) in += x[c];
+        in *= 0.015f; /* fester Eingangspegel */
+        for (uint32_t c = 0; c < oc; ++c) {
+            reverb_ch* h = &r->ch[c];
+            float out = 0.0f;
+            for (uint32_t k = 0; k < COMBS; ++k) {
+                float* cell = &h->comb[k][h->cpos[k]];
+                const float y = *cell;
+                float st = y * (1.0f - damp) + h->store[k] * damp;
+                if (st < 1e-25f && st > -1e-25f) st = 0.0f; /* keine Denormalen */
+                h->store[k] = st;
+                *cell = in + st * fb;
+                if (++h->cpos[k] == h->cl[k]) h->cpos[k] = 0;
+                out += y;
+            }
+            for (uint32_t k = 0; k < ALLPASSES; ++k) {
+                float* cell = &h->ap[k][h->apos[k]];
+                const float y = *cell;
+                *cell = out + y * 0.5f;
+                out = y - out;
+                if (++h->apos[k] == h->al[k]) h->apos[k] = 0;
+            }
+            x[c] = x[c] * (1.0f - wet) + out * wet * 3.0f;
+        }
+    }
+}
+
 static void process_bus(nhal_audio_mixer* m, bus* b, uint32_t n, float* into) {
     const uint32_t oc = m->channels;
+    if (b->rev_on) reverb_run(m, b, n);
     if (b->filter != NHAL_AUDIO_FILTER_NONE) {
         for (uint32_t c = 0; c < oc; ++c) {
             float z1 = b->z1[c], z2 = b->z2[c];
@@ -598,6 +743,7 @@ static const nhal_audio_mixer_v1 table = {
     mixer_bus_set_volume, mixer_bus_set_filter, mixer_bus_set_parent,
     mixer_render, mixer_voices_active,
     mixer_stream_play, mixer_stream_queue, mixer_stream_played,
+    mixer_bus_set_reverb,
 };
 
 const nhal_feature_impl nhal_impl_audio_mixer = { 1u, feature_init, feature_shutdown, &table };

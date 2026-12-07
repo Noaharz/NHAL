@@ -1,7 +1,7 @@
 /*
  * audio.mixer: Panorama, Balance, Lautstärke von Stimme und Bus, Tonhöhe,
  * Schleife, Stopp mit Ausblenden, Biquad-Filter, Mono-Ausgabe und die Regeln
- * der Steuerseite, Strom-Stimmen mit nachgereichten Puffern. Läuft ohne Audiogerät (render() direkt gerufen).
+ * der Steuerseite, Strom-Stimmen mit nachgereichten Puffern, Hall. Läuft ohne Audiogerät (render() direkt gerufen).
  */
 #include "nhal/features/audio/mixer.h"
 #include "check.h"
@@ -109,6 +109,58 @@ static void streams(void) {
     CHECK(approx(g_out[7], 0.0035f, 1e-6f) && approx(g_out[8], 0.004f, 1e-6f));
     M->destroy(m);
     printf("mixer_test: Strom-Stimme – Puffer lückenlos, Stille ohne Nachschub, volle Schlange abgelehnt\n");
+}
+
+/* Energie je Zeitfenster nach einem Impuls; Fenster w = [w·0,1 s, (w+1)·0,1 s). */
+static void impulse_energy(float room, float damping, float wet, double e[12], double* lr_diff) {
+    static const float one = 1.0f;
+    nhal_audio_mixer* m = NULL;
+    const nhal_audio_mixer_desc md = { RATE, 2, 4, 1 };
+    CHECK_OK(M->create(&md, &m));
+    if (!m) return;
+    CHECK_OK(M->bus_set_reverb(m, 0, room, damping, wet));
+    const nhal_audio_sound imp = { &one, 1, 1, RATE };
+    const nhal_audio_play_desc pd = play(0, 1, 0, 1, false);
+    CHECK_OK(M->play(m, &imp, &pd, NULL));
+    *lr_diff = 0.0;
+    for (int w = 0; w < 12; ++w) e[w] = 0.0;
+    for (uint32_t f = 0; f < RATE * 12 / 10; f += BLK) {
+        M->render(m, g_out, BLK);
+        for (int i = 0; i < BLK; ++i) {
+            const double l = g_out[2 * i], r = g_out[2 * i + 1];
+            e[(f + (uint32_t)i) / (RATE / 10)] += l * l + r * r;
+            *lr_diff += (l - r) * (l - r);
+        }
+    }
+    M->destroy(m);
+}
+
+static void reverb(void) {
+    double big[12], small[12], dry[12], d_big = 0, d_dry = 0, d_small = 0;
+    impulse_energy(0.9f, 0.2f, 0.5f, big, &d_big);
+    impulse_energy(0.1f, 0.2f, 0.5f, small, &d_small);
+    impulse_energy(0.9f, 0.2f, 0.0f, dry, &d_dry);
+    double dry_tail = 0;
+    for (int w = 1; w < 12; ++w) dry_tail += dry[w];
+    CHECK(dry_tail == 0.0 && dry[0] > 0.9 && dry[0] < 1.1); /* nur der Impuls, gleiche Leistung */
+    CHECK(big[1] > 1e-4 && big[10] > 1e-7 && big[10] < big[1]);
+    CHECK(small[5] < big[5] * 0.01); /* kleiner Raum klingt schneller aus */
+    CHECK(d_big > 1e-4 && d_dry < 1e-9);  /* links und rechts verschieden */
+    bool finite = true;
+    for (int w = 0; w < 12; ++w) finite = finite && big[w] == big[w] && big[w] < 1e6;
+    CHECK(finite);
+    nhal_audio_mixer* m = NULL;
+    const nhal_audio_mixer_desc md = { RATE, 2, 4, 2 };
+    CHECK_OK(M->create(&md, &m));
+    CHECK(M->bus_set_reverb(m, 2, 0.5f, 0.5f, 0.5f).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->bus_set_reverb(m, 1, 1.5f, 0.5f, 0.5f).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->bus_set_reverb(m, 1, 0.5f, 0.5f, -0.1f).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(M->bus_set_reverb(m, 1, 0.5f, 0.5f, 0.0f)); /* aus, ohne Speicher */
+    CHECK_OK(M->bus_set_reverb(m, 1, 0.5f, 0.5f, 0.3f));
+    M->render(m, g_out, BLK);
+    M->destroy(m);
+    printf("mixer_test: Hall – Nachhall 0,1 s %.2e, 1,0 s %.2e; kleiner Raum 0,5 s %.1e statt %.1e; trocken ohne Nachhall\n",
+           big[1], big[10], small[5], big[5]);
 }
 
 int main(void) {
@@ -239,7 +291,10 @@ int main(void) {
     CHECK(approx(g_out[0], 0.5f, 1e-3f) && approx(g_out[BLK - 1], 0.5f, 1e-3f));
     M->destroy(m);
     printf("mixer_test: Bus, Schlange, Mono geprüft\n");
-    if (M->struct_size >= sizeof *M) streams();
+    if (M->struct_size >= sizeof *M) {
+        streams();
+        reverb();
+    }
 
     nhal_shutdown(ctx);
     return check_report("mixer_test");

@@ -37,7 +37,8 @@
    geprüft). ✅ Streaming langer Dateien: `audio.decode` dekodiert als Strom
    Block für Block (`stream_open/read/seek`, dieselben Samples wie
    `decode()`), `audio.mixer` spielt Strom-Stimmen aus nachgereichten
-   Puffern lückenlos (`stream_play/queue/played`). Offen: Effekte wie Hall.
+   Puffern lückenlos (`stream_play/queue/played`). ✅ Hall je Bus
+   (`bus_set_reverb`: Kammfilter und Allpässe, Speicher vom Steuer-Thread).
 3. ✅ **Dateien:** `fs.async_write` (ein Schreib-Thread, Reihenfolge wie
    eingereicht, CREATE/TRUNCATE/APPEND/SYNC), `fs.async_read` v2 mit Handles
    (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web

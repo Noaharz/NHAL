@@ -32,6 +32,14 @@
  *   Puffer kommt; sie endet nur über voice_stop(). Typisch mit
  *   audio.decode: stream_read() auf dem Steuer-Thread in rotierende Puffer.
  *
+ * Hall (neu, hinten an der Tabelle): bus_set_reverb() legt auf einen Bus
+ *   einen Hall (8 gedämpfte Kammfilter, 4 Allpässe, je Kanal versetzt).
+ *   room 0..1 bestimmt die Nachhallzeit, damping 0..1 dämpft Höhen im
+ *   Nachhall, wet 0..1 mischt: Ausgang = (1 − wet)·trocken + wet·Hall.
+ *   wet 0 schaltet ab. Beim ersten Einschalten holt die Funktion den Speicher
+ *   (je Kanal ~50 KB bei 44,1 kHz) auf dem Steuer-Thread; er bleibt bis
+ *   destroy(). Der Hall liegt im Bus vor Filter und Lautstärke.
+ *
  * Kanäle: Ausgabe mono – Mittel der Quellkanäle; stereo – Mono-Quellen mit
  * gleicher Leistung gepannt, Stereo-Quellen als Balance; mehr Kanäle –
  * Kanal c bekommt Quellkanal c (Mono auf alle), ohne Panorama.
@@ -110,6 +118,8 @@ typedef struct nhal_audio_mixer_v1 {
     nhal_status (*stream_queue)(nhal_audio_mixer* mixer, nhal_audio_voice voice, const float* samples, uint32_t frames);
     /* Zahl der fertig gespielten Puffer seit stream_play(). */
     uint32_t (*stream_played)(const nhal_audio_mixer* mixer, nhal_audio_voice voice);
+    /* Hall (neu, Steuer-Thread): room, damping, wet je 0..1; wet 0 = aus. */
+    nhal_status (*bus_set_reverb)(nhal_audio_mixer* mixer, uint32_t bus, float room, float damping, float wet);
 } nhal_audio_mixer_v1;
 
 static inline const nhal_audio_mixer_v1* nhal_get_audio_mixer_v1(const nhal_context* ctx) {
