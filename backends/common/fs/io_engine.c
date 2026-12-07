@@ -227,11 +227,16 @@ size_t nhal_io_poll(nhal_io_engine* e, size_t max) {
     return delivered;
 }
 
-/* Noch etwas offen, auf das drain() warten muss? */
-static bool busy(const nhal_io_engine* e, bool* remote_only) {
+/* Noch etwas offen, auf das drain() warten muss? `deliverable`: fertig, aber poll() hat es noch nicht
+ * ausgeliefert – dann nicht warten, sonst ginge das Signal verloren, das vor dem Sperren kam. */
+static bool busy(const nhal_io_engine* e, bool* remote_only, bool* deliverable) {
     bool any = false, local = false;
+    *deliverable = false;
     for (const nhal_io_job* j = e->head; j; j = j->next) {
-        if (j->state == NHAL_IO_FINISHED && !j->done) continue; /* wartet auf result() */
+        if (j->state == NHAL_IO_FINISHED) {
+            if (j->done) *deliverable = true;
+            continue; /* ohne done(): wartet auf result() */
+        }
         any = true;
         if (j->state != NHAL_IO_REMOTE) local = true;
     }
@@ -243,8 +248,12 @@ void nhal_io_drain(nhal_io_engine* e) {
     for (;;) {
         nhal_io_poll(e, (size_t)-1);
         nhal_mutex_lock(&e->lock);
-        bool remote_only = false;
-        const bool open = busy(e, &remote_only);
+        bool remote_only = false, deliverable = false;
+        const bool open = busy(e, &remote_only, &deliverable);
+        if (deliverable) { /* zwischen poll() und Sperre fertig geworden */
+            nhal_mutex_unlock(&e->lock);
+            continue;
+        }
         if (!open || remote_only) { /* fetch im Browser lässt sich nicht abwarten */
             nhal_mutex_unlock(&e->lock);
             return;
