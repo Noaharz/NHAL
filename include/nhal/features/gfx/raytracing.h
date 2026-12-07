@@ -13,7 +13,20 @@
  *   MSL:  instance_acceleration_structure as [[buffer(SLOT)]]
  *   GLSL: layout(set = 0, binding = SLOT) uniform accelerationStructureEXT as;
  *         (mit #extension GL_EXT_ray_query : require am Anfang des Moduls)
- *   Instanz-Index im Treffer = Position der Instanz im Array von build_tlas.
+ *   HLSL: RaytracingAccelerationStructure as : register(tSLOT);
+ *   Instanz-Index im Treffer = Position der Instanz im Array von build_tlas:
+ *     MSL res.instance_id, HLSL CommittedInstanceIndex(),
+ *     GLSL rayQueryGetIntersectionInstanceIdEXT.
+ *   Eigene Instanz-ID (build_tlas_ex mit instance_ids, sonst = Position):
+ *     MSL res.user_instance_id, HLSL CommittedInstanceID(),
+ *     GLSL rayQueryGetIntersectionInstanceCustomIndexEXT.
+ *
+ * Refit (neu, hinten an der Tabelle; vorher struct_size prüfen): Mit
+ * allow_update angelegte Strukturen lassen sich schneller aktualisieren als
+ * neu bauen. commands_refit_blas liest die Vertices neu (gleiche Puffer, gleiche
+ * Zahl, nur die Positionen dürfen sich ändern); build_tlas_ex mit refit nimmt
+ * neue Transformationen, Masken und IDs bei gleicher Zahl und gleicher BLAS je
+ * Instanz. Die Qualität sinkt mit großen Bewegungen – dann neu bauen.
  *
  * Reihenfolge: build_blas vor build_tlas (in derselben oder einer früheren
  * Liste); eine TLAS gilt bis zum nächsten build_tlas.
@@ -45,10 +58,12 @@ typedef struct nhal_gfx_blas_desc {
     nhal_gfx_index_format index_format;
     uint32_t triangle_count;
     bool opaque; /* true: keine Any-Hit-Prüfung */
+    bool allow_update; /* neu: commands_refit_blas erlaubt */
 } nhal_gfx_blas_desc;
 
 typedef struct nhal_gfx_tlas_desc {
     uint32_t max_instances; /* 1..65536 */
+    bool allow_update;      /* neu: build_tlas_ex mit refit erlaubt */
 } nhal_gfx_tlas_desc;
 
 typedef struct nhal_gfx_instance {
@@ -56,6 +71,15 @@ typedef struct nhal_gfx_instance {
     float transform[12]; /* 3×4, zeilenweise: x' = t[0]x + t[1]y + t[2]z + t[3] … */
     uint32_t mask;       /* 8 Bit; 0 = 0xFF (für alle Strahlen sichtbar) */
 } nhal_gfx_instance;
+
+/* Für commands_build_tlas_ex (neu). */
+typedef struct nhal_gfx_tlas_build {
+    uint32_t struct_size;
+    const nhal_gfx_instance* instances;
+    uint32_t count;
+    const uint32_t* instance_ids; /* NULL = Position im Array; sonst je Instanz 0..0xFFFFFF */
+    bool refit;                   /* nur aktualisieren (allow_update, gleiche Zahl und BLAS) */
+} nhal_gfx_tlas_build;
 
 typedef struct nhal_gfx_raytracing_v1 {
     uint32_t struct_size;
@@ -69,6 +93,10 @@ typedef struct nhal_gfx_raytracing_v1 {
                                 const nhal_gfx_instance* instances, uint32_t count);
     /* Im Compute- oder Render-Pass; MSL [[buffer(slot)]]. */
     void (*pass_set_tlas)(nhal_gfx_pass* pass, uint32_t slot, nhal_gfx_accel* tlas);
+
+    /* Neu: Refit und eigene Instanz-IDs (außerhalb eines Passes). */
+    void (*commands_refit_blas)(nhal_gfx_commands* commands, nhal_gfx_accel* blas);
+    void (*commands_build_tlas_ex)(nhal_gfx_commands* commands, nhal_gfx_accel* tlas, const nhal_gfx_tlas_build* build);
 } nhal_gfx_raytracing_v1;
 
 static inline const nhal_gfx_raytracing_v1* nhal_get_gfx_raytracing_v1(const nhal_context* ctx) {

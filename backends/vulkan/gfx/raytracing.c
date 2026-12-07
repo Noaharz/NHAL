@@ -14,6 +14,7 @@
 
 #include "nhal/features/gfx/raytracing.h"
 #include "vulkan/gfx/vk.h"
+#include "common/gfx/raytracing_check.h"
 
 #include <string.h>
 
@@ -27,7 +28,16 @@ struct nhal_gfx_accel {
     VkDeviceSize scratch;
     VkAccelerationStructureGeometryKHR geometry; /* BLAS */
     uint32_t primitives;
+    bool allow_update;
+    VkDeviceSize update_scratch;
+    uint32_t last_count;    /* TLAS: Instanzen beim letzten Bau */
+    const void** last_blas; /* TLAS mit allow_update: BLAS je Instanz */
 };
+
+static VkBuildAccelerationStructureFlagsKHR build_flags(const nhal_gfx_accel* a) {
+    return VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+           (a->allow_update ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR : 0);
+}
 
 static void record(nhal_gfx_commands* c, nhal_status s) { nhal_vk_record(c, s); }
 
@@ -35,7 +45,7 @@ static nhal_status make_as(nhal_gfx_accel* a, VkAccelerationStructureTypeKHR typ
                            uint32_t primitives) {
     VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
     info.type = type;
-    info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    info.flags = build_flags(a);
     info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
     info.geometryCount = 1;
     info.pGeometries = geo;
@@ -55,6 +65,7 @@ static nhal_status make_as(nhal_gfx_accel* a, VkAccelerationStructureTypeKHR typ
         return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "vkCreateAccelerationStructureKHR fehlgeschlagen");
     }
     a->scratch = sizes.buildScratchSize;
+    a->update_scratch = sizes.updateScratchSize;
     return nhal_status_ok();
 }
 
@@ -79,6 +90,7 @@ static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out
     }
     nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_vk_alloc(sizeof *a);
     if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");
+    a->allow_update = d->allow_update;
     VkAccelerationStructureGeometryKHR* g = &a->geometry;
     g->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     g->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
@@ -121,9 +133,18 @@ static nhal_status tlas_create(const nhal_gfx_tlas_desc* d, nhal_gfx_accel** out
     if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
     a->top = true;
     a->max_instances = d->max_instances;
+    a->allow_update = d->allow_update;
+    if (d->allow_update) {
+        a->last_blas = (const void**)nhal_vk_alloc(sizeof(void*) * d->max_instances);
+        if (!a->last_blas) {
+            nhal_vk_free(a, sizeof *a);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
+        }
+    }
     const VkAccelerationStructureGeometryKHR g = instance_geometry(0);
     const nhal_status s = make_as(a, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &g, d->max_instances);
     if (s.code) {
+        if (a->last_blas) nhal_vk_free((void*)a->last_blas, sizeof(void*) * d->max_instances);
         nhal_vk_free(a, sizeof *a);
         return s;
     }
@@ -135,6 +156,7 @@ static void accel_destroy(nhal_gfx_accel* a) {
     if (!a) return;
     nhal_vk_drop_accel(a->as);
     nhal_vk_drop_buffer(&a->storage);
+    if (a->last_blas) nhal_vk_free((void*)a->last_blas, sizeof(void*) * a->max_instances);
     nhal_vk_free(a, sizeof *a);
 }
 
@@ -147,13 +169,13 @@ static bool begin_build(nhal_gfx_commands* c) {
     return true;
 }
 
-/* Baut a mit geo; Scratch-Puffer lebt bis nach dem Abschicken. */
+/* Baut a mit geo (update: Refit an Ort und Stelle); Scratch-Puffer lebt bis nach dem Abschicken. */
 static void build(nhal_gfx_commands* c, nhal_gfx_accel* a, VkAccelerationStructureTypeKHR type,
-                  const VkAccelerationStructureGeometryKHR* geo, uint32_t primitives) {
+                  const VkAccelerationStructureGeometryKHR* geo, uint32_t primitives, bool update) {
     nhal_gfx_buffer scratch;
     memset(&scratch, 0, sizeof scratch);
     const VkDeviceSize align = nhal_vk.scratch_align;
-    if (nhal_vk_make_buffer(a->scratch + align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+    if (nhal_vk_make_buffer((update ? a->update_scratch : a->scratch) + align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                             false, &scratch)
             .code) {
         record(c, nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Scratch-Puffer"));
@@ -162,8 +184,9 @@ static void build(nhal_gfx_commands* c, nhal_gfx_accel* a, VkAccelerationStructu
     const VkDeviceAddress base = nhal_vk_address(scratch.buf);
     VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
     info.type = type;
-    info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-    info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    info.flags = build_flags(a);
+    info.mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    info.srcAccelerationStructure = update ? a->as : VK_NULL_HANDLE;
     info.dstAccelerationStructure = a->as;
     info.geometryCount = 1;
     info.pGeometries = geo;
@@ -184,19 +207,33 @@ static void commands_build_blas(nhal_gfx_commands* c, nhal_gfx_accel* a) {
         return;
     }
     if (!begin_build(c)) return;
-    build(c, a, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &a->geometry, a->primitives);
+    build(c, a, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &a->geometry, a->primitives, false);
 }
 
-static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const nhal_gfx_instance* in, uint32_t n) {
+static void commands_refit_blas(nhal_gfx_commands* c, nhal_gfx_accel* a) {
+    if (!c) return;
+    if (!a || a->top || !a->allow_update || !a->built) {
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "refit_blas braucht eine gebaute BLAS mit allow_update"));
+        return;
+    }
+    if (!begin_build(c)) return;
+    build(c, a, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &a->geometry, a->primitives, true);
+}
+
+static void commands_build_tlas_ex(nhal_gfx_commands* c, nhal_gfx_accel* t, const nhal_gfx_tlas_build* b) {
     if (!c) return;
     if (!t || !t->top) {
         record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "build_tlas braucht eine TLAS"));
         return;
     }
-    if (!n || n > t->max_instances || !in) {
-        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Instanzen fehlen oder mehr als max_instances"));
+    const char* why = nhal_rt_check_build(b, t->max_instances);
+    if (!why && b->refit) why = nhal_rt_check_refit(t->allow_update, t->built, t->last_count, t->last_blas, b);
+    if (why) {
+        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why));
         return;
     }
+    const nhal_gfx_instance* in = b->instances;
+    const uint32_t n = b->count;
     for (uint32_t i = 0; i < n; ++i) {
         if (!in[i].blas || in[i].blas->top || !in[i].blas->built) {
             record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Instanz ohne gebaute BLAS (erst build_blas)"));
@@ -220,7 +257,7 @@ static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const n
     for (uint32_t i = 0; i < n; ++i) {
         memset(&out[i], 0, sizeof out[i]);
         memcpy(out[i].transform.matrix, in[i].transform, sizeof in[i].transform); /* beide 3×4 zeilenweise */
-        out[i].instanceCustomIndex = i;
+        out[i].instanceCustomIndex = b->instance_ids ? b->instance_ids[i] : i;
         out[i].mask = in[i].mask ? (in[i].mask & 0xFFu) : 0xFFu;
         out[i].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         VkAccelerationStructureDeviceAddressInfoKHR addr_info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
@@ -228,8 +265,22 @@ static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const n
         out[i].accelerationStructureReference = nhal_vk.as_address(nhal_vk.device, &addr_info);
     }
     const VkAccelerationStructureGeometryKHR g = instance_geometry(nhal_vk_address(inst.buf));
-    build(c, t, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &g, n);
+    build(c, t, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &g, n, b->refit);
     nhal_vk_drop_buffer(&inst);
+    if (!b->refit) {
+        t->last_count = n;
+        if (t->last_blas)
+            for (uint32_t i = 0; i < n; ++i) t->last_blas[i] = in[i].blas;
+    }
+}
+
+static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const nhal_gfx_instance* in, uint32_t n) {
+    nhal_gfx_tlas_build b;
+    memset(&b, 0, sizeof b);
+    b.struct_size = sizeof b;
+    b.instances = in;
+    b.count = n;
+    commands_build_tlas_ex(c, t, &b);
 }
 
 static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
@@ -261,6 +312,7 @@ static void feature_shutdown(void) {}
 static const nhal_gfx_raytracing_v1 table = {
     sizeof(nhal_gfx_raytracing_v1), blas_create, tlas_create, accel_destroy,
     commands_build_blas, commands_build_tlas, pass_set_tlas,
+    commands_refit_blas, commands_build_tlas_ex,
 };
 
 const nhal_feature_impl nhal_impl_gfx_raytracing = { 1u, feature_init, feature_shutdown, &table };

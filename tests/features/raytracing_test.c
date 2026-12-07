@@ -1,9 +1,10 @@
 /*
  * gfx.raytracing: eine BLAS (ein Dreieck), eine TLAS mit zwei Instanzen
  * (links und rechts verschoben). Ein Compute-Shader schießt pro Pixel einen
- * Strahl entlang −z und schreibt den Instanz-Index + 1 (0 = kein Treffer).
- * Geprüft: Treffer links/rechts, Leerraum, Symmetrie und die Regeln vor der
- * GPU. Läuft nur, wo das Feature gebaut wird (macOS, Linux, Windows).
+ * Strahl entlang −z und schreibt (Instanz-Index + 1) | (eigene ID + 1) << 8
+ * (0 = kein Treffer). Geprüft: Treffer links/rechts, Leerraum, Symmetrie, die
+ * Regeln vor der GPU; dazu eigene Instanz-IDs, Refit der TLAS (Instanzen
+ * vertauscht) und der BLAS (Vertices verschoben). Läuft nur, wo das Feature gebaut wird (macOS, Linux, Windows).
  */
 #if defined(__linux__)
 #define _DEFAULT_SOURCE /* usleep unter -std=c11 */
@@ -28,7 +29,8 @@ static const char* k_msl =
     "    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n"
     "    intersector<triangle_data, instancing> isect;\n"
     "    intersection_result<triangle_data, instancing> res = isect.intersect(r, as);\n"
-    "    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ? res.instance_id + 1 : 0;\n"
+    "    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ?\n"
+    "        (res.instance_id + 1) | ((res.user_instance_id + 1) << 8) : 0;\n"
     "}\n";
 
 /* D3D12: Ray Query im Compute-Shader (DXC, cs_6_5); TLAS als Root-SRV auf t0. */
@@ -43,7 +45,8 @@ static const char* k_hlsl =
     "    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n"
     "    q.Proceed();\n"
     "    uint res = 0;\n"
-    "    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) res = q.CommittedInstanceIndex() + 1;\n"
+    "    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)\n"
+    "        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n"
     "    outv[id.y * 32 + id.x] = res;\n"
     "}\n";
 
@@ -60,7 +63,8 @@ static const char* k_glsl =
     "    while (rayQueryProceedEXT(rq)) {}\n"
     "    uint r = 0u;\n"
     "    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT)\n"
-    "        r = uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u;\n"
+    "        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n"
+    "            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n"
     "    outv[id.y * 32u + id.x] = r;\n"
     "}\n";
 
@@ -77,6 +81,137 @@ static void read_done(void* user, nhal_status s) {
 
 static uint32_t at(int x, int y) { return g_out[y * S + x]; }
 
+static uint32_t hit(uint32_t index, uint32_t id) { return (index + 1u) | ((id + 1u) << 8); }
+
+static const nhal_gfx_device_v2* G;
+static const nhal_gfx_raytracing_v1* R;
+
+/* Strahlen in die TLAS schießen und das Bild nach g_out lesen. */
+static void trace(nhal_gfx_commands* c, nhal_gfx_pipeline* pipe, nhal_gfx_accel* tlas, nhal_gfx_buffer* out) {
+    nhal_gfx_pass* p = G->compute_pass_begin(c, NULL);
+    G->pass_set_pipeline(p, pipe);
+    R->pass_set_tlas(p, 0, tlas);
+    G->pass_set_buffer(p, 1, out, 0, 0);
+    G->pass_dispatch(p, S / 8, S / 8, 1);
+    G->pass_end(p);
+    uint64_t serial = 0;
+    CHECK_OK(G->commands_submit(c, &serial));
+    CHECK_OK(G->wait(serial, NHAL_GFX_WAIT_FOREVER));
+    memset(g_out, 0xEE, sizeof g_out);
+    CHECK_OK(G->buffer_read(out, 0, sizeof g_out, g_out, read_done, NULL));
+    ++g_pending;
+    for (int i = 0; i < 5000 && g_pending > 0; ++i) {
+        G->poll();
+        usleep(1000);
+    }
+    CHECK(g_pending == 0);
+}
+
+/* Eine Liste mit genau einem Fehler muss beim Abschicken scheitern. */
+static void expect_error(void (*fill)(nhal_gfx_commands*, void*), void* user) {
+    nhal_gfx_commands* c = NULL;
+    CHECK_OK(G->commands_begin(&c));
+    fill(c, user);
+    CHECK(G->commands_submit(c, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+}
+
+typedef struct bad_case {
+    nhal_gfx_accel* accel;
+    nhal_gfx_tlas_build build;
+} bad_case;
+
+static void bad_refit_blas(nhal_gfx_commands* c, void* u) { R->commands_refit_blas(c, ((bad_case*)u)->accel); }
+static void bad_build(nhal_gfx_commands* c, void* u) {
+    bad_case* b = (bad_case*)u;
+    R->commands_build_tlas_ex(c, b->accel, &b->build);
+}
+
+/* Eigene IDs, Refit der TLAS und der BLAS. */
+static void updates(nhal_gfx_pipeline* pipe, nhal_gfx_buffer* out, nhal_gfx_accel* fixed_blas, nhal_gfx_accel* fixed_tlas) {
+    float tri[9] = { -0.4f, -0.4f, 0.0f, 0.4f, -0.4f, 0.0f, 0.0f, 0.4f, 0.0f };
+    const nhal_gfx_buffer_desc vd = { sizeof tri, NHAL_GFX_BUFFER_VERTEX | NHAL_GFX_BUFFER_COPY_DST };
+    nhal_gfx_buffer* vertices = NULL;
+    CHECK_OK(G->buffer_create(&vd, tri, &vertices));
+    nhal_gfx_blas_desc bd;
+    memset(&bd, 0, sizeof bd);
+    bd.vertices = vertices;
+    bd.vertex_stride = 12;
+    bd.vertex_count = 3;
+    bd.triangle_count = 1;
+    bd.opaque = true;
+    bd.allow_update = true;
+    nhal_gfx_accel *blas = NULL, *tlas = NULL;
+    CHECK_OK(R->blas_create(&bd, &blas));
+    const nhal_gfx_tlas_desc td = { 4, true };
+    CHECK_OK(R->tlas_create(&td, &tlas));
+    if (!blas || !tlas || !vertices) return;
+    nhal_gfx_instance inst[2] = {
+        { blas, { 1, 0, 0, -0.5f, 0, 1, 0, 0, 0, 0, 1, 0 }, 0 },
+        { blas, { 1, 0, 0, 0.5f, 0, 1, 0, 0, 0, 0, 1, 0 }, 0 },
+    };
+    const uint32_t ids[2] = { 7, 9 };
+    nhal_gfx_tlas_build b = { sizeof b, inst, 2, ids, false };
+
+    /* Regeln */
+    bad_case bc;
+    memset(&bc, 0, sizeof bc);
+    bc.accel = fixed_blas;
+    expect_error(bad_refit_blas, &bc); /* ohne allow_update */
+    bc.accel = blas;
+    expect_error(bad_refit_blas, &bc); /* noch nicht gebaut */
+    bc.accel = tlas;
+    bc.build = b;
+    bc.build.refit = true;
+    expect_error(bad_build, &bc); /* Refit vor dem ersten Bau */
+    const uint32_t too_big[2] = { 1, 0x1000000u };
+    bc.build = b;
+    bc.build.instance_ids = too_big;
+    expect_error(bad_build, &bc);
+    bc.build = b;
+    bc.build.struct_size = 4;
+    expect_error(bad_build, &bc);
+
+    nhal_gfx_commands* c = NULL;
+    CHECK_OK(G->commands_begin(&c));
+    R->commands_build_blas(c, blas);
+    R->commands_build_tlas_ex(c, tlas, &b);
+    trace(c, pipe, tlas, out);
+    CHECK(at(8, 19) == hit(0, 7) && at(23, 19) == hit(1, 9) && at(0, 0) == 0);
+
+    bc.accel = fixed_tlas; /* ohne allow_update */
+    bc.build = b;
+    bc.build.refit = true;
+    expect_error(bad_build, &bc);
+    bc.accel = tlas;
+    bc.build.count = 1; /* andere Zahl */
+    expect_error(bad_build, &bc);
+
+    /* TLAS-Refit: Instanzen tauschen die Plätze, IDs bleiben an der Instanz. */
+    inst[0].transform[3] = 0.5f;
+    inst[1].transform[3] = -0.5f;
+    b.refit = true;
+    CHECK_OK(G->commands_begin(&c));
+    R->commands_build_tlas_ex(c, tlas, &b);
+    trace(c, pipe, tlas, out);
+    const bool swapped = at(8, 19) == hit(1, 9) && at(23, 19) == hit(0, 7);
+    CHECK(swapped);
+
+    /* BLAS-Refit: Dreieck um 0,6 nach oben, danach TLAS-Refit für die neuen Grenzen. */
+    for (int k = 1; k < 9; k += 3) tri[k] += 0.6f;
+    CHECK_OK(G->buffer_write(vertices, 0, tri, sizeof tri));
+    CHECK_OK(G->commands_begin(&c));
+    R->commands_refit_blas(c, blas);
+    R->commands_build_tlas_ex(c, tlas, &b);
+    trace(c, pipe, tlas, out);
+    const bool moved = at(8, 19) == 0 && at(8, 7) == hit(1, 9) && at(23, 7) == hit(0, 7);
+    CHECK(moved);
+    printf("raytracing_test: eigene IDs (7, 9), TLAS-Refit %s, BLAS-Refit %s\n", swapped ? "tauscht" : "FALSCH",
+           moved ? "verschiebt" : "FALSCH");
+    R->accel_destroy(tlas);
+    R->accel_destroy(blas);
+    G->buffer_destroy(vertices);
+}
+
 int main(void) {
     const nhal_request req[] = {
         { NHAL_FEATURE_GFX_DEVICE, 2u, NHAL_REQUIRED },
@@ -91,8 +226,8 @@ int main(void) {
         return 0;
     }
     CHECK_OK(s);
-    const nhal_gfx_device_v2* G = nhal_get_gfx_device_v2(ctx);
-    const nhal_gfx_raytracing_v1* R = nhal_get_gfx_raytracing_v1(ctx);
+    G = nhal_get_gfx_device_v2(ctx);
+    R = nhal_get_gfx_raytracing_v1(ctx);
     if (!G) return check_report("raytracing_test");
     if (!R) {
         nhal_feature_info fi;
@@ -121,18 +256,18 @@ int main(void) {
 
     /* Regeln vor der GPU. */
     nhal_gfx_accel* none = NULL;
-    nhal_gfx_blas_desc bd = { out, 0, 12, 3, NULL, 0, NHAL_GFX_INDEX_UINT16, 1, true };
+    nhal_gfx_blas_desc bd = { out, 0, 12, 3, NULL, 0, NHAL_GFX_INDEX_UINT16, 1, true, false };
     CHECK(R->blas_create(&bd, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none); /* Usage VERTEX fehlt */
     bd.vertices = vertices;
     bd.triangle_count = 2;
     CHECK(R->blas_create(&bd, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none); /* zu wenige Vertices */
-    const nhal_gfx_tlas_desc big = { 70000 };
+    const nhal_gfx_tlas_desc big = { 70000, false };
     CHECK(R->tlas_create(&big, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none);
 
     bd.triangle_count = 1;
     nhal_gfx_accel *blas = NULL, *tlas = NULL;
     CHECK_OK(R->blas_create(&bd, &blas));
-    const nhal_gfx_tlas_desc td = { 4 };
+    const nhal_gfx_tlas_desc td = { 4, false };
     CHECK_OK(R->tlas_create(&td, &tlas));
 
     const nhal_gfx_shader_desc sd = { k_msl, NULL, k_hlsl, NULL, 0, k_glsl };
@@ -168,33 +303,19 @@ int main(void) {
         CHECK_OK(G->commands_begin(&c));
         R->commands_build_blas(c, blas);
         R->commands_build_tlas(c, tlas, inst, 2);
-        nhal_gfx_pass* p = G->compute_pass_begin(c, NULL);
-        G->pass_set_pipeline(p, pipe);
-        R->pass_set_tlas(p, 0, tlas);
-        G->pass_set_buffer(p, 1, out, 0, 0);
-        G->pass_dispatch(p, S / 8, S / 8, 1);
-        G->pass_end(p);
-        uint64_t serial = 0;
-        CHECK_OK(G->commands_submit(c, &serial));
-        CHECK_OK(G->wait(serial, NHAL_GFX_WAIT_FOREVER));
-        CHECK_OK(G->buffer_read(out, 0, sizeof g_out, g_out, read_done, NULL));
-        ++g_pending;
-        for (int i = 0; i < 5000 && g_pending > 0; ++i) {
-            G->poll();
-            usleep(1000);
-        }
-        CHECK(g_pending == 0);
+        trace(c, pipe, tlas, out);
 
-        CHECK(at(8, 19) == 1);  /* links: (−0.47, −0.22) */
-        CHECK(at(23, 19) == 2); /* rechts: (0.47, −0.22) */
+        CHECK(at(8, 19) == hit(0, 0));  /* links: (−0.47, −0.22); ohne IDs = Position */
+        CHECK(at(23, 19) == hit(1, 1)); /* rechts: (0.47, −0.22) */
         CHECK(at(0, 0) == 0 && at(15, 19) == 0 && at(31, 31) == 0);
         int left = 0, right = 0;
         for (int i = 0; i < S * S; ++i) {
-            left += g_out[i] == 1;
-            right += g_out[i] == 2;
+            left += g_out[i] == hit(0, 0);
+            right += g_out[i] == hit(1, 1);
         }
         CHECK(left > 0 && left == right);
         printf("raytracing_test: Treffer links %d, rechts %d Pixel\n", left, right);
+        if (R->struct_size >= sizeof *R) updates(pipe, out, blas, tlas);
     }
 
     char msg[256];
