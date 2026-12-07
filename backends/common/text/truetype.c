@@ -247,7 +247,7 @@ static int dict_get(const nhal_ttf_font* f, uint32_t at, uint32_t len, int op, d
                 for (int h = 0; h < 2 && !done; ++h) {
                     const int nib = h == 0 ? by >> 4 : by & 15;
                     if (nib <= 9) {
-                        if (in_exp) expo = expo * 10 + nib;
+                        if (in_exp) expo = expo < 1000 ? expo * 10 + nib : expo; /* begrenzt, wird ohnehin bei 40 gekappt */
                         else if (dot) mant += nib * (frac *= 0.1);
                         else mant = mant * 10.0 + nib;
                     } else if (nib == 0xA) dot = true;
@@ -445,8 +445,11 @@ static float var_delta(const nhal_ttf_font* f, uint32_t store, uint32_t outer, u
 }
 
 /* HVAR: Änderung der Breite von Glyphe g in Schrifteinheiten. */
+static float gvar_advance(const nhal_ttf_font* f, uint32_t g);
+
 static float hvar_advance(const nhal_ttf_font* f, uint32_t g) {
-    if (!f->hvar || !f->varied) return 0.0f;
+    if (!f->varied) return 0.0f;
+    if (!f->hvar) return f->gvar && !f->is_cff ? gvar_advance(f, g) : 0.0f; /* Phantompunkte */
     const uint32_t store = f->hvar + rd32(f, f->hvar + 4u), map_off = rd32(f, f->hvar + 8u);
     uint32_t outer = 0, inner = g;
     if (map_off) { /* DeltaSetIndexMap */
@@ -680,6 +683,7 @@ static void hmetrics(const nhal_ttf_font* f, uint32_t g, int* advance, int* lsb)
 }
 
 static bool cff_bounds(const nhal_ttf_font* f, uint32_t g, float* x0, float* y0, float* x1, float* y1);
+static bool glyf_points_bounds(const nhal_ttf_font* f, uint32_t g, float* x0, float* y0, float* x1, float* y1);
 
 static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale, nhal_ttf_glyph_info* out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
@@ -695,6 +699,8 @@ static nhal_status tt_glyph_info(const nhal_ttf_font* f, uint32_t g, float scale
     bool have = false;
     if (f->is_cff) {
         have = cff_bounds(f, g, &bx0, &by0, &bx1, &by1);
+    } else if (f->varied && f->gvar) {
+        have = glyf_points_bounds(f, g, &bx0, &by0, &bx1, &by1);
     } else if (glyph_range(f, g, &at, &len) && rds16(f, at) != 0) {
         bx0 = (float)rds16(f, at + 2u), by0 = (float)rds16(f, at + 4u);
         bx1 = (float)rds16(f, at + 6u), by1 = (float)rds16(f, at + 8u);
@@ -947,92 +953,430 @@ static void cubic(raster* r, float x0, float y0, float x1, float y1, float x2, f
     }
 }
 
-static xform compose(const xform* p, const xform* c) {
-    xform r;
-    r.a = p->a * c->a + p->c * c->b;
-    r.b = p->b * c->a + p->d * c->b;
-    r.c = p->a * c->c + p->c * c->d;
-    r.d = p->b * c->c + p->d * c->d;
-    r.e = p->a * c->e + p->c * c->f + p->e;
-    r.f = p->b * c->e + p->d * c->f + p->f;
-    return r;
-}
-
 static float f2dot14(const nhal_ttf_font* f, size_t o) { return (float)rds16(f, o) / 16384.0f; }
 
-/* Einfache Glyphe: Punkte lesen, Konturen als Strecken und Kurven ausgeben. */
-static nhal_status simple_glyph(const nhal_ttf_font* f, uint32_t at, uint32_t len, int contours, const xform* m,
-                                raster* r) {
-    (void)len;
-    const uint32_t ends = at + 10u;
-    const uint32_t n = (uint32_t)rd16(f, ends + 2u * (uint32_t)(contours - 1)) + 1u;
-    if (n > 0xFFFFu) return nhal_status_ok();
-    const size_t bytes = (size_t)n * (sizeof(float) * 2u + 1u);
-    uint8_t* mem = (uint8_t*)g_alloc->alloc(g_alloc->user, bytes, _Alignof(float));
-    if (!mem) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Glyphe");
-    float* xs = (float*)mem;
-    float* ys = xs + n;
-    uint8_t* fl = (uint8_t*)(ys + n);
+/* ── glyf: Punkte sammeln (gvar, Punkt-Anbindung) ─────────────────────── */
 
-    uint32_t p = ends + 2u * (uint32_t)contours;
-    p += 2u + rd16(f, p); /* Hinting-Programm überspringen */
-    for (uint32_t i = 0; i < n;) { /* Flags mit Wiederholung */
-        const uint8_t flag = rd8(f, p++);
-        fl[i++] = flag;
-        if (flag & 8u) {
-            uint32_t rep = rd8(f, p++);
-            while (rep-- && i < n) fl[i++] = flag;
-        }
-    }
-    int32_t v = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (fl[i] & 2u) {
-            const int32_t dv = rd8(f, p++);
-            v += (fl[i] & 16u) ? dv : -dv;
-        } else if (!(fl[i] & 16u)) {
-            v += rds16(f, p);
-            p += 2u;
-        }
-        xs[i] = (float)v;
-    }
-    v = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (fl[i] & 4u) {
-            const int32_t dv = rd8(f, p++);
-            v += (fl[i] & 32u) ? dv : -dv;
-        } else if (!(fl[i] & 32u)) {
-            v += rds16(f, p);
-            p += 2u;
-        }
-        ys[i] = (float)v;
-    }
-    for (uint32_t i = 0; i < n; ++i) { /* in Pixel umrechnen */
-        const float x = xs[i], y = ys[i];
-        xs[i] = m->a * x + m->c * y + m->e;
-        ys[i] = m->b * x + m->d * y + m->f;
-    }
+#define MAX_POINTS (1u << 18)
 
+typedef struct gpts {
+    float *x, *y;
+    uint8_t* on;
+    uint32_t n, cap;
+    uint32_t* ends;
+    uint32_t nc, ccap;
+} gpts;
+
+static void* galloc(size_t bytes) { return bytes ? g_alloc->alloc(g_alloc->user, bytes, 16) : NULL; }
+static void gfree(void* p, size_t bytes) {
+    if (p) g_alloc->free(g_alloc->user, p, bytes);
+}
+
+static void gp_free(gpts* p) {
+    gfree(p->x, (size_t)p->cap * sizeof(float));
+    gfree(p->y, (size_t)p->cap * sizeof(float));
+    gfree(p->on, p->cap);
+    gfree(p->ends, (size_t)p->ccap * sizeof(uint32_t));
+    memset(p, 0, sizeof *p);
+}
+
+/* Platz für weitere pts Punkte und cont Konturen; false = zu viel oder kein Speicher. */
+static bool gp_reserve(gpts* p, uint32_t pts, uint32_t cont) {
+    if (pts > MAX_POINTS - p->n || cont > MAX_POINTS - p->nc) return false;
+    if (p->n + pts > p->cap) {
+        uint32_t c = p->cap ? p->cap : 64u;
+        while (c < p->n + pts) c *= 2u;
+        float* x = (float*)galloc((size_t)c * sizeof(float));
+        float* y = (float*)galloc((size_t)c * sizeof(float));
+        uint8_t* on = (uint8_t*)galloc(c);
+        if (!x || !y || !on) {
+            gfree(x, (size_t)c * sizeof(float)), gfree(y, (size_t)c * sizeof(float)), gfree(on, c);
+            return false;
+        }
+        if (p->n) {
+            memcpy(x, p->x, p->n * sizeof(float)), memcpy(y, p->y, p->n * sizeof(float)), memcpy(on, p->on, p->n);
+        }
+        gfree(p->x, (size_t)p->cap * sizeof(float)), gfree(p->y, (size_t)p->cap * sizeof(float)), gfree(p->on, p->cap);
+        p->x = x, p->y = y, p->on = on, p->cap = c;
+    }
+    if (p->nc + cont > p->ccap) {
+        uint32_t c = p->ccap ? p->ccap : 16u;
+        while (c < p->nc + cont) c *= 2u;
+        uint32_t* e = (uint32_t*)galloc((size_t)c * sizeof(uint32_t));
+        if (!e) return false;
+        if (p->nc) memcpy(e, p->ends, p->nc * sizeof(uint32_t));
+        gfree(p->ends, (size_t)p->ccap * sizeof(uint32_t));
+        p->ends = e, p->ccap = c;
+    }
+    return true;
+}
+
+/* Gepackte Punktnummern ab *q; count = 0 heißt alle. false = ungültig. */
+static bool packed_points(const nhal_ttf_font* f, size_t* q, size_t end, uint16_t* out, uint32_t max, uint32_t* count) {
+    uint32_t n = rd8(f, (*q)++);
+    if (n & 0x80u) n = ((n & 0x7Fu) << 8) | rd8(f, (*q)++);
+    *count = n;
+    uint32_t idx = 0, k = 0;
+    while (k < n) {
+        if (*q >= end) return false;
+        const uint8_t c = rd8(f, (*q)++);
+        const uint32_t run = (c & 0x7Fu) + 1u;
+        for (uint32_t r = 0; r < run && k < n; ++r, ++k) {
+            if (c & 0x80u) {
+                idx += rd16(f, *q);
+                *q += 2u;
+            } else {
+                idx += rd8(f, (*q)++);
+            }
+            out[k < max ? k : max - 1u] = (uint16_t)(idx > 0xFFFFu ? 0xFFFFu : idx);
+        }
+    }
+    return n <= max;
+}
+
+/* Gepackte Deltas: genau n Werte nach out. */
+static bool packed_deltas(const nhal_ttf_font* f, size_t* q, size_t end, float* out, uint32_t n) {
+    uint32_t k = 0;
+    while (k < n) {
+        if (*q >= end) return false;
+        const uint8_t c = rd8(f, (*q)++);
+        const uint32_t run = (c & 0x3Fu) + 1u;
+        for (uint32_t r = 0; r < run && k < n; ++r) {
+            if (c & 0x80u) {
+                out[k++] = 0.0f;
+            } else if (c & 0x40u) {
+                out[k++] = (float)rds16(f, *q);
+                *q += 2u;
+            } else {
+                out[k++] = (float)(int8_t)rd8(f, (*q)++);
+            }
+        }
+    }
+    return *q <= end;
+}
+
+/* Faktor eines Tupels (peak, optional start/end) für die aktuellen Koordinaten. */
+static float tuple_scalar(const nhal_ttf_font* f, size_t peak, size_t inter, uint32_t axes) {
+    float scalar = 1.0f;
+    for (uint32_t a = 0; a < axes; ++a) {
+        const int p = rds16(f, peak + 2u * a);
+        if (p == 0) continue;
+        const int v = a < f->axis_count ? f->coords[a] : 0;
+        int lo = p < 0 ? p : 0, hi = p > 0 ? p : 0;
+        if (inter) {
+            lo = rds16(f, inter + 2u * a);
+            hi = rds16(f, inter + 2u * (axes + a));
+            if (lo > p || p > hi || (lo < 0 && hi > 0)) continue;
+        }
+        if (v < lo || v > hi || v == 0) return 0.0f;
+        if (v == p) continue;
+        scalar *= v < p ? (float)(v - lo) / (float)(p - lo) : (float)(hi - v) / (float)(hi - p);
+    }
+    return scalar;
+}
+
+/* Fehlende Deltas einer Kontur interpolieren (eine Achse): wie in der Spezifikation. */
+static void iup_axis(const float* o, float* d, const uint8_t* touched, uint32_t s, uint32_t e) {
+    uint32_t first = 0xFFFFFFFFu, cnt = 0;
+    for (uint32_t i = s; i <= e; ++i)
+        if (touched[i]) {
+            if (first == 0xFFFFFFFFu) first = i;
+            ++cnt;
+        }
+    if (!cnt) return;
+    if (cnt == 1) {
+        for (uint32_t i = s; i <= e; ++i) d[i] = d[first];
+        return;
+    }
+    uint32_t a = first;
+    do {
+        uint32_t b = a == e ? s : a + 1u;
+        while (!touched[b]) b = b == e ? s : b + 1u;
+        float c1 = o[a], c2 = o[b], d1 = d[a], d2 = d[b];
+        for (uint32_t j = a == e ? s : a + 1u; j != b; j = j == e ? s : j + 1u) {
+            if (c1 == c2) {
+                d[j] = d1 == d2 ? d1 : 0.0f;
+                continue;
+            }
+            float x1 = c1, x2 = c2, e1 = d1, e2 = d2;
+            if (x1 > x2) {
+                float t = x1;
+                x1 = x2, x2 = t;
+                t = e1, e1 = e2, e2 = t;
+            }
+            const float x = o[j];
+            d[j] = x <= x1 ? e1 : x >= x2 ? e2 : e1 + (x - x1) * (e2 - e1) / (x2 - x1);
+        }
+        a = b;
+    } while (a != first);
+}
+
+/* gvar-Deltas der Glyphe g für N Punkte (einfach: Punkte + 4 Phantome; zusammengesetzt:
+ * Teile + 4). ox/oy/ends: Originalpunkte für die Interpolation (NULL bei Teilen). */
+static nhal_status gvar_deltas(const nhal_ttf_font* f, uint32_t g, uint32_t N, const float* ox, const float* oy,
+                               const uint32_t* ends, uint32_t ncont, float* dx, float* dy) {
+    for (uint32_t i = 0; i < N; ++i) dx[i] = dy[i] = 0.0f;
+    const uint32_t gv = f->gvar;
+    if (!gv || !f->varied || rd16(f, gv) != 1u || g >= rd16(f, gv + 12u)) return nhal_status_ok();
+    const uint32_t axes = rd16(f, gv + 4u), shared = rd16(f, gv + 6u);
+    const bool longo = (rd16(f, gv + 14u) & 1u) != 0;
+    const size_t arr = (size_t)gv + rd32(f, gv + 16u);
+    const size_t o0 = longo ? rd32(f, gv + 20u + 4u * g) : 2u * (size_t)rd16(f, gv + 20u + 2u * g);
+    const size_t o1 = longo ? rd32(f, gv + 24u + 4u * g) : 2u * (size_t)rd16(f, gv + 22u + 2u * g);
+    if (o1 <= o0 || arr + o1 > f->size || axes > 64u) return nhal_status_ok();
+    const size_t data = arr + o0, dend = arr + o1;
+    const uint16_t tvc = rd16(f, data);
+    size_t hdr = data + 4u, ser = data + rd16(f, data + 2u);
+    const size_t bytes = (size_t)N * (4u * sizeof(float) + 2u * sizeof(uint16_t)) + 2u * N;
+    uint8_t* mem = (uint8_t*)galloc(bytes);
+    if (!mem) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für gvar");
+    float* tx = (float*)mem; /* Deltas in der Reihenfolge der Punktliste */
+    float* ty = tx + N;
+    float* ux = ty + N; /* Deltas je Punktnummer */
+    float* uy = ux + N;
+    uint16_t* sp = (uint16_t*)(uy + N);
+    uint16_t* pp = sp + N;
+    uint8_t* touched = (uint8_t*)(pp + N);
+    uint32_t sp_count = 0;
+    bool ok = true;
+    if (tvc & 0x8000u) ok = packed_points(f, &ser, dend, sp, N, &sp_count);
+    for (uint32_t t = 0; ok && t < (tvc & 0xFFFu); ++t) {
+        const uint16_t size = rd16(f, hdr), ti = rd16(f, hdr + 2u);
+        hdr += 4u;
+        size_t peak = 0, inter = 0;
+        if (ti & 0x8000u) {
+            peak = hdr;
+            hdr += 2u * axes;
+        } else if ((ti & 0xFFFu) < shared) {
+            peak = (size_t)gv + rd32(f, gv + 8u) + 2u * axes * (ti & 0xFFFu);
+        } else {
+            ok = false;
+            break;
+        }
+        if (ti & 0x4000u) {
+            inter = hdr;
+            hdr += 4u * axes;
+        }
+        const size_t q0 = ser, next = ser + size;
+        ser = next;
+        if (next > dend) break;
+        const float scalar = tuple_scalar(f, peak, inter, axes);
+        if (scalar == 0.0f) continue;
+        size_t q = q0;
+        const uint16_t* pts = sp;
+        uint32_t count = sp_count;
+        if (ti & 0x2000u) {
+            if (!packed_points(f, &q, next, pp, N, &count)) continue;
+            pts = pp;
+        } else if (!(tvc & 0x8000u)) {
+            count = 0;
+        }
+        const uint32_t m = count ? count : N;
+        if (!packed_deltas(f, &q, next, tx, m) || !packed_deltas(f, &q, next, ty, m)) continue;
+        if (!count) {
+            for (uint32_t i = 0; i < N; ++i) dx[i] += tx[i] * scalar, dy[i] += ty[i] * scalar;
+            continue;
+        }
+        /* Einzelne Punkte: auf die Punktnummern verteilen, dann den Rest interpolieren */
+        memset(touched, 0, N);
+        for (uint32_t i = 0; i < N; ++i) ux[i] = uy[i] = 0.0f;
+        for (uint32_t k = 0; k < count; ++k) {
+            const uint32_t i = pts[k];
+            if (i >= N) continue;
+            ux[i] = tx[k], uy[i] = ty[k];
+            touched[i] = 1;
+        }
+        if (ox && ends) {
+            uint32_t s0 = 0;
+            for (uint32_t c = 0; c < ncont; ++c) {
+                const uint32_t e = ends[c];
+                if (e < s0 || e >= N - 4u) break;
+                iup_axis(ox, ux, touched, s0, e);
+                iup_axis(oy, uy, touched, s0, e);
+                s0 = e + 1u;
+            }
+        }
+        for (uint32_t i = 0; i < N; ++i) dx[i] += ux[i] * scalar, dy[i] += uy[i] * scalar;
+    }
+    gfree(mem, bytes);
+    (void)ok; /* kaputte Daten: bis dahin angewandte Tupel bleiben */
+    return nhal_status_ok();
+}
+
+/* Punkte der Glyphe g (rekursiv) an p anhängen. phantom (optional): Breiten-Änderung aus gvar. */
+static nhal_status collect(const nhal_ttf_font* f, uint32_t g, gpts* p, int depth, float* phantom_adv) {
+    uint32_t at, len;
+    if (phantom_adv) *phantom_adv = 0.0f;
+    if (depth > MAX_COMPOSITE_DEPTH || !glyph_range(f, g, &at, &len)) return nhal_status_ok();
+    const int contours = rds16(f, at);
+    const uint32_t end = at + len;
+    if (contours > 0) {
+        const uint32_t ends = at + 10u;
+        const uint32_t n = (uint32_t)rd16(f, ends + 2u * (uint32_t)(contours - 1)) + 1u;
+        if (!gp_reserve(p, n, (uint32_t)contours)) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Glyphe zu groß");
+        const uint32_t base = p->n;
+        float* xs = p->x + base;
+        float* ys = p->y + base;
+        uint8_t* fl = p->on + base;
+        uint32_t q = ends + 2u * (uint32_t)contours;
+        q += 2u + rd16(f, q); /* Hinting-Programm überspringen */
+        for (uint32_t i = 0; i < n;) { /* Flags mit Wiederholung */
+            const uint8_t flag = rd8(f, q++);
+            fl[i++] = flag;
+            if (flag & 8u) {
+                uint32_t rep = rd8(f, q++);
+                while (rep-- && i < n) fl[i++] = flag;
+            }
+        }
+        int32_t v = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (fl[i] & 2u) {
+                const int32_t dv = rd8(f, q++);
+                v += (fl[i] & 16u) ? dv : -dv;
+            } else if (!(fl[i] & 16u)) {
+                v += rds16(f, q);
+                q += 2u;
+            }
+            xs[i] = (float)v;
+        }
+        v = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (fl[i] & 4u) {
+                const int32_t dv = rd8(f, q++);
+                v += (fl[i] & 32u) ? dv : -dv;
+            } else if (!(fl[i] & 32u)) {
+                v += rds16(f, q);
+                q += 2u;
+            }
+            ys[i] = (float)v;
+            fl[i] &= 1u;
+        }
+        uint32_t nc = 0;
+        for (int c = 0; c < contours; ++c) {
+            const uint32_t e = rd16(f, ends + 2u * (uint32_t)c);
+            if (e >= n || (nc && e < p->ends[p->nc + nc - 1u] - base + 1u)) break;
+            p->ends[p->nc + nc++] = base + e;
+        }
+        if (f->varied && f->gvar) {
+            const uint32_t N = n + 4u;
+            const size_t bytes = (size_t)N * 2u * sizeof(float) + (size_t)nc * sizeof(uint32_t);
+            float* d = (float*)galloc(bytes);
+            if (!d) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für gvar");
+            uint32_t* le = (uint32_t*)(d + 2u * N);
+            for (uint32_t c = 0; c < nc; ++c) le[c] = p->ends[p->nc + c] - base;
+            const nhal_status s = gvar_deltas(f, g, N, xs, ys, le, nc, d, d + N);
+            if (!s.code) {
+                for (uint32_t i = 0; i < n; ++i) xs[i] += d[i], ys[i] += d[N + i];
+                if (phantom_adv) *phantom_adv = d[n + 1u] - d[n];
+            }
+            gfree(d, bytes);
+            if (s.code) return s;
+        }
+        p->n += n;
+        p->nc += nc;
+        return nhal_status_ok();
+    }
+    if (contours == 0) return nhal_status_ok();
+    /* Zusammengesetzt: erst die Teile zählen (gvar-Deltas verschieben die Teile) */
+    uint32_t ncomp = 0;
+    {
+        uint32_t q = at + 10u;
+        uint16_t flags;
+        do {
+            if (q + 4u > end || ncomp >= 4096u) break;
+            flags = rd16(f, q);
+            q += 4u + ((flags & 1u) ? 4u : 2u) + ((flags & 8u) ? 2u : (flags & 0x40u) ? 4u : (flags & 0x80u) ? 8u : 0u);
+            ++ncomp;
+        } while (flags & 0x20u);
+    }
+    float* cd = NULL;
+    const size_t cd_bytes = (size_t)(ncomp + 4u) * 2u * sizeof(float);
+    if (f->varied && f->gvar) {
+        cd = (float*)galloc(cd_bytes);
+        if (!cd) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für gvar");
+        const nhal_status s = gvar_deltas(f, g, ncomp + 4u, NULL, NULL, NULL, 0, cd, cd + ncomp + 4u);
+        if (s.code) {
+            gfree(cd, cd_bytes);
+            return s;
+        }
+        if (phantom_adv) *phantom_adv = cd[ncomp + 1u] - cd[ncomp];
+    }
+    const uint32_t first = p->n;
+    uint32_t q = at + 10u;
+    nhal_status st = nhal_status_ok();
+    for (uint32_t k = 0; k < ncomp && !st.code; ++k) {
+        const uint16_t flags = rd16(f, q), part = rd16(f, q + 2u);
+        q += 4u;
+        int32_t a1, a2;
+        if (flags & 1u) {
+            a1 = (flags & 2u) ? rds16(f, q) : rd16(f, q);
+            a2 = (flags & 2u) ? rds16(f, q + 2u) : rd16(f, q + 2u);
+            q += 4u;
+        } else {
+            a1 = (flags & 2u) ? (int8_t)rd8(f, q) : rd8(f, q);
+            a2 = (flags & 2u) ? (int8_t)rd8(f, q + 1u) : rd8(f, q + 1u);
+            q += 2u;
+        }
+        float ma = 1.0f, mb = 0.0f, mc = 0.0f, md = 1.0f;
+        if (flags & 8u) {
+            ma = md = f2dot14(f, q);
+            q += 2u;
+        } else if (flags & 0x40u) {
+            ma = f2dot14(f, q);
+            md = f2dot14(f, q + 2u);
+            q += 4u;
+        } else if (flags & 0x80u) {
+            ma = f2dot14(f, q);
+            mb = f2dot14(f, q + 2u);
+            mc = f2dot14(f, q + 4u);
+            md = f2dot14(f, q + 6u);
+            q += 8u;
+        }
+        const uint32_t start = p->n;
+        st = collect(f, part, p, depth + 1, NULL);
+        if (st.code) break;
+        for (uint32_t i = start; i < p->n; ++i) {
+            const float x = p->x[i], y = p->y[i];
+            p->x[i] = ma * x + mc * y;
+            p->y[i] = mb * x + md * y;
+        }
+        float ox = 0.0f, oy = 0.0f;
+        if (flags & 2u) {
+            ox = (float)a1 + (cd ? cd[k] : 0.0f);
+            oy = (float)a2 + (cd ? cd[ncomp + 4u + k] : 0.0f);
+        } else if ((uint32_t)a1 < start - first && (uint32_t)a2 < p->n - start) { /* Punkt-Anbindung */
+            ox = p->x[first + (uint32_t)a1] - p->x[start + (uint32_t)a2];
+            oy = p->y[first + (uint32_t)a1] - p->y[start + (uint32_t)a2];
+        }
+        for (uint32_t i = start; i < p->n; ++i) p->x[i] += ox, p->y[i] += oy;
+    }
+    gfree(cd, cd_bytes);
+    return st;
+}
+
+/* Konturen der gesammelten Punkte (in Schrifteinheiten) mit m rastern. */
+static void emit_points(const gpts* p, const xform* m, raster* r) {
     uint32_t s = 0;
-    for (int c = 0; c < contours; ++c) {
-        uint32_t e = rd16(f, ends + 2u * (uint32_t)c);
-        if (e >= n || e < s) break;
+    for (uint32_t c = 0; c < p->nc; ++c) {
+        const uint32_t e = p->ends[c];
+        if (e >= p->n || e < s) break;
         const uint32_t cnt = e - s + 1u;
+#define PX(i) (m->a * p->x[i] + m->c * p->y[i] + m->e)
+#define PY(i) (m->b * p->x[i] + m->d * p->y[i] + m->f)
         /* Startpunkt: erster Punkt auf der Kurve, sonst Mitte zwischen erstem und letztem */
         float sx, sy;
         uint32_t first, todo;
-        if (fl[s] & 1u) {
-            sx = xs[s];
-            sy = ys[s];
+        if (p->on[s]) {
+            sx = PX(s), sy = PY(s);
             first = s + 1u;
             todo = cnt - 1u;
-        } else if (fl[e] & 1u) {
-            sx = xs[e];
-            sy = ys[e];
+        } else if (p->on[e]) {
+            sx = PX(e), sy = PY(e);
             first = s;
             todo = cnt - 1u;
         } else {
-            sx = 0.5f * (xs[s] + xs[e]);
-            sy = 0.5f * (ys[s] + ys[e]);
+            sx = 0.5f * (PX(s) + PX(e));
+            sy = 0.5f * (PY(s) + PY(e));
             first = s;
             todo = cnt;
         }
@@ -1040,8 +1384,8 @@ static nhal_status simple_glyph(const nhal_ttf_font* f, uint32_t at, uint32_t le
         bool ctrl = false;
         for (uint32_t k = 0; k < todo; ++k) {
             const uint32_t i = first + k;
-            const float x = xs[i], y = ys[i];
-            if (fl[i] & 1u) {
+            const float x = PX(i), y = PY(i);
+            if (p->on[i]) {
                 if (ctrl) quad(r, px, py, cx, cy, x, y);
                 else line(r, px, py, x, y);
                 px = x;
@@ -1059,63 +1403,48 @@ static nhal_status simple_glyph(const nhal_ttf_font* f, uint32_t at, uint32_t le
                 ctrl = true;
             }
         }
+#undef PX
+#undef PY
         if (ctrl) quad(r, px, py, cx, cy, sx, sy);
         else line(r, px, py, sx, sy);
         s = e + 1u;
     }
-    g_alloc->free(g_alloc->user, mem, bytes);
-    return nhal_status_ok();
 }
 
 static nhal_status outline(const nhal_ttf_font* f, uint32_t g, const xform* m, raster* r, int depth) {
-    uint32_t at, len;
-    if (depth > MAX_COMPOSITE_DEPTH || !glyph_range(f, g, &at, &len)) return nhal_status_ok();
-    const int contours = rds16(f, at);
-    if (contours > 0) return simple_glyph(f, at, len, contours, m, r);
-    if (contours == 0) return nhal_status_ok();
-    /* Zusammengesetzt: Teile mit eigener Verschiebung bzw. Matrix */
-    uint32_t p = at + 10u;
-    const uint32_t end = at + len;
-    uint16_t flags;
-    do {
-        if (p + 4u > end) break;
-        flags = rd16(f, p);
-        const uint16_t part = rd16(f, p + 2u);
-        p += 4u;
-        float dx = 0.0f, dy = 0.0f;
-        if (flags & 1u) {
-            if (flags & 2u) {
-                dx = (float)rds16(f, p);
-                dy = (float)rds16(f, p + 2u);
-            }
-            p += 4u;
-        } else {
-            if (flags & 2u) {
-                dx = (float)(int8_t)rd8(f, p);
-                dy = (float)(int8_t)rd8(f, p + 1u);
-            }
-            p += 2u;
+    gpts p;
+    memset(&p, 0, sizeof p);
+    const nhal_status s = collect(f, g, &p, depth, NULL);
+    if (!s.code) emit_points(&p, m, r);
+    gp_free(&p);
+    return s;
+}
+
+/* Kontrollpunkt-Grenzen der (variierten) glyf-Glyphe; false = leer. */
+static bool glyf_points_bounds(const nhal_ttf_font* f, uint32_t g, float* x0, float* y0, float* x1, float* y1) {
+    gpts p;
+    memset(&p, 0, sizeof p);
+    bool any = false;
+    if (!collect(f, g, &p, 0, NULL).code && p.n) {
+        *x0 = *x1 = p.x[0], *y0 = *y1 = p.y[0];
+        for (uint32_t i = 1; i < p.n; ++i) {
+            *x0 = p.x[i] < *x0 ? p.x[i] : *x0, *x1 = p.x[i] > *x1 ? p.x[i] : *x1;
+            *y0 = p.y[i] < *y0 ? p.y[i] : *y0, *y1 = p.y[i] > *y1 ? p.y[i] : *y1;
         }
-        xform c = { 1.0f, 0.0f, 0.0f, 1.0f, dx, dy };
-        if (flags & 8u) {
-            c.a = c.d = f2dot14(f, p);
-            p += 2u;
-        } else if (flags & 0x40u) {
-            c.a = f2dot14(f, p);
-            c.d = f2dot14(f, p + 2u);
-            p += 4u;
-        } else if (flags & 0x80u) {
-            c.a = f2dot14(f, p);
-            c.b = f2dot14(f, p + 2u);
-            c.c = f2dot14(f, p + 4u);
-            c.d = f2dot14(f, p + 6u);
-            p += 8u;
-        }
-        const xform t = compose(m, &c);
-        const nhal_status s = outline(f, part, &t, r, depth + 1);
-        if (s.code != NHAL_OK) return s;
-    } while (flags & 0x20u);
-    return nhal_status_ok();
+        any = true;
+    }
+    gp_free(&p);
+    return any;
+}
+
+/* Breiten-Änderung aus den Phantompunkten von gvar (ohne HVAR). */
+static float gvar_advance(const nhal_ttf_font* f, uint32_t g) {
+    gpts p;
+    memset(&p, 0, sizeof p);
+    float adv = 0.0f;
+    if (collect(f, g, &p, 0, &adv).code) adv = 0.0f;
+    gp_free(&p);
+    return adv;
 }
 
 /* ── CFF: Type-2-Charstrings ──────────────────────────────────────────── */
@@ -1988,8 +2317,6 @@ static uint32_t tt_axes(const nhal_ttf_font* f, nhal_ttf_axis* out, uint32_t cap
 static nhal_status tt_set_variation(nhal_ttf_font* f, const nhal_ttf_variation* v, uint32_t n) {
     if (!f || (n && !v)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Schrift oder Werte fehlen");
     if (n && !f->axis_count) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Schrift ohne Achsen ('fvar')");
-    if (n && !f->cff2)
-        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Variationen von TrueType-Umrissen ('gvar') fehlen noch");
     bool varied = false;
     for (uint32_t a = 0; a < f->axis_count; ++a) {
         uint32_t tag;

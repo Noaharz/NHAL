@@ -40,11 +40,15 @@
  * Variationen (neu, hinten an der Tabelle): axes() nennt die Achsen aus
  * 'fvar' (z. B. 'wght' 100–900), set_variation() wählt Werte in Nutzer-
  * Einheiten; fehlende Achsen bleiben auf dem Standard, Werte werden auf den
- * Bereich begrenzt, 'avar' wird angewandt. Wirkt auf CFF2-Umrisse (blend)
- * und Breiten ('HVAR'). TrueType-Umrisse mit 'gvar' werden noch nicht
- * variiert: set_variation liefert dort NHAL_ERR_UNSUPPORTED. set_variation
- * ändert die Schrift und darf nicht gleichzeitig mit anderen Aufrufen auf
- * derselben Schrift laufen.
+ * Bereich begrenzt, 'avar' wird angewandt. Wirkt auf CFF2-Umrisse (blend),
+ * TrueType-Umrisse ('gvar' mit Punktlisten, Interpolation der übrigen Punkte,
+ * Versatz zusammengesetzter Teile) und Breiten ('HVAR', sonst die
+ * Phantompunkte aus 'gvar'). Bei variierten TrueType-Glyphen kommen die
+ * Grenzen in glyph_info() aus den Kontrollpunkten. Ohne 'fvar' liefert
+ * set_variation NHAL_ERR_UNSUPPORTED. set_variation ändert die Schrift und
+ * darf nicht gleichzeitig mit anderen Aufrufen auf derselben Schrift laufen.
+ * Zusammengesetzte Glyphen mit Punkt-Anbindung (statt Versatz) werden richtig
+ * zusammengesetzt.
  *
  * bake() packt Zeichen in einen RGBA-Atlas (weiß, Alpha = Abdeckung) und
  * füllt nhal_gfx2d_glyph – passend für gfx2d.batch font_create() und damit

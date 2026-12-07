@@ -3,7 +3,8 @@
  * (Quadrat, Kreis nur aus Kontrollpunkten, zusammengesetzte Glyphe mit
  * Skalierung, Kerning, cmap Format 4 bzw. 12), dazu eine Fassung mit GPOS und
  * eine OpenType-Schrift mit CFF-Umrissen, eine variable mit CFF2 (blend in
- * Glyphe und Subroutine, vsindex, fvar, avar, HVAR) und eine mit GSUB/GDEF (Ligatur,
+ * Glyphe und Subroutine, vsindex, fvar, avar, HVAR), eine variable TrueType-Schrift
+ * (gvar mit Punktliste, Interpolation, Phantompunkten und Teil-Versatz) und eine mit GSUB/GDEF (Ligatur,
  * verketteter Kontext, Mehrfach-Ersetzung, Extension, Lookup-Flag), und prüft Maße, Rasterung
  * (exakte Abdeckung, Kantenglättung bei halben Pixeln), Atlas und Fehler.
  * Kaputte Dateien (abgeschnitten, Bytes verfälscht) dürfen nur Fehler oder
@@ -358,7 +359,35 @@ static size_t put_gdef(size_t at) {
     return 24;
 }
 
-enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16 };
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32 };
+
+/* fvar: 'wght' 100 / 400 / 900 */
+static size_t put_fvar(size_t p) {
+    w16(p, 1), w16(p + 4, 16), w16(p + 6, 2), w16(p + 8, 1), w16(p + 10, 20), w16(p + 14, 8);
+    memcpy(&g_font[p + 16], "wght", 4), w32(p + 20, 100u << 16), w32(p + 24, 400u << 16), w32(p + 28, 900u << 16);
+    w16(p + 34, 256);
+    return 36;
+}
+
+/* gvar für die glyf-Glyphen bei wght = 900 (Spitze 1):
+ * Glyphe 1: nur Punkte 0, 3 und Phantom 5 (rechts) – Punkt 3 und Phantom +300, Punkt 2 folgt per Interpolation;
+ * Glyphe 3 (zusammengesetzt): Versatz des Teils +100. */
+static size_t put_gvar(size_t at) {
+    w16(at, 1), w16(at + 4, 1), w16(at + 12, 4), w32(at + 16, 32);
+    w16(at + 20, 0), w16(at + 22, 0), w16(at + 24, 12), w16(at + 26, 12), w16(at + 28, 20);
+    size_t d = at + 32;
+    static const uint8_t g1[23] = { 0, 1, 0, 10, 0, 13, 0xA0, 0, 0x40, 0, /* Kopf, Tupel: privat, eigene Spitze */
+                                    3, 0x02, 0, 3, 2,                    /* Punkte 0, 3, 5 */
+                                    0x42, 0, 0, 0x01, 0x2C, 0x01, 0x2C,   /* x: 0, 300, 300 */
+                                    0x82 };                              /* y: 0, 0, 0 */
+    memcpy(&g_font[d], g1, sizeof g1);
+    d += 24;
+    static const uint8_t g3[15] = { 0, 1, 0, 10, 0, 5, 0x80, 0, 0x40, 0, /* alle Punkte (1 Teil + 4 Phantome) */
+                                    0x40, 0, 100, 0x83,                  /* x: 100, 0, 0, 0, 0 */
+                                    0x84 };                              /* y: 0 × 5 */
+    memcpy(&g_font[d], g3, sizeof g3);
+    return 32 + 24 + 16;
+}
 
 static size_t build(int kind) {
     memset(g_font, 0, sizeof g_font);
@@ -398,12 +427,8 @@ static size_t build(int kind) {
         table* x = &t[nt++];
         x->tag = "CFF2", x->at = p, x->len = put_cff2(p);
         p += (x->len + 3) & ~(size_t)3;
-        /* fvar: 'wght' 100 / 400 / 900 */
         x = &t[nt++];
-        x->tag = "fvar", x->at = p, x->len = 36;
-        w16(p, 1), w16(p + 4, 16), w16(p + 6, 2), w16(p + 8, 1), w16(p + 10, 20), w16(p + 14, 8);
-        memcpy(&g_font[p + 16], "wght", 4), w32(p + 20, 100u << 16), w32(p + 24, 400u << 16), w32(p + 28, 900u << 16);
-        w16(p + 34, 256);
+        x->tag = "fvar", x->at = p, x->len = put_fvar(p);
         p += 36;
         /* avar: 0,5 → 0,25 */
         x = &t[nt++];
@@ -426,6 +451,14 @@ static size_t build(int kind) {
         table* x = &t[nt++];
         x->tag = "glyf", x->at = p, x->len = put_glyf(p, loca);
         p += (x->len + 3) & ~(size_t)3;
+        if (kind & FONT_GVAR) {
+            x = &t[nt++];
+            x->tag = "fvar", x->at = p, x->len = put_fvar(p);
+            p += 36;
+            x = &t[nt++];
+            x->tag = "gvar", x->at = p, x->len = put_gvar(p);
+            p += (x->len + 3) & ~(size_t)3;
+        }
     }
     if (kind & FONT_GPOS) {
         table* x = &t[nt++];
@@ -670,6 +703,38 @@ static void cff2(void) {
     printf("truetype_test: CFF2 – blend (auch in Subroutine, zwei Werte, vsindex), avar 0,5 → 0,25, HVAR-Breiten\n");
 }
 
+/* Pixelgrenzen und Breite bei scale 1. */
+static bool info_is(const nhal_ttf_font* f, uint32_t g, int adv, int x0, int x1, int y0) {
+    nhal_ttf_glyph_info gi;
+    if (T->glyph_info(f, g, 1.0f, &gi).code != NHAL_OK) return false;
+    return absd(gi.advance - (float)adv) < 1e-3 && gi.x0 == x0 && gi.x1 == x1 && gi.y0 == y0;
+}
+
+static void gvar(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_GVAR);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    CHECK(T->axes(f, NULL, 0) == 1);
+    CHECK(info_is(f, 1, 600, 0, 500, -500) && info_is(f, 3, 600, 500, 750, -250));
+    const nhal_ttf_variation full = { NHAL_TTF_TAG('w', 'g', 'h', 't'), 900.0f };
+    CHECK_OK(T->set_variation(f, &full, 1));
+    CHECK(info_is(f, 1, 900, 0, 800, -500));          /* Punkt 2 interpoliert, Breite über Phantom */
+    CHECK(info_is(f, 3, 600, 600, 1000, -250));       /* Teil variiert mit, Versatz +100 */
+    CHECK(info_is(f, 2, 600, 0, 500, -500));          /* ohne Daten unverändert */
+    uint8_t px[16 * 10];
+    CHECK_OK(T->rasterize(f, 1, 0.02f, px, 16, 10, 16)); /* 800 × 500 = 16 × 10 Pixel */
+    int covered = 0;
+    for (int i = 0; i < 160; ++i) covered += px[i] == 255;
+    CHECK(covered == 160);
+    const nhal_ttf_variation half = { NHAL_TTF_TAG('w', 'g', 'h', 't'), 650.0f };
+    CHECK_OK(T->set_variation(f, &half, 1));
+    CHECK(info_is(f, 1, 750, 0, 650, -500) && info_is(f, 3, 600, 550, 875, -250));
+    T->destroy(f);
+    printf("truetype_test: gvar – Punktliste mit Interpolation, Phantom-Breite, zusammengesetzte Glyphe\n");
+}
+
 /* Formen mit gewählten Features; prüft Glyphen und Cluster. */
 static bool shaped(const nhal_ttf_font* f, const char* text, const char* feature, const uint32_t* want_g,
                    const uint32_t* want_c, uint32_t want_n) {
@@ -743,9 +808,9 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[5] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2 };
+    static const int kinds[6] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 5]);
+        g_size = build(kinds[round % 6]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -756,7 +821,7 @@ static void broken(void) {
         }
         if (T->load(copy, g_size, &f).code != NHAL_OK) continue;
         ++loaded;
-        if (round % 5 == 4 && T->struct_size >= sizeof *T) { /* CFF2 an verschiedenen Achsenwerten */
+        if (round % 6 >= 4 && T->struct_size >= sizeof *T) { /* CFF2 und gvar an verschiedenen Achsenwerten */
             const nhal_ttf_variation v = { NHAL_TTF_TAG('w', 'g', 'h', 't'), (float)(100 + (round * 37) % 900) };
             (void)T->set_variation(f, &v, 1);
         }
@@ -881,6 +946,7 @@ int main(void) {
     synthetic();
     gpos_and_cff();
     if (T->struct_size >= sizeof *T) cff2();
+    if (T->struct_size >= sizeof *T) gvar();
     if (T->struct_size >= sizeof *T) gsub();
     broken();
     real_font();
