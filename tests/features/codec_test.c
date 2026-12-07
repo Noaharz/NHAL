@@ -17,6 +17,7 @@
 static const nhal_audio_decode_v1* D;
 static float g_out[FIXTURE_FRAMES * 2 + 4096];
 static int32_t g_ref[FIXTURE_FRAMES][2];
+static float g_str[FIXTURE_FRAMES * 2 + 4096];
 
 /* Ganzzahlige Division mit Abrunden wie Python (//). */
 static int32_t floordiv(int32_t a, int32_t b) {
@@ -203,6 +204,45 @@ static void lossy(const uint8_t* data, size_t size, const char* name, nhal_audio
     robustness(data, size, name);
 }
 
+/* Strom gegen decode(): krumme Blockgrößen, Sprünge vor und zurück, Ende. */
+static void stream(const uint8_t* data, size_t size, const char* name) {
+    nhal_audio_file_info fi;
+    uint64_t n = 0;
+    CHECK_OK(D->decode(data, size, g_out, FIXTURE_FRAMES + 2048, &fi, &n));
+    const uint32_t ch = fi.channels;
+    nhal_audio_stream* st = NULL;
+    nhal_audio_file_info si;
+    CHECK_OK(D->stream_open(data, size, &si, &st));
+    if (!st) return;
+    CHECK(si.frames == fi.frames && si.channels == ch);
+    uint64_t got = 0, k = 0;
+    for (uint64_t chunk = 1; got < FIXTURE_FRAMES + 2048; chunk = chunk * 7 % 1000 + 1) {
+        if (chunk > FIXTURE_FRAMES + 2048 - got) chunk = FIXTURE_FRAMES + 2048 - got;
+        CHECK_OK(D->stream_read(st, g_str + got * ch, chunk, &k));
+        got += k;
+        if (k < chunk) break;
+    }
+    CHECK(got == n && memcmp(g_str, g_out, (size_t)(n * ch) * sizeof(float)) == 0);
+    CHECK_OK(D->stream_read(st, g_str, 16, &k));
+    CHECK(k == 0 && D->stream_tell(st) == n);
+    CHECK_OK(D->stream_seek(st, 1234));
+    CHECK_OK(D->stream_read(st, g_str, 500, &k));
+    CHECK(k == 500 && memcmp(g_str, g_out + 1234 * ch, 500 * ch * sizeof(float)) == 0 && D->stream_tell(st) == 1734);
+    CHECK_OK(D->stream_seek(st, 100));
+    CHECK_OK(D->stream_read(st, g_str, 50, &k));
+    CHECK(k == 50 && memcmp(g_str, g_out + 100 * ch, 50 * ch * sizeof(float)) == 0);
+    CHECK_OK(D->stream_seek(st, n + 10));
+    CHECK_OK(D->stream_read(st, g_str, 16, &k));
+    CHECK(k == 0);
+    CHECK(D->stream_read(st, NULL, 16, &k).code == NHAL_ERR_INVALID_ARGUMENT);
+    D->stream_close(st);
+    st = NULL;
+    CHECK(D->stream_open(data, size / 64, NULL, &st).code != NHAL_OK || st);
+    D->stream_close(st);
+    printf("codec_test: %s als Strom – %llu Frames gleich wie decode(), Sprünge vor und zurück\n", name,
+           (unsigned long long)n);
+}
+
 int main(void) {
     nhal_context* ctx = NULL;
     const nhal_request req[1] = { { NHAL_FEATURE_AUDIO_DECODE, 1u, NHAL_REQUIRED } };
@@ -216,6 +256,16 @@ int main(void) {
     lossy(fixture_mp3_mono_vbr, sizeof fixture_mp3_mono_vbr, "MP3 VBR mono (MPEG-2)", NHAL_AUDIO_CONTAINER_MP3, 1,
           12.0);
     lossy(fixture_ogg_stereo, sizeof fixture_ogg_stereo, "Ogg Vorbis stereo", NHAL_AUDIO_CONTAINER_OGG, 2, 25.0);
+    if (D->struct_size >= sizeof *D) {
+        stream(fixture_flac16, sizeof fixture_flac16, "FLAC 16 Bit");
+        stream(fixture_flac24, sizeof fixture_flac24, "FLAC 24 Bit");
+        stream(fixture_mp3_stereo, sizeof fixture_mp3_stereo, "MP3 stereo");
+        stream(fixture_mp3_mono_vbr, sizeof fixture_mp3_mono_vbr, "MP3 VBR mono");
+        stream(fixture_ogg_stereo, sizeof fixture_ogg_stereo, "Ogg Vorbis");
+        CHECK(D->stream_open(fixture_flac16, sizeof fixture_flac16, NULL, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+        D->stream_close(NULL);
+        CHECK(D->stream_tell(NULL) == 0);
+    }
     nhal_shutdown(ctx);
     return check_report("codec_test");
 }

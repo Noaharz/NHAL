@@ -1005,110 +1005,126 @@ nhal_status nhal_vorbis_probe(const uint8_t* p, size_t n, const nhal_allocator* 
     return s;
 }
 
-nhal_status nhal_vorbis_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                               uint64_t* written) {
-    *written = 0;
+typedef struct vorbis_stream {
+    const nhal_allocator* a;
+    vorbis v;
+    ogg_reader r;
+    packet_buf pb;
+    decoder d;
+    int64_t g;
+    uint64_t limit, done;
+    float* out; /* höchstens bs1/2 Frames je Block */
+} vorbis_stream;
+
+void nhal_vorbis_close(void* state) {
+    vorbis_stream* vs = (vorbis_stream*)state;
+    if (!vs) return;
+    const nhal_allocator* a = vs->a;
+    if (vs->pb.data) a->free(a->user, vs->pb.data, vs->pb.cap);
+    arena_free(&vs->v.ar);
+    a->free(a->user, vs, sizeof *vs);
+}
+
+nhal_status nhal_vorbis_open(const uint8_t* p, size_t n, const nhal_allocator* a, void** state) {
+    *state = NULL;
     nhal_audio_file_info info;
     nhal_status s = nhal_vorbis_probe(p, n, a, &info);
     if (s.code != NHAL_OK) return s;
-    if (!out) {
-        *written = info.frames;
-        return nhal_status_ok();
-    }
-    vorbis v;
-    memset(&v, 0, sizeof v);
-    v.ar.a = a;
-    ogg_reader r;
-    memset(&r, 0, sizeof r);
-    r.p = p;
-    r.n = n;
-    packet_buf pb = { a, NULL, 0, 0 };
-    int64_t g = 0;
+    vorbis_stream* vs = (vorbis_stream*)a->alloc(a->user, sizeof *vs, _Alignof(vorbis_stream));
+    if (!vs) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für Vorbis");
+    memset(vs, 0, sizeof *vs);
+    vs->a = a;
+    vorbis* v = &vs->v;
+    v->ar.a = a;
+    vs->r.p = p;
+    vs->r.n = n;
+    vs->pb.a = a;
+    vs->d.v = v;
+    decoder* d = &vs->d;
     vorbis_head h;
-    decoder d;
-    memset(&d, 0, sizeof d);
-    d.v = &v;
     /* drei Köpfe */
-    if (!next_packet(&r, &pb, &g)) {
+    if (!next_packet(&vs->r, &vs->pb, &vs->g)) {
         s = bad("Ogg ohne Pakete");
-        goto done;
+        goto fail;
     }
-    s = parse_ident(pb.data, pb.len, &h);
-    if (s.code != NHAL_OK) goto done;
-    v.channels = h.channels;
-    v.rate = h.rate;
-    v.bs[0] = h.bs0;
-    v.bs[1] = h.bs1;
-    if (!next_packet(&r, &pb, &g) || pb.len < 7 || pb.data[0] != 3) {
+    s = parse_ident(vs->pb.data, vs->pb.len, &h);
+    if (s.code != NHAL_OK) goto fail;
+    v->channels = h.channels;
+    v->rate = h.rate;
+    v->bs[0] = h.bs0;
+    v->bs[1] = h.bs1;
+    if (!next_packet(&vs->r, &vs->pb, &vs->g) || vs->pb.len < 7 || vs->pb.data[0] != 3) {
         s = bad("Vorbis: Kommentar-Kopf fehlt");
-        goto done;
+        goto fail;
     }
-    if (!next_packet(&r, &pb, &g)) {
+    if (!next_packet(&vs->r, &vs->pb, &vs->g)) {
         s = bad("Vorbis: Setup-Kopf fehlt");
-        goto done;
+        goto fail;
     }
-    s = read_setup(&v, pb.data, pb.len);
-    if (s.code != NHAL_OK) goto done;
-    if (!prepare(&v)) {
-        s = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für Vorbis");
-        goto done;
-    }
+    s = read_setup(v, vs->pb.data, vs->pb.len);
+    if (s.code != NHAL_OK) goto fail;
+    if (!prepare(v)) goto oom;
     {
-        const int big = v.bs[1];
+        const int big = v->bs[1];
         int max_parts = 1;
-        for (int i = 0; i < v.nresidues; ++i) {
-            const int parts = (int)((uint32_t)(big / 2 * v.channels) / v.residues[i].psize) + 1;
+        for (int i = 0; i < v->nresidues; ++i) {
+            const int parts = (int)((uint32_t)(big / 2 * v->channels) / v->residues[i].psize) + 1;
             if (parts > max_parts) max_parts = parts;
         }
-        for (int c = 0; c < v.channels; ++c) {
-            d.pcm[c] = (float*)arena_alloc(&v.ar, sizeof(float) * (size_t)big);
-            d.prev[c] = (float*)arena_alloc(&v.ar, sizeof(float) * (size_t)big);
-            d.spec[c] = (float*)arena_alloc(&v.ar, sizeof(float) * (size_t)big / 2);
-            if (!d.pcm[c] || !d.prev[c] || !d.spec[c]) {
-                s = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für Vorbis");
-                goto done;
-            }
+        for (int c = 0; c < v->channels; ++c) {
+            d->pcm[c] = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big);
+            d->prev[c] = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big);
+            d->spec[c] = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big / 2);
+            if (!d->pcm[c] || !d->prev[c] || !d->spec[c]) goto oom;
         }
-        d.work = (float*)arena_alloc(&v.ar, sizeof(float) * (size_t)big * 2);
-        d.interleave = (float*)arena_alloc(&v.ar, sizeof(float) * (size_t)big / 2 * (size_t)v.channels);
-        d.classif = (int*)arena_alloc(&v.ar, sizeof(int) * (size_t)max_parts * (size_t)v.channels);
-        if (!d.work || !d.interleave || !d.classif) {
-            s = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für Vorbis");
-            goto done;
-        }
+        d->work = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big * 2);
+        d->interleave = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big / 2 * (size_t)v->channels);
+        d->classif = (int*)arena_alloc(&v->ar, sizeof(int) * (size_t)max_parts * (size_t)v->channels);
+        vs->out = (float*)arena_alloc(&v->ar, sizeof(float) * (size_t)big / 2 * (size_t)v->channels);
+        if (!d->work || !d->interleave || !d->classif || !vs->out) goto oom;
     }
-    {
-        const uint64_t limit = info.frames && info.frames < capacity ? info.frames : capacity;
-        uint64_t done_frames = 0;
-        const int nch = v.channels;
-        while (done_frames < limit && next_packet(&r, &pb, &g)) {
-            const int bn = audio_packet(&d, pb.data, pb.len);
-            if (!bn) continue;
-            if (d.prev_n) {
-                /* von der Mitte des vorigen bis zur Mitte dieses Blocks */
-                const int start = bn / 4 - d.prev_n / 4, count = d.prev_n / 4 + bn / 4;
-                for (int i = 0; i < count && done_frames < limit; ++i, ++done_frames) {
-                    const int x = start + i, yv = x - bn / 4 + 3 * d.prev_n / 4;
-                    for (int c = 0; c < nch; ++c) {
-                        float sample = 0.0f;
-                        if (x >= 0 && x < bn) sample += d.pcm[c][x];
-                        if (yv >= 0 && yv < d.prev_n) sample += d.prev[c][yv];
-                        sample = sample > 1.0f ? 1.0f : sample < -1.0f ? -1.0f : sample;
-                        out[done_frames * (uint64_t)nch + (uint64_t)c] = sample;
-                    }
+    vs->limit = info.frames ? info.frames : UINT64_MAX;
+    *state = vs;
+    return nhal_status_ok();
+oom:
+    s = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für Vorbis");
+fail:
+    nhal_vorbis_close(vs);
+    return s;
+}
+
+uint32_t nhal_vorbis_next(void* state, const float** pcm) {
+    vorbis_stream* vs = (vorbis_stream*)state;
+    decoder* d = &vs->d;
+    const int nch = vs->v.channels;
+    while (vs->done < vs->limit && next_packet(&vs->r, &vs->pb, &vs->g)) {
+        const int bn = audio_packet(d, vs->pb.data, vs->pb.len);
+        if (!bn) continue;
+        uint32_t k = 0;
+        if (d->prev_n) {
+            /* von der Mitte des vorigen bis zur Mitte dieses Blocks */
+            const int start = bn / 4 - d->prev_n / 4, count = d->prev_n / 4 + bn / 4;
+            for (int i = 0; i < count && vs->done < vs->limit; ++i, ++vs->done, ++k) {
+                const int x = start + i, yv = x - bn / 4 + 3 * d->prev_n / 4;
+                for (int c = 0; c < nch; ++c) {
+                    float sample = 0.0f;
+                    if (x >= 0 && x < bn) sample += d->pcm[c][x];
+                    if (yv >= 0 && yv < d->prev_n) sample += d->prev[c][yv];
+                    sample = sample > 1.0f ? 1.0f : sample < -1.0f ? -1.0f : sample;
+                    vs->out[(size_t)k * (size_t)nch + (size_t)c] = sample;
                 }
             }
-            for (int c = 0; c < nch; ++c) {
-                float* t = d.prev[c];
-                d.prev[c] = d.pcm[c];
-                d.pcm[c] = t;
-            }
-            d.prev_n = bn;
         }
-        *written = done_frames;
+        for (int c = 0; c < nch; ++c) {
+            float* t = d->prev[c];
+            d->prev[c] = d->pcm[c];
+            d->pcm[c] = t;
+        }
+        d->prev_n = bn;
+        if (k) {
+            *pcm = vs->out;
+            return k;
+        }
     }
-done:
-    if (pb.data) a->free(a->user, pb.data, pb.cap);
-    arena_free(&v.ar);
-    return s;
+    return 0;
 }

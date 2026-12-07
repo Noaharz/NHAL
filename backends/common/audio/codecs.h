@@ -2,8 +2,7 @@
  * Interne Schnittstelle der Decoder von audio.decode (FLAC, MP3, Vorbis).
  *
  * probe: Kopf lesen, info füllen (frames = Länge in Frames, soweit bekannt).
- * decode: höchstens capacity Frames verschachtelt nach out (−1..1); out darf
- * NULL sein, dann wird nur gezählt (written = alle Frames der Datei).
+ * open/next/close: blockweise dekodieren (siehe unten).
  * Eingaben gelten als nicht vertrauenswürdig: Jeder Zugriff ist begrenzt.
  */
 #ifndef NHAL_AUDIO_CODECS_H
@@ -46,16 +45,21 @@ static inline uint32_t nhal_bits_unary(nhal_bits* b, uint32_t limit) {
     return n;
 }
 
-nhal_status nhal_flac_probe(const uint8_t* p, size_t n, const nhal_allocator* a, nhal_audio_file_info* info);
-nhal_status nhal_flac_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                             uint64_t* written);
+/*
+ * Jeder Decoder als Strom: open() legt den Zustand an (Daten müssen leben,
+ * bis close()), next() dekodiert den nächsten Block und liefert die Zahl der
+ * Frames (0 = Ende); *pcm zeigt verschachtelt (−1..1) in den Zustand und gilt
+ * bis zum nächsten Aufruf.
+ */
+#define NHAL_CODEC(name)                                                                                           \
+    nhal_status nhal_##name##_probe(const uint8_t* p, size_t n, const nhal_allocator* a, nhal_audio_file_info* info); \
+    nhal_status nhal_##name##_open(const uint8_t* p, size_t n, const nhal_allocator* a, void** state);               \
+    uint32_t nhal_##name##_next(void* state, const float** pcm);                                                    \
+    void nhal_##name##_close(void* state);
 
-nhal_status nhal_mp3_probe(const uint8_t* p, size_t n, const nhal_allocator* a, nhal_audio_file_info* info);
-nhal_status nhal_mp3_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                            uint64_t* written);
-
-nhal_status nhal_vorbis_probe(const uint8_t* p, size_t n, const nhal_allocator* a, nhal_audio_file_info* info);
-nhal_status nhal_vorbis_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                               uint64_t* written);
+NHAL_CODEC(flac)
+NHAL_CODEC(mp3)
+NHAL_CODEC(vorbis)
+#undef NHAL_CODEC
 
 #endif /* NHAL_AUDIO_CODECS_H */

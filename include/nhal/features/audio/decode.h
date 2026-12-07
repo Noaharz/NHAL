@@ -18,6 +18,20 @@
  * Nicht unterstützt (NHAL_ERR_UNSUPPORTED mit Grund, kein stiller Ersatz):
  * MPEG Layer I/II, Vorbis mit Floor 0, mehr als 8 Kanäle. Kaputte Dateien
  * liefern NHAL_ERR_INVALID_ARGUMENT mit Grund oder weniger Frames.
+ *
+ * Ströme (neu, hinten an die Tabelle gehängt; vorher struct_size prüfen):
+ * Lange Dateien müssen nicht ganz als PCM im Speicher liegen. stream_open()
+ * hält nur die (komprimierten) Bytes der App fest – sie müssen leben, bis
+ * stream_close() – und stream_read() dekodiert Block für Block genau so viel,
+ * wie in den Puffer passt; die Folge der Samples ist dieselbe wie bei
+ * decode(). frames_written 0 heißt Ende. stream_seek() springt auf einen
+ * Frame: bei WAV direkt, bei FLAC, MP3 und Vorbis vom Anfang aus dekodierend
+ * (Kosten linear zur Position; für Schleifen genügt seek(0)). Den
+ * Arbeitsspeicher holt stream_open(); seek() zurück holt ihn neu, und Vorbis
+ * vergrößert beim Lesen den Paketpuffer, wenn ein Paket größer ist als alle
+ * vorigen. Darum nicht auf dem Audio-Thread lesen, sondern vorauslesen und
+ * über audio.mixer (queue_*) einspeisen. Ein Strom gehört einem Thread zur
+ * Zeit.
  */
 #ifndef NHAL_FEATURES_AUDIO_DECODE_H
 #define NHAL_FEATURES_AUDIO_DECODE_H
@@ -45,12 +59,20 @@ typedef struct nhal_audio_file_info {
     uint64_t frames;
 } nhal_audio_file_info;
 
+typedef struct nhal_audio_stream nhal_audio_stream;
+
 typedef struct nhal_audio_decode_v1 {
     uint32_t struct_size;
     nhal_status (*probe)(const void* data, size_t size, nhal_audio_file_info* out);
     /* capacity_frames: Platz in out (Frames, nicht Samples); schreibt höchstens so viele. */
     nhal_status (*decode)(const void* data, size_t size, float* out, uint64_t capacity_frames,
                           nhal_audio_file_info* info, uint64_t* frames_written);
+    /* Ströme (neu): info darf NULL sein. */
+    nhal_status (*stream_open)(const void* data, size_t size, nhal_audio_file_info* info, nhal_audio_stream** out);
+    nhal_status (*stream_read)(nhal_audio_stream* stream, float* out, uint64_t capacity_frames, uint64_t* frames_written);
+    nhal_status (*stream_seek)(nhal_audio_stream* stream, uint64_t frame); /* hinter dem Ende: Ende */
+    uint64_t (*stream_tell)(const nhal_audio_stream* stream);             /* nächster Frame */
+    void (*stream_close)(nhal_audio_stream* stream);
 } nhal_audio_decode_v1;
 
 static inline const nhal_audio_decode_v1* nhal_get_audio_decode_v1(const nhal_context* ctx) {

@@ -2,7 +2,8 @@
  * audio.decode – plattformunabhängig, reines C.
  * WAV (RIFF/WAVE): PCM 8/16/24/32 Bit, float 32/64 Bit, WAVE_FORMAT_EXTENSIBLE,
  * ohne Allokation. FLAC, MP3 und Ogg Vorbis in eigenen Dateien (codecs.h);
- * sie holen Arbeitsspeicher über den NHAL-Allokator.
+ * sie holen Arbeitsspeicher über den NHAL-Allokator. Ströme dekodieren
+ * blockweise; decode() der komprimierten Formate läuft über denselben Weg.
  */
 #include "codecs.h"
 
@@ -129,24 +130,162 @@ static float sample(const uint8_t* p, uint32_t bits, bool is_float) {
     }
 }
 
+/* ── Ströme ────────────────────────────────────────────────────────────── */
+
+enum { WAV_CHUNK = 4096 }; /* Samples je WAV-Block */
+
+struct nhal_audio_stream {
+    nhal_audio_container c;
+    const uint8_t* p;
+    size_t n;
+    nhal_audio_file_info info;
+    void* codec;           /* FLAC, MP3, Vorbis */
+    wav w;                 /* WAV */
+    uint64_t wav_at;       /* nächster WAV-Frame */
+    float wbuf[WAV_CHUNK];
+    const float* blk;      /* aktueller Block */
+    uint32_t blk_frames, blk_off;
+    uint64_t pos;          /* nächster Frame für die App */
+};
+
+static nhal_status codec_open(nhal_audio_stream* s) {
+    switch (s->c) {
+    case NHAL_AUDIO_CONTAINER_FLAC: return nhal_flac_open(s->p, s->n, g_alloc, &s->codec);
+    case NHAL_AUDIO_CONTAINER_MP3: return nhal_mp3_open(s->p, s->n, g_alloc, &s->codec);
+    case NHAL_AUDIO_CONTAINER_OGG: return nhal_vorbis_open(s->p, s->n, g_alloc, &s->codec);
+    default: s->wav_at = 0; return nhal_status_ok();
+    }
+}
+
+static void codec_close(nhal_audio_stream* s) {
+    switch (s->c) {
+    case NHAL_AUDIO_CONTAINER_FLAC: nhal_flac_close(s->codec); break;
+    case NHAL_AUDIO_CONTAINER_MP3: nhal_mp3_close(s->codec); break;
+    case NHAL_AUDIO_CONTAINER_OGG: nhal_vorbis_close(s->codec); break;
+    default: break;
+    }
+    s->codec = NULL;
+}
+
+static uint32_t codec_next(nhal_audio_stream* s, const float** pcm) {
+    switch (s->c) {
+    case NHAL_AUDIO_CONTAINER_FLAC: return nhal_flac_next(s->codec, pcm);
+    case NHAL_AUDIO_CONTAINER_MP3: return nhal_mp3_next(s->codec, pcm);
+    case NHAL_AUDIO_CONTAINER_OGG: return nhal_vorbis_next(s->codec, pcm);
+    default: break;
+    }
+    const uint32_t ch = s->w.info.channels, bytes = s->w.info.bits_per_sample / 8u;
+    uint64_t k = s->w.info.frames - s->wav_at;
+    if (k > WAV_CHUNK / ch) k = WAV_CHUNK / ch;
+    const uint8_t* p = s->w.data + s->wav_at * s->w.block;
+    for (uint64_t i = 0; i < k * ch; ++i, p += bytes) s->wbuf[i] = sample(p, s->w.info.bits_per_sample, s->w.info.is_float);
+    s->wav_at += k;
+    *pcm = s->wbuf;
+    return (uint32_t)k;
+}
+
+static nhal_status stream_read(nhal_audio_stream* s, float* out, uint64_t capacity, uint64_t* written) {
+    if (written) *written = 0;
+    if (!s || !written || (capacity && !out)) return bad("stream, out oder frames_written fehlt");
+    const uint32_t ch = s->info.channels;
+    uint64_t done = 0;
+    while (done < capacity) {
+        if (s->blk_off == s->blk_frames) {
+            s->blk_off = 0;
+            s->blk_frames = codec_next(s, &s->blk);
+            if (!s->blk_frames) break;
+        }
+        uint64_t k = s->blk_frames - s->blk_off;
+        if (k > capacity - done) k = capacity - done;
+        memcpy(out + done * ch, s->blk + (uint64_t)s->blk_off * ch, (size_t)(k * ch) * sizeof(float));
+        s->blk_off += (uint32_t)k;
+        done += k;
+    }
+    s->pos += done;
+    *written = done;
+    return nhal_status_ok();
+}
+
+static nhal_status stream_seek(nhal_audio_stream* s, uint64_t frame) {
+    if (!s) return bad("stream ist NULL");
+    if (s->c == NHAL_AUDIO_CONTAINER_WAV) {
+        s->wav_at = frame < s->w.info.frames ? frame : s->w.info.frames;
+        s->pos = s->wav_at;
+        s->blk_off = s->blk_frames = 0;
+        return nhal_status_ok();
+    }
+    if (frame < s->pos) { /* zurück: neu anfangen (Arbeitsspeicher wie beim ersten Mal) */
+        codec_close(s);
+        const nhal_status st = codec_open(s);
+        if (st.code) return st;
+        s->pos = 0;
+        s->blk_off = s->blk_frames = 0;
+    }
+    while (s->pos < frame) {
+        if (s->blk_off == s->blk_frames) {
+            s->blk_off = 0;
+            s->blk_frames = codec_next(s, &s->blk);
+            if (!s->blk_frames) break;
+        }
+        uint64_t k = s->blk_frames - s->blk_off;
+        if (k > frame - s->pos) k = frame - s->pos;
+        s->blk_off += (uint32_t)k;
+        s->pos += k;
+    }
+    return nhal_status_ok();
+}
+
+static uint64_t stream_tell(const nhal_audio_stream* s) { return s ? s->pos : 0; }
+
+static void stream_close(nhal_audio_stream* s) {
+    if (!s) return;
+    codec_close(s);
+    g_alloc->free(g_alloc->user, s, sizeof *s);
+}
+
+static nhal_status stream_open(const void* data, size_t size, nhal_audio_file_info* info, nhal_audio_stream** out) {
+    nhal_audio_file_info tmp;
+    if (!info) info = &tmp;
+    if (out) *out = NULL;
+    if (!out) return bad("out ist NULL");
+    nhal_status st = decode_probe(data, size, info);
+    if (st.code) return st;
+    if (!info->channels || info->channels > 32) return bad("Kanalzahl 0 oder über 32");
+    nhal_audio_stream* s = (nhal_audio_stream*)g_alloc->alloc(g_alloc->user, sizeof *s, _Alignof(nhal_audio_stream));
+    if (!s) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Audio-Strom");
+    memset(s, 0, sizeof *s);
+    s->p = (const uint8_t*)data;
+    s->n = size;
+    s->info = *info;
+    s->c = sniff(s->p, size);
+    if (s->c == NHAL_AUDIO_CONTAINER_WAV) st = parse(data, size, &s->w);
+    if (!st.code) st = codec_open(s);
+    if (st.code) {
+        g_alloc->free(g_alloc->user, s, sizeof *s);
+        return st;
+    }
+    *out = s;
+    return nhal_status_ok();
+}
+
 static nhal_status decode_decode(const void* data, size_t size, float* out, uint64_t capacity, nhal_audio_file_info* info,
                                  uint64_t* written) {
     if (written) *written = 0;
     if (data && size) {
-        const uint8_t* p = (const uint8_t*)data;
-        const nhal_audio_container c = sniff(p, size);
+        const nhal_audio_container c = sniff((const uint8_t*)data, size);
         if (c == NHAL_AUDIO_CONTAINER_FLAC || c == NHAL_AUDIO_CONTAINER_MP3 || c == NHAL_AUDIO_CONTAINER_OGG) {
             nhal_audio_file_info tmp;
             if (!info) info = &tmp;
             nhal_status s = decode_probe(data, size, info);
             if (s.code != NHAL_OK) return s;
             if (!out && capacity) return bad("out ist NULL");
+            if (!capacity) return s;
+            nhal_audio_stream* st = NULL;
+            s = stream_open(data, size, NULL, &st);
+            if (s.code != NHAL_OK) return s;
             uint64_t n = 0;
-            if (capacity) {
-                if (c == NHAL_AUDIO_CONTAINER_FLAC) s = nhal_flac_decode(p, size, g_alloc, out, capacity, &n);
-                else if (c == NHAL_AUDIO_CONTAINER_MP3) s = nhal_mp3_decode(p, size, g_alloc, out, capacity, &n);
-                else s = nhal_vorbis_decode(p, size, g_alloc, out, capacity, &n);
-            }
+            s = stream_read(st, out, capacity, &n);
+            stream_close(st);
             if (written) *written = n;
             return s;
         }
@@ -172,6 +311,8 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 
 static void feature_shutdown(void) { g_alloc = NULL; }
 
-static const nhal_audio_decode_v1 table = { sizeof(nhal_audio_decode_v1), decode_probe, decode_decode };
+static const nhal_audio_decode_v1 table = {
+    sizeof(nhal_audio_decode_v1), decode_probe, decode_decode, stream_open, stream_read, stream_seek, stream_tell, stream_close,
+};
 
 const nhal_feature_impl nhal_impl_audio_decode = { 1u, feature_init, feature_shutdown, &table };

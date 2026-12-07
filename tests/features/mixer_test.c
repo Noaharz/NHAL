@@ -1,7 +1,7 @@
 /*
  * audio.mixer: Panorama, Balance, Lautstärke von Stimme und Bus, Tonhöhe,
  * Schleife, Stopp mit Ausblenden, Biquad-Filter, Mono-Ausgabe und die Regeln
- * der Steuerseite. Läuft ohne Audiogerät (render() direkt gerufen).
+ * der Steuerseite, Strom-Stimmen mit nachgereichten Puffern. Läuft ohne Audiogerät (render() direkt gerufen).
  */
 #include "nhal/features/audio/mixer.h"
 #include "check.h"
@@ -41,6 +41,74 @@ static float peak(nhal_audio_mixer* m, uint32_t blocks) {
         }
     }
     return p;
+}
+
+/* Strom: drei Puffer krummer Länge ergeben lückenlos eine Rampe; Stille ohne
+ * Nachschub, dann weiter; volle Schlange; Regeln. */
+static void streams(void) {
+    static float ramp[1000];
+    static float got[600];
+    for (int i = 0; i < 1000; ++i) ramp[i] = (float)i / 1000.0f;
+    nhal_audio_mixer* m = NULL;
+    const nhal_audio_mixer_desc md = { RATE, 1, 4, 1 };
+    CHECK_OK(M->create(&md, &m));
+    if (!m) return;
+    const nhal_audio_play_desc pd = play(0, 1, 0, 1, false);
+    nhal_audio_voice v = 0;
+    CHECK_OK(M->stream_play(m, 1, RATE, &pd, &v));
+    CHECK(v && M->voice_playing(m, v) && M->stream_played(m, v) == 0);
+    M->render(m, g_out, 64); /* noch nichts da: still */
+    bool silent = true;
+    for (int i = 0; i < 64; ++i) silent = silent && g_out[i] == 0.0f;
+    CHECK(silent && M->voice_playing(m, v));
+    CHECK_OK(M->stream_queue(m, v, ramp, 100));
+    CHECK_OK(M->stream_queue(m, v, ramp + 100, 37));
+    CHECK_OK(M->stream_queue(m, v, ramp + 137, 300));
+    for (uint32_t at = 0; at < 600; at += 100) {
+        M->render(m, g_out, 100);
+        memcpy(got + at, g_out, 100 * sizeof(float));
+    }
+    int wrong = 0;
+    for (int i = 0; i < 437; ++i) wrong += !approx(got[i], ramp[i], 1e-6f);
+    for (int i = 437; i < 600; ++i) wrong += got[i] != 0.0f;
+    CHECK(wrong == 0);
+    CHECK(M->stream_played(m, v) == 3 && M->voice_playing(m, v));
+    CHECK_OK(M->stream_queue(m, v, ramp + 500, 50)); /* nach der Lücke weiter */
+    M->render(m, g_out, 60);
+    CHECK(approx(g_out[0], 0.5f, 1e-6f) && approx(g_out[49], 0.549f, 1e-6f) && g_out[50] == 0.0f);
+    for (int k = 0; k < 8; ++k) CHECK_OK(M->stream_queue(m, v, ramp, 10));
+    CHECK(M->stream_queue(m, v, ramp, 10).code == NHAL_ERR_BUSY);
+    M->render(m, g_out, 25); /* zwei Puffer fertig, der dritte läuft */
+    CHECK(M->stream_played(m, v) == 6);
+    CHECK_OK(M->stream_queue(m, v, ramp, 10));
+    CHECK_OK(M->stream_queue(m, v, ramp, 10));
+    CHECK(M->stream_queue(m, v, ramp, 10).code == NHAL_ERR_BUSY);
+    CHECK(M->stream_queue(m, v, NULL, 10).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(M->voice_stop(m, v));
+    M->render(m, g_out, BLK);
+    CHECK(!M->voice_playing(m, v));
+    CHECK(M->stream_queue(m, v, ramp, 10).code == NHAL_ERR_NOT_FOUND);
+
+    /* Regeln: Schleife, Kanäle, Rate; play()-Stimmen nehmen keine Puffer. */
+    const nhal_audio_play_desc lp = play(0, 1, 0, 1, true);
+    CHECK(M->stream_play(m, 1, RATE, &lp, &v).code == NHAL_ERR_INVALID_ARGUMENT && !v);
+    CHECK(M->stream_play(m, 0, RATE, &pd, &v).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(M->stream_play(m, 1, 10, &pd, &v).code == NHAL_ERR_INVALID_ARGUMENT);
+    const nhal_audio_sound snd = { ramp, 1000, 1, RATE };
+    CHECK_OK(M->play(m, &snd, &pd, &v));
+    CHECK(M->stream_queue(m, v, ramp, 10).code == NHAL_ERR_INVALID_ARGUMENT);
+
+    /* Halbe Rate: zwischen zwei Puffern wird über die Grenze interpoliert. */
+    nhal_audio_voice h = 0;
+    CHECK_OK(M->voice_stop(m, v));
+    M->render(m, g_out, BLK); /* ausgeblendet */
+    CHECK_OK(M->stream_play(m, 1, RATE / 2, &pd, &h));
+    CHECK_OK(M->stream_queue(m, h, ramp, 4));
+    CHECK_OK(M->stream_queue(m, h, ramp + 4, 4));
+    M->render(m, g_out, 16);
+    CHECK(approx(g_out[7], 0.0035f, 1e-6f) && approx(g_out[8], 0.004f, 1e-6f));
+    M->destroy(m);
+    printf("mixer_test: Strom-Stimme – Puffer lückenlos, Stille ohne Nachschub, volle Schlange abgelehnt\n");
 }
 
 int main(void) {
@@ -171,6 +239,7 @@ int main(void) {
     CHECK(approx(g_out[0], 0.5f, 1e-3f) && approx(g_out[BLK - 1], 0.5f, 1e-3f));
     M->destroy(m);
     printf("mixer_test: Bus, Schlange, Mono geprüft\n");
+    if (M->struct_size >= sizeof *M) streams();
 
     nhal_shutdown(ctx);
     return check_report("mixer_test");

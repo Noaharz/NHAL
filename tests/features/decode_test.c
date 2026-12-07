@@ -9,7 +9,7 @@
 #include <string.h>
 
 static const nhal_audio_decode_v1* D;
-static uint8_t g_buf[512];
+static uint8_t g_buf[16384];
 
 static void put16(uint8_t* p, uint32_t v) {
     p[0] = (uint8_t)v;
@@ -52,6 +52,35 @@ static size_t make_wav(uint32_t format, uint32_t channels, uint32_t rate, uint32
 }
 
 static bool approx(float a, float b) { return a - b < 1e-4f && b - a < 1e-4f; }
+
+/* WAV als Strom: 3 Kanäle × 2000 Frames (mehrere interne Blöcke), Sprünge. */
+static void wav_stream(void) {
+    static int16_t pcm[2000 * 3];
+    static float all[2000 * 3], part[2000 * 3];
+    for (int i = 0; i < 2000 * 3; ++i) pcm[i] = (int16_t)(i * 37 - 16000);
+    const size_t size = make_wav(1, 3, 48000, 16, pcm, sizeof pcm, false);
+    uint64_t n = 0, k = 0, got = 0;
+    CHECK_OK(D->decode(g_buf, size, all, 2000, NULL, &n));
+    CHECK(n == 2000);
+    nhal_audio_stream* st = NULL;
+    nhal_audio_file_info fi;
+    CHECK_OK(D->stream_open(g_buf, size, &fi, &st));
+    if (!st) return;
+    CHECK(fi.frames == 2000 && fi.channels == 3);
+    do {
+        CHECK_OK(D->stream_read(st, part + got * 3, 1001, &k));
+        got += k;
+    } while (k);
+    CHECK(got == 2000 && memcmp(part, all, sizeof all) == 0 && D->stream_tell(st) == 2000);
+    CHECK_OK(D->stream_seek(st, 1999));
+    CHECK_OK(D->stream_read(st, part, 10, &k));
+    CHECK(k == 1 && memcmp(part, all + 1999 * 3, 3 * sizeof(float)) == 0);
+    CHECK_OK(D->stream_seek(st, 5));
+    CHECK_OK(D->stream_read(st, part, 2, &k));
+    CHECK(k == 2 && memcmp(part, all + 15, 6 * sizeof(float)) == 0 && D->stream_tell(st) == 7);
+    D->stream_close(st);
+    CHECK(D->stream_open("nichts", 6, NULL, &st).code == NHAL_ERR_UNSUPPORTED && !st);
+}
 
 int main(void) {
     const nhal_request req = { NHAL_FEATURE_AUDIO_DECODE, 1u, NHAL_REQUIRED };
@@ -129,6 +158,8 @@ int main(void) {
     CHECK(D->probe(g_buf, size, &fi).code == NHAL_ERR_INVALID_ARGUMENT);
     size = make_wav(1, 0, 8000, 16, s16, 2, false);
     CHECK(D->probe(g_buf, size, &fi).code == NHAL_ERR_INVALID_ARGUMENT);
+
+    if (D->struct_size >= sizeof *D) wav_stream();
 
     nhal_shutdown(ctx);
     return check_report("decode_test");

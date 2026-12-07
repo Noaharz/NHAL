@@ -64,9 +64,13 @@ nhal_status nhal_flac_probe(const uint8_t* p, size_t n, const nhal_allocator* a,
     *info = s.info;
     if (st.code != NHAL_OK) return st;
     if (!info->frames) { /* Länge unbekannt: zählen */
-        uint64_t frames = 0;
-        const nhal_status c = nhal_flac_decode(p, n, a, NULL, 0, &frames);
+        void* d = NULL;
+        const nhal_status c = nhal_flac_open(p, n, a, &d);
         if (c.code != NHAL_OK) return c;
+        const float* pcm = NULL;
+        uint64_t frames = 0;
+        for (uint32_t k; (k = nhal_flac_next(d, &pcm)) != 0;) frames += k;
+        nhal_flac_close(d);
         info->frames = frames;
     }
     return nhal_status_ok();
@@ -210,43 +214,78 @@ static bool frame(const uint8_t* p, size_t n, size_t pos, const flac_stream* s, 
     return true;
 }
 
-nhal_status nhal_flac_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                             uint64_t* written) {
-    *written = 0;
+typedef struct flac_dec {
+    const uint8_t* p;
+    size_t n, pos;
+    const nhal_allocator* a;
     flac_stream s;
-    nhal_status st = parse_stream(p, n, &s);
+    int32_t* buf;
+    float* f;
+    size_t buf_bytes, f_bytes;
+    uint64_t done;
+} flac_dec;
+
+void nhal_flac_close(void* state) {
+    flac_dec* d = (flac_dec*)state;
+    if (!d) return;
+    if (d->buf) d->a->free(d->a->user, d->buf, d->buf_bytes);
+    if (d->f) d->a->free(d->a->user, d->f, d->f_bytes);
+    d->a->free(d->a->user, d, sizeof *d);
+}
+
+nhal_status nhal_flac_open(const uint8_t* p, size_t n, const nhal_allocator* a, void** state) {
+    *state = NULL;
+    flac_stream s;
+    const nhal_status st = parse_stream(p, n, &s);
     if (st.code != NHAL_OK) return st;
-    const size_t bytes = (size_t)s.max_block * s.info.channels * sizeof(int32_t);
-    int32_t* buf = (int32_t*)a->alloc(a->user, bytes, _Alignof(int32_t));
-    if (!buf) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für FLAC");
-    const uint64_t total = s.info.frames;
-    size_t pos = s.first_frame;
-    uint64_t done = 0;
-    while (pos + 2 <= n && (!out || done < capacity) && (!total || done < total)) {
-        if (p[pos] != 0xFF || (p[pos + 1] & 0xFEu) != 0xF8u) {
-            ++pos;
+    flac_dec* d = (flac_dec*)a->alloc(a->user, sizeof *d, _Alignof(flac_dec));
+    if (!d) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für FLAC");
+    memset(d, 0, sizeof *d);
+    d->p = p;
+    d->n = n;
+    d->a = a;
+    d->s = s;
+    d->pos = s.first_frame;
+    d->buf_bytes = (size_t)s.max_block * s.info.channels * sizeof(int32_t);
+    d->f_bytes = (size_t)s.max_block * s.info.channels * sizeof(float);
+    d->buf = (int32_t*)a->alloc(a->user, d->buf_bytes, _Alignof(int32_t));
+    d->f = (float*)a->alloc(a->user, d->f_bytes, _Alignof(float));
+    if (!d->buf || !d->f) {
+        nhal_flac_close(d);
+        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für FLAC");
+    }
+    *state = d;
+    return nhal_status_ok();
+}
+
+uint32_t nhal_flac_next(void* state, const float** pcm) {
+    flac_dec* d = (flac_dec*)state;
+    const uint64_t total = d->s.info.frames;
+    const uint32_t nch = d->s.info.channels;
+    while (d->pos + 2 <= d->n && (!total || d->done < total)) {
+        const uint8_t* p = d->p;
+        if (p[d->pos] != 0xFF || (p[d->pos + 1] & 0xFEu) != 0xF8u) {
+            ++d->pos;
             continue;
         }
         uint32_t block = 0, bps = 0;
         size_t next = 0;
-        if (!frame(p, n, pos, &s, buf, &block, &bps, &next)) {
-            ++pos; /* falsches Sync-Wort oder kaputter Frame: weitersuchen */
+        if (!frame(p, d->n, d->pos, &d->s, d->buf, &block, &bps, &next)) {
+            ++d->pos; /* falsches Sync-Wort oder kaputter Frame: weitersuchen */
             continue;
         }
         uint64_t take = block;
-        if (total && done + take > total) take = total - done;
-        if (out && done + take > capacity) take = capacity - done;
-        if (out) {
-            const float scale = 1.0f / (float)((uint64_t)1 << (bps - 1u));
-            float* o = out + done * s.info.channels;
-            for (uint64_t i = 0; i < take; ++i)
-                for (uint32_t c = 0; c < s.info.channels; ++c)
-                    *o++ = (float)buf[(size_t)c * s.max_block + i] * scale;
+        if (total && d->done + take > total) take = total - d->done;
+        const float scale = 1.0f / (float)((uint64_t)1 << (bps - 1u));
+        float* o = d->f;
+        for (uint64_t i = 0; i < take; ++i)
+            for (uint32_t c = 0; c < nch; ++c) *o++ = (float)d->buf[(size_t)c * d->s.max_block + i] * scale;
+        d->done += take;
+        d->pos = next;
+        if (take) {
+            *pcm = d->f;
+            return (uint32_t)take;
         }
-        done += take;
-        pos = next;
     }
-    a->free(a->user, buf, bytes);
-    *written = done;
-    return nhal_status_ok();
+    return 0;
 }

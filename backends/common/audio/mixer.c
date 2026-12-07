@@ -6,6 +6,11 @@
  * Generation) liegt in je einem atomaren Wort, damit play() einen freien Slot
  * findet und voice_playing() ohne Befehl antworten kann.
  *
+ * Strom-Stimmen haben statt eines Sounds eine kleine Schlange von Puffern der
+ * App (höchstens STREAM_QUEUE). Der Audio-Thread zählt fertig gespielte
+ * Puffer in einem atomaren Zähler je Slot; der Steuer-Thread zählt die
+ * eingereichten und lehnt ab, wenn die Schlange voll ist.
+ *
  * render() arbeitet in Blöcken von BLOCK Frames: Bus-Puffer nullen, Stimmen
  * auf ihre Busse mischen, Busse von der höchsten Nummer abwärts filtern,
  * Lautstärke anwenden und in den Eltern-Bus addieren, am Master begrenzen.
@@ -18,6 +23,7 @@
 
 #define BLOCK 256u
 #define QUEUE 1024u /* Zweierpotenz */
+#define STREAM_QUEUE 8u /* Zweierpotenz */
 #define PI_F 3.14159265358979f
 
 static const nhal_allocator* g_alloc;
@@ -39,7 +45,15 @@ static bool finite_f(float v) { return v == v && v < 3.0e38f && v > -3.0e38f; }
 
 /* ── Strukturen ────────────────────────────────────────────────────────── */
 
-typedef enum cmd_type { CMD_PLAY = 1, CMD_STOP, CMD_SET, CMD_BUS_VOLUME, CMD_BUS_FILTER, CMD_BUS_PARENT } cmd_type;
+typedef enum cmd_type {
+    CMD_PLAY = 1,
+    CMD_STOP,
+    CMD_SET,
+    CMD_BUS_VOLUME,
+    CMD_BUS_FILTER,
+    CMD_BUS_PARENT,
+    CMD_QUEUE
+} cmd_type;
 
 typedef struct cmd {
     cmd_type type;
@@ -47,8 +61,13 @@ typedef struct cmd {
     nhal_audio_sound sound;
     nhal_audio_play_desc play;
     float v[5]; /* SET: volume, pan, pitch; BUS_VOLUME: v[0]; BUS_FILTER: b0 b1 b2 a1 a2 */
-    uint32_t u;  /* BUS_FILTER: Typ; BUS_PARENT: Eltern-Bus */
+    uint32_t u;  /* BUS_FILTER: Typ; BUS_PARENT: Eltern-Bus; PLAY: 1 = Strom */
 } cmd;
+
+typedef struct chunk {
+    const float* samples;
+    uint32_t frames;
+} chunk;
 
 typedef struct voice {
     bool active, stopping;
@@ -60,7 +79,15 @@ typedef struct voice {
     uint32_t bus;
     float gain[NHAL_AUDIO_MAX_CHANNELS]; /* aktuell */
     float target[NHAL_AUDIO_MAX_CHANNELS];
+    bool stream;               /* sound ist der aktuelle Puffer (frames 0 = keiner) */
+    chunk q[STREAM_QUEUE];     /* weitere Puffer */
+    uint32_t qh, qt;
 } voice;
+
+typedef struct voice_ctl { /* Steuer-Thread */
+    bool stream;
+    uint32_t submitted;
+} voice_ctl;
 
 typedef struct bus {
     float volume, volume_target;
@@ -76,11 +103,13 @@ struct nhal_audio_mixer {
     /* gemeinsam */
     nhal_atomic_u32 head, tail; /* Leser: Audio-Thread, Schreiber: Steuer-Thread */
     nhal_atomic_u32* slot;      /* gen << 1 | belegt */
+    nhal_atomic_u32* played;    /* Strom: fertig gespielte Puffer */
     nhal_atomic_u32 active;
     cmd queue[QUEUE];
     /* Steuer-Thread */
     uint32_t next_gen;
     uint32_t parent_ctl[NHAL_AUDIO_MAX_BUSES];
+    voice_ctl* ctl;
     /* Audio-Thread */
     voice* voices;
     bus bus[NHAL_AUDIO_MAX_BUSES];
@@ -100,7 +129,7 @@ static nhal_status push(nhal_audio_mixer* m, const cmd* c) {
 }
 
 static size_t mixer_bytes(uint32_t voices, uint32_t buses, uint32_t channels) {
-    return sizeof(nhal_audio_mixer) + voices * (sizeof(voice) + sizeof(nhal_atomic_u32)) +
+    return sizeof(nhal_audio_mixer) + voices * (sizeof(voice) + 2u * sizeof(nhal_atomic_u32) + sizeof(voice_ctl)) + 16u +
            (size_t)buses * BLOCK * channels * sizeof(float) + 64u;
 }
 
@@ -126,6 +155,11 @@ static nhal_status mixer_create(const nhal_audio_mixer_desc* d, nhal_audio_mixer
     p += voices * sizeof(voice);
     m->slot = (nhal_atomic_u32*)p;
     p += voices * sizeof(nhal_atomic_u32);
+    m->played = (nhal_atomic_u32*)p;
+    p += voices * sizeof(nhal_atomic_u32);
+    p = (uint8_t*)(((uintptr_t)p + 15u) & ~(uintptr_t)15u);
+    m->ctl = (voice_ctl*)p;
+    p += voices * sizeof(voice_ctl);
     p = (uint8_t*)(((uintptr_t)p + 15u) & ~(uintptr_t)15u);
     for (uint32_t b = 0; b < buses; ++b) {
         m->bus[b].buf = (float*)p;
@@ -139,7 +173,10 @@ static nhal_status mixer_create(const nhal_audio_mixer_desc* d, nhal_audio_mixer
     m->buses = buses;
     m->next_gen = 1;
     m->memory_bytes = bytes;
-    for (uint32_t i = 0; i < voices; ++i) nhal_atomic_init(&m->slot[i], 0u);
+    for (uint32_t i = 0; i < voices; ++i) {
+        nhal_atomic_init(&m->slot[i], 0u);
+        nhal_atomic_init(&m->played[i], 0u);
+    }
     nhal_atomic_init(&m->head, 0u);
     nhal_atomic_init(&m->tail, 0u);
     nhal_atomic_init(&m->active, 0u);
@@ -158,12 +195,8 @@ static bool decode_voice(const nhal_audio_mixer* m, nhal_audio_voice v, uint32_t
     return *index < m->max_voices;
 }
 
-static nhal_status mixer_play(nhal_audio_mixer* m, const nhal_audio_sound* s, const nhal_audio_play_desc* d,
-                              nhal_audio_voice* out) {
-    if (out) *out = 0;
-    if (!m || !s || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Mischer, Sound oder Beschreibung fehlt");
-    if (!s->samples || !s->frames || !s->channels || s->channels > NHAL_AUDIO_MAX_CHANNELS || s->sample_rate < 1000u)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sound ohne Samples, Kanäle oder Rate");
+static nhal_status start_voice(nhal_audio_mixer* m, const nhal_audio_sound* s, const nhal_audio_play_desc* d,
+                               bool stream, nhal_audio_voice* out) {
     if (d->bus >= m->buses) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bus gibt es nicht");
     if (!finite_f(d->volume) || d->volume < 0.0f || !finite_f(d->pan) || d->pan < -1.0f || d->pan > 1.0f ||
         !finite_f(d->pitch) || d->pitch < 0.0f || d->pitch > 16.0f)
@@ -173,6 +206,9 @@ static nhal_status mixer_play(nhal_audio_mixer* m, const nhal_audio_sound* s, co
         const uint32_t gen = m->next_gen;
         m->next_gen = (m->next_gen + 1u) & 0xFFFFFFu;
         if (!m->next_gen) m->next_gen = 1;
+        nhal_atomic_store(&m->played[i], 0u); /* Slot frei: der Audio-Thread fasst ihn nicht an */
+        m->ctl[i].stream = stream;
+        m->ctl[i].submitted = 0;
         nhal_atomic_store(&m->slot[i], gen << 1 | 1u);
         cmd c;
         memset(&c, 0, sizeof c);
@@ -181,6 +217,7 @@ static nhal_status mixer_play(nhal_audio_mixer* m, const nhal_audio_sound* s, co
         c.gen = gen;
         c.sound = *s;
         c.play = *d;
+        c.u = stream ? 1u : 0u;
         const nhal_status st = push(m, &c);
         if (st.code) {
             nhal_atomic_store(&m->slot[i], gen << 1);
@@ -190,6 +227,29 @@ static nhal_status mixer_play(nhal_audio_mixer* m, const nhal_audio_sound* s, co
         return nhal_status_ok();
     }
     return nhal_status_error(NHAL_ERR_BUSY, "Alle Stimmen belegt (max_voices)");
+}
+
+static nhal_status mixer_play(nhal_audio_mixer* m, const nhal_audio_sound* s, const nhal_audio_play_desc* d,
+                              nhal_audio_voice* out) {
+    if (out) *out = 0;
+    if (!m || !s || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Mischer, Sound oder Beschreibung fehlt");
+    if (!s->samples || !s->frames || !s->channels || s->channels > NHAL_AUDIO_MAX_CHANNELS || s->sample_rate < 1000u)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sound ohne Samples, Kanäle oder Rate");
+    return start_voice(m, s, d, false, out);
+}
+
+static nhal_status mixer_stream_play(nhal_audio_mixer* m, uint32_t channels, uint32_t sample_rate,
+                                     const nhal_audio_play_desc* d, nhal_audio_voice* out) {
+    if (out) *out = 0;
+    if (!m || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Mischer oder Beschreibung fehlt");
+    if (!channels || channels > NHAL_AUDIO_MAX_CHANNELS || sample_rate < 1000u || sample_rate > 384000u)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "channels 1..NHAL_AUDIO_MAX_CHANNELS, sample_rate 1000..384000");
+    if (d->loop) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Strom-Stimmen haben keine Schleife");
+    nhal_audio_sound s;
+    memset(&s, 0, sizeof s);
+    s.channels = channels;
+    s.sample_rate = sample_rate;
+    return start_voice(m, &s, d, true, out);
 }
 
 static nhal_status voice_cmd(nhal_audio_mixer* m, nhal_audio_voice v, cmd* c) {
@@ -220,6 +280,35 @@ static nhal_status mixer_voice_set(nhal_audio_mixer* m, nhal_audio_voice v, floa
     c.v[1] = pan;
     c.v[2] = pitch;
     return voice_cmd(m, v, &c);
+}
+
+static nhal_status mixer_stream_queue(nhal_audio_mixer* m, nhal_audio_voice v, const float* samples, uint32_t frames) {
+    if (!samples || !frames) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ohne Samples");
+    uint32_t index, gen;
+    if (!decode_voice(m, v, &index, &gen)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Stimme");
+    const uint32_t s = nhal_atomic_load(&m->slot[index]);
+    if (!(s & 1u) || (s >> 1) != gen) return nhal_status_error(NHAL_ERR_NOT_FOUND, "Stimme spielt nicht mehr");
+    voice_ctl* vc = &m->ctl[index];
+    if (!vc->stream) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Keine Strom-Stimme (stream_play)");
+    /* aktueller Puffer + Schlange: höchstens STREAM_QUEUE ausstehend */
+    if (vc->submitted - nhal_atomic_load(&m->played[index]) >= STREAM_QUEUE)
+        return nhal_status_error(NHAL_ERR_BUSY, "Schon NHAL_AUDIO_STREAM_QUEUE Puffer ausstehend");
+    cmd c;
+    memset(&c, 0, sizeof c);
+    c.type = CMD_QUEUE;
+    c.index = index;
+    c.gen = gen;
+    c.sound.samples = samples;
+    c.sound.frames = frames;
+    const nhal_status st = push(m, &c);
+    if (!st.code) ++vc->submitted;
+    return st;
+}
+
+static uint32_t mixer_stream_played(const nhal_audio_mixer* m, nhal_audio_voice v) {
+    uint32_t index, gen;
+    if (!decode_voice(m, v, &index, &gen)) return 0;
+    return nhal_atomic_load(&((nhal_audio_mixer*)m)->played[index]);
 }
 
 static bool mixer_voice_playing(const nhal_audio_mixer* m, nhal_audio_voice v) {
@@ -323,6 +412,7 @@ static void apply_commands(nhal_audio_mixer* m) {
             v->pitch = c->play.pitch;
             v->loop = c->play.loop;
             v->bus = c->play.bus;
+            v->stream = c->u == 1u;
             set_step(m, v);
             compute_targets(m, v);
             memcpy(v->gain, v->target, sizeof v->gain); /* Start ohne Rampe */
@@ -357,33 +447,74 @@ static void apply_commands(nhal_audio_mixer* m) {
             break;
         }
         case CMD_BUS_PARENT: m->bus[c->index].parent = c->u; break;
+        case CMD_QUEUE: {
+            voice* v = &m->voices[c->index];
+            if (!v->active || v->gen != c->gen || !v->stream) break;
+            if (!v->sound.frames && v->qh == v->qt) { /* wartet: sofort spielen */
+                v->sound.samples = c->sound.samples;
+                v->sound.frames = c->sound.frames;
+                v->pos = 0.0;
+            } else {
+                chunk* q = &v->q[v->qt++ & (STREAM_QUEUE - 1u)];
+                q->samples = c->sound.samples;
+                q->frames = c->sound.frames;
+            }
+            break;
+        }
         }
     }
     nhal_atomic_store(&m->head, head);
 }
 
+/* Strom: aktueller Puffer fertig – zählen und den nächsten nehmen (falls da). */
+static void stream_advance(nhal_audio_mixer* m, uint32_t i, voice* v) {
+    nhal_atomic_store(&m->played[i], nhal_atomic_load(&m->played[i]) + 1u);
+    if (v->qh == v->qt) {
+        v->sound.samples = NULL;
+        v->sound.frames = 0;
+        return;
+    }
+    const chunk* q = &v->q[v->qh++ & (STREAM_QUEUE - 1u)];
+    v->sound.samples = q->samples;
+    v->sound.frames = q->frames;
+}
+
 static void mix_voice(nhal_audio_mixer* m, uint32_t i, uint32_t n) {
     voice* v = &m->voices[i];
-    const uint32_t oc = m->channels, sc = v->sound.channels, frames = v->sound.frames;
-    const float* src = v->sound.samples;
+    const uint32_t oc = m->channels, sc = v->sound.channels;
     float* dst = m->bus[v->bus].buf;
     float step_g[NHAL_AUDIO_MAX_CHANNELS];
     for (uint32_t c = 0; c < oc; ++c) step_g[c] = (v->target[c] - v->gain[c]) / (float)n;
     bool done = false;
     for (uint32_t f = 0; f < n; ++f) {
-        if (v->pos >= (double)frames) {
+        if (v->stream) {
+            while (v->sound.frames && v->pos >= (double)v->sound.frames) {
+                v->pos -= (double)v->sound.frames;
+                stream_advance(m, i, v);
+            }
+            if (!v->sound.frames) { /* nichts da: Stille, bis die App nachlegt */
+                v->pos = 0.0;
+                break;
+            }
+        } else if (v->pos >= (double)v->sound.frames) {
             if (!v->loop) {
                 done = true;
                 break;
             }
-            while (v->pos >= (double)frames) v->pos -= (double)frames;
+            while (v->pos >= (double)v->sound.frames) v->pos -= (double)v->sound.frames;
         }
+        const float* src = v->sound.samples;
+        const uint32_t frames = v->sound.frames;
         const uint32_t i0 = (uint32_t)v->pos;
-        uint32_t i1 = i0 + 1u;
-        if (i1 >= frames) i1 = v->loop ? 0u : i0;
+        const float* a = src + (size_t)i0 * sc;
+        const float* b = a + sc;
+        if (i0 + 1u >= frames) { /* Nachbar hinter dem Ende */
+            if (v->stream) b = v->qh != v->qt ? v->q[v->qh & (STREAM_QUEUE - 1u)].samples : a;
+            else b = v->loop ? src : a;
+        }
         const float t = (float)(v->pos - (double)i0);
         float s[NHAL_AUDIO_MAX_CHANNELS];
-        for (uint32_t c = 0; c < sc; ++c) s[c] = src[i0 * sc + c] + (src[i1 * sc + c] - src[i0 * sc + c]) * t;
+        for (uint32_t c = 0; c < sc; ++c) s[c] = a[c] + (b[c] - a[c]) * t;
         float* o = dst + f * oc;
         if (oc == 1) {
             float sum = 0.0f;
@@ -466,6 +597,7 @@ static const nhal_audio_mixer_v1 table = {
     mixer_play, mixer_voice_stop, mixer_voice_set, mixer_voice_playing,
     mixer_bus_set_volume, mixer_bus_set_filter, mixer_bus_set_parent,
     mixer_render, mixer_voices_active,
+    mixer_stream_play, mixer_stream_queue, mixer_stream_played,
 };
 
 const nhal_feature_impl nhal_impl_audio_mixer = { 1u, feature_init, feature_shutdown, &table };

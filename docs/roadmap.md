@@ -34,7 +34,10 @@
    SharedArrayBuffer); `audio.mixer` (Stimmen, Busse, Biquad-Filter,
    Steuerung ohne Sperren) und `audio.decode` (WAV, FLAC bitgenau, MP3
    Layer III mit Gapless, Ogg Vorbis; eigene Decoder ohne libm, gegen ffmpeg
-   geprüft). Offen: Streaming langer Dateien, Effekte wie Hall.
+   geprüft). ✅ Streaming langer Dateien: `audio.decode` dekodiert als Strom
+   Block für Block (`stream_open/read/seek`, dieselben Samples wie
+   `decode()`), `audio.mixer` spielt Strom-Stimmen aus nachgereichten
+   Puffern lückenlos (`stream_play/queue/played`). Offen: Effekte wie Hall.
 3. ✅ **Dateien:** `fs.async_write` (ein Schreib-Thread, Reihenfolge wie
    eingereicht, CREATE/TRUNCATE/APPEND/SYNC), `fs.async_read` v2 mit Handles
    (`wait`, `result`) und festgelegten I/O-Threads (`io_threads()`), im Web

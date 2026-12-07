@@ -788,45 +788,64 @@ static bool decode_frame(mp3_state* s, const uint8_t* f, const mp3_header* h, fl
     return true;
 }
 
-nhal_status nhal_mp3_decode(const uint8_t* p, size_t n, const nhal_allocator* a, float* out, uint64_t capacity,
-                            uint64_t* written) {
-    *written = 0;
+typedef struct mp3_stream {
+    const uint8_t* p;
+    size_t n, pos;
+    const nhal_allocator* a;
     mp3_info in;
-    nhal_status st = scan(p, n, &in);
-    if (st.code != NHAL_OK) return st;
-    if (!out) {
-        *written = in.frames;
-        return nhal_status_ok();
-    }
-    mp3_state* s = (mp3_state*)a->alloc(a->user, sizeof *s, _Alignof(mp3_state));
-    if (!s) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für MP3");
-    init_state(s);
-    const int nch = in.first.channels;
+    uint64_t skip, done;
+    mp3_state s;
     float pcm[1152 * 2];
-    uint64_t skip = in.skip, done = 0;
-    const uint64_t limit = in.frames < capacity ? in.frames : capacity;
-    size_t pos = in.start;
+} mp3_stream;
+
+nhal_status nhal_mp3_open(const uint8_t* p, size_t n, const nhal_allocator* a, void** state) {
+    *state = NULL;
+    mp3_info in;
+    const nhal_status st = scan(p, n, &in);
+    if (st.code != NHAL_OK) return st;
+    mp3_stream* m = (mp3_stream*)a->alloc(a->user, sizeof *m, _Alignof(mp3_stream));
+    if (!m) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für MP3");
+    memset(m, 0, sizeof *m);
+    m->p = p;
+    m->n = n;
+    m->a = a;
+    m->in = in;
+    m->pos = in.start;
+    m->skip = in.skip;
+    init_state(&m->s);
+    *state = m;
+    return nhal_status_ok();
+}
+
+uint32_t nhal_mp3_next(void* state, const float** pcm) {
+    mp3_stream* m = (mp3_stream*)state;
+    const int nch = m->in.first.channels;
     mp3_header h;
-    while (done < limit && (pos = find_frame(p, n, pos, &h)) != (size_t)-1) {
-        if (h.channels != nch || h.version != in.first.version || h.sr_index != in.first.sr_index) {
-            pos += (size_t)h.frame_bytes; /* Wechsel mitten im Strom: auslassen */
+    while (m->done < m->in.frames && m->pos != (size_t)-1 && (m->pos = find_frame(m->p, m->n, m->pos, &h)) != (size_t)-1) {
+        if (h.channels != nch || h.version != m->in.first.version || h.sr_index != m->in.first.sr_index) {
+            m->pos += (size_t)h.frame_bytes; /* Wechsel mitten im Strom: auslassen */
             continue;
         }
-        decode_frame(s, p + pos, &h, pcm);
-        pos += (size_t)h.frame_bytes;
+        decode_frame(&m->s, m->p + m->pos, &h, m->pcm);
+        m->pos += (size_t)h.frame_bytes;
         uint64_t from = 0;
-        if (skip) {
-            from = skip < (uint64_t)h.samples ? skip : (uint64_t)h.samples;
-            skip -= from;
+        if (m->skip) {
+            from = m->skip < (uint64_t)h.samples ? m->skip : (uint64_t)h.samples;
+            m->skip -= from;
         }
-        for (uint64_t i = from; i < (uint64_t)h.samples && done < limit; ++i, ++done)
-            for (int c = 0; c < nch; ++c) {
-                float v = pcm[i * (uint64_t)nch + (uint64_t)c];
-                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
-                out[done * (uint64_t)nch + (uint64_t)c] = v;
-            }
+        uint64_t count = (uint64_t)h.samples - from;
+        if (count > m->in.frames - m->done) count = m->in.frames - m->done;
+        if (!count) continue;
+        float* v = m->pcm + from * (uint64_t)nch;
+        for (uint64_t i = 0; i < count * (uint64_t)nch; ++i) v[i] = v[i] > 1.0f ? 1.0f : v[i] < -1.0f ? -1.0f : v[i];
+        m->done += count;
+        *pcm = v;
+        return (uint32_t)count;
     }
-    a->free(a->user, s, sizeof *s);
-    *written = done;
-    return nhal_status_ok();
+    return 0;
+}
+
+void nhal_mp3_close(void* state) {
+    mp3_stream* m = (mp3_stream*)state;
+    if (m) m->a->free(m->a->user, m, sizeof *m);
 }

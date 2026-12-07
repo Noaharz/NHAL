@@ -21,6 +21,17 @@
  *   nächsten render() und werden über einen Block weich übergeblendet.
  *   Ist die Schlange voll, liefern Steuerfunktionen NHAL_ERR_BUSY.
  *
+ * Ströme (neu, hinten an die Tabelle gehängt; vorher struct_size prüfen):
+ *   stream_play() startet eine Stimme ohne festen Sound; stream_queue()
+ *   hängt Puffer der App an (gleiche Kanalzahl und Rate), die lückenlos
+ *   nacheinander gespielt werden – auch über die Grenze interpoliert. Höchstens
+ *   NHAL_AUDIO_STREAM_QUEUE Puffer stehen aus (sonst NHAL_ERR_BUSY); ein Puffer
+ *   muss leben, bis stream_played() ihn als gespielt zählt (Puffer k, ab 0
+ *   gezählt, ist frei, sobald stream_played() > k), oder bis die Stimme endet.
+ *   Fehlt Nachschub, bleibt die Stimme still und spielt weiter, sobald ein
+ *   Puffer kommt; sie endet nur über voice_stop(). Typisch mit
+ *   audio.decode: stream_read() auf dem Steuer-Thread in rotierende Puffer.
+ *
  * Kanäle: Ausgabe mono – Mittel der Quellkanäle; stereo – Mono-Quellen mit
  * gleicher Leistung gepannt, Stereo-Quellen als Balance; mehr Kanäle –
  * Kanal c bekommt Quellkanal c (Mono auf alle), ohne Panorama.
@@ -38,6 +49,7 @@ extern "C" {
 #define NHAL_AUDIO_MAX_VOICES 256u
 #define NHAL_AUDIO_MAX_BUSES 16u
 #define NHAL_AUDIO_MAX_CHANNELS 8u
+#define NHAL_AUDIO_STREAM_QUEUE 8u
 
 typedef struct nhal_audio_mixer nhal_audio_mixer;
 typedef uint32_t nhal_audio_voice; /* 0 = keine Stimme */
@@ -91,6 +103,13 @@ typedef struct nhal_audio_mixer_v1 {
     /* Audio-Thread: schreibt frames × channels Samples (überschreibt out). */
     void (*render)(nhal_audio_mixer* mixer, float* out, uint32_t frames);
     uint32_t (*voices_active)(const nhal_audio_mixer* mixer);
+
+    /* Ströme (neu, Steuer-Thread). desc.loop muss false sein. */
+    nhal_status (*stream_play)(nhal_audio_mixer* mixer, uint32_t channels, uint32_t sample_rate,
+                               const nhal_audio_play_desc* desc, nhal_audio_voice* out);
+    nhal_status (*stream_queue)(nhal_audio_mixer* mixer, nhal_audio_voice voice, const float* samples, uint32_t frames);
+    /* Zahl der fertig gespielten Puffer seit stream_play(). */
+    uint32_t (*stream_played)(const nhal_audio_mixer* mixer, nhal_audio_voice voice);
 } nhal_audio_mixer_v1;
 
 static inline const nhal_audio_mixer_v1* nhal_get_audio_mixer_v1(const nhal_context* ctx) {
