@@ -31,7 +31,8 @@
    abgelehnt (WebGPU kennt kein Raytracing). ✅ Refit von BLAS und TLAS
    (`allow_update`, `commands_refit_blas`, `build_tlas_ex` mit `refit`) und
    eigene Instanz-IDs (`instance_ids`, 24 Bit) auf Metal, Vulkan und D3D12.
-   Offen: Intersection-Funktionen (AABB-Geometrie).
+   ✅ AABB-Geometrie mit eigener Intersection im Shader (prozedurale
+   Kandidaten in der Ray Query, z. B. Kugeln).
 2. ✅ **Audio:** AudioWorklet statt ScriptProcessorNode im Web (ohne
    SharedArrayBuffer); `audio.mixer` (Stimmen, Busse, Biquad-Filter,
    Steuerung ohne Sperren) und `audio.decode` (WAV, FLAC bitgenau, MP3

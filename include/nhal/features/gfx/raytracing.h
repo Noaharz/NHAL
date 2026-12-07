@@ -21,6 +21,24 @@
  *     MSL res.user_instance_id, HLSL CommittedInstanceID(),
  *     GLSL rayQueryGetIntersectionInstanceCustomIndexEXT.
  *
+ * AABB-Geometrie (neu): Eine BLAS aus Boxen statt Dreiecken; was in der Box
+ * getroffen wird, entscheidet der Shader (Kugeln, Kapseln, Voxel …). In der
+ * Ray Query kommt jede getroffene Box als Kandidat; der Shader rechnet im
+ * Objektraum und meldet den Treffer mit seinem t:
+ *   MSL:  intersection_query<instancing> q(r, as); while (q.next())
+ *         if (q.get_candidate_intersection_type() == intersection_type::bounding_box)
+ *           { q.get_candidate_ray_origin() / _direction() (Objektraum) …
+ *             q.commit_bounding_box_intersection(t); }
+ *         danach q.get_committed_intersection_type() == intersection_type::bounding_box
+ *   HLSL: while (q.Proceed()) if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+ *           { q.CandidateObjectRayOrigin() / Direction() … q.CommitProceduralPrimitiveHit(t); }
+ *         danach q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT
+ *   GLSL: while (rayQueryProceedEXT(rq)) if (rayQueryGetIntersectionTypeEXT(rq, false) ==
+ *           gl_RayQueryCandidateIntersectionAABBEXT) { rayQueryGetIntersectionObjectRayOriginEXT(rq, false) …
+ *           rayQueryGenerateIntersectionEXT(rq, t); }
+ *         danach rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionGeneratedEXT
+ * t muss zwischen tmin und dem bisher nächsten Treffer liegen.
+ *
  * Refit (neu, hinten an der Tabelle; vorher struct_size prüfen): Mit
  * allow_update angelegte Strukturen lassen sich schneller aktualisieren als
  * neu bauen. commands_refit_blas liest die Vertices neu (gleiche Puffer, gleiche
@@ -59,6 +77,12 @@ typedef struct nhal_gfx_blas_desc {
     uint32_t triangle_count;
     bool opaque; /* true: keine Any-Hit-Prüfung */
     bool allow_update; /* neu: commands_refit_blas erlaubt */
+    /* Neu: AABB-Geometrie statt Dreiecken (dann bleiben vertices und indices NULL).
+     * Je Box sechs float: min x, y, z, max x, y, z. Usage VERTEX. */
+    nhal_gfx_buffer* aabbs;
+    uint64_t aabb_offset; /* Vielfaches von 8 */
+    uint32_t aabb_stride; /* mindestens 24, Vielfaches von 8 */
+    uint32_t aabb_count;
 } nhal_gfx_blas_desc;
 
 typedef struct nhal_gfx_tlas_desc {

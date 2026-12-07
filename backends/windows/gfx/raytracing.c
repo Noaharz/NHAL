@@ -89,42 +89,36 @@ static D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlas_inputs(uint32_t
 static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
     *out = NULL;
-    if (!d->vertices || !(d->vertices->usage & NHAL_GFX_BUFFER_VERTEX))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "BLAS braucht einen Vertex-Puffer mit Usage VERTEX");
-    if (d->vertex_stride < 12u || d->vertex_stride % 4u || d->vertex_offset % 4u || !d->vertex_count)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "vertex_stride ≥ 12 und Vielfaches von 4, Offset durch 4 teilbar");
-    const uint64_t vbytes = (uint64_t)d->vertex_stride * (d->vertex_count - 1u) + 12u;
-    if (d->vertex_offset > d->vertices->size || vbytes > d->vertices->size - d->vertex_offset)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Vertices reichen über den Puffer hinaus");
-    if (!d->triangle_count) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "triangle_count ist 0");
-    if (d->indices) {
-        const uint64_t isz = d->index_format == NHAL_GFX_INDEX_UINT32 ? 4u : 2u;
-        if (!(d->indices->usage & NHAL_GFX_BUFFER_INDEX) || d->index_offset % isz || d->index_offset > d->indices->size ||
-            (uint64_t)d->triangle_count * 3u * isz > d->indices->size - d->index_offset)
-            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Index-Puffer: Usage INDEX, Offset oder Größe ungültig");
-    } else if ((uint64_t)d->triangle_count * 3u > d->vertex_count) {
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ohne Indizes braucht jedes Dreieck drei eigene Vertices");
-    }
+    const char* why = nhal_rt_check_blas(d);
+    if (why) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why);
     nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_d3d_alloc(sizeof *a);
     if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");
     a->allow_update = d->allow_update;
     D3D12_RAYTRACING_GEOMETRY_DESC* g = &a->geometry;
-    g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
     g->Flags = d->opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
-    g->Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-    g->Triangles.VertexCount = d->vertex_count;
-    g->Triangles.VertexBuffer.StartAddress = d->vertices->va + d->vertex_offset;
-    g->Triangles.VertexBuffer.StrideInBytes = d->vertex_stride;
-    if (d->indices) {
-        g->Triangles.IndexFormat = d->index_format == NHAL_GFX_INDEX_UINT32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
-        g->Triangles.IndexCount = d->triangle_count * 3u;
-        g->Triangles.IndexBuffer = d->indices->va + d->index_offset;
+    if (d->aabbs) {
+        g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS;
+        g->AABBs.AABBCount = d->aabb_count;
+        g->AABBs.AABBs.StartAddress = d->aabbs->va + d->aabb_offset;
+        g->AABBs.AABBs.StrideInBytes = d->aabb_stride;
+        a->vertices = d->aabbs; /* für den Zustandswechsel beim Bau */
     } else {
-        g->Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
-        g->Triangles.VertexCount = d->triangle_count * 3u; /* ohne Indizes: genau die Dreiecke */
+        g->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        g->Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        g->Triangles.VertexCount = d->vertex_count;
+        g->Triangles.VertexBuffer.StartAddress = d->vertices->va + d->vertex_offset;
+        g->Triangles.VertexBuffer.StrideInBytes = d->vertex_stride;
+        if (d->indices) {
+            g->Triangles.IndexFormat = d->index_format == NHAL_GFX_INDEX_UINT32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+            g->Triangles.IndexCount = d->triangle_count * 3u;
+            g->Triangles.IndexBuffer = d->indices->va + d->index_offset;
+        } else {
+            g->Triangles.IndexFormat = DXGI_FORMAT_UNKNOWN;
+            g->Triangles.VertexCount = d->triangle_count * 3u; /* ohne Indizes: genau die Dreiecke */
+        }
+        a->vertices = d->vertices;
+        a->indices = d->indices;
     }
-    a->vertices = d->vertices;
-    a->indices = d->indices;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in = blas_inputs(a);
     const nhal_status s = make_as(a, &in);
     if (s.code) {

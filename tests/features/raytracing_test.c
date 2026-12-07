@@ -4,7 +4,8 @@
  * Strahl entlang −z und schreibt (Instanz-Index + 1) | (eigene ID + 1) << 8
  * (0 = kein Treffer). Geprüft: Treffer links/rechts, Leerraum, Symmetrie, die
  * Regeln vor der GPU; dazu eigene Instanz-IDs, Refit der TLAS (Instanzen
- * vertauscht) und der BLAS (Vertices verschoben). Läuft nur, wo das Feature gebaut wird (macOS, Linux, Windows).
+ * vertauscht) und der BLAS (Vertices verschoben); eine BLAS aus einer Box, in
+ * der der Shader eine Kugel (Radius 0,3) schneidet. Läuft nur, wo das Feature gebaut wird (macOS, Linux, Windows).
  */
 #if defined(__linux__)
 #define _DEFAULT_SOURCE /* usleep unter -std=c11 */
@@ -31,6 +32,23 @@ static const char* k_msl =
     "    intersection_result<triangle_data, instancing> res = isect.intersect(r, as);\n"
     "    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ?\n"
     "        (res.instance_id + 1) | ((res.user_instance_id + 1) << 8) : 0;\n"
+    "}\n"
+    "kernel void trace_aabb(instance_acceleration_structure as [[buffer(0)]], device uint* out [[buffer(1)]],\n"
+    "                       uint2 id [[thread_position_in_grid]]) {\n"
+    "    if (id.x >= 32 || id.y >= 32) return;\n"
+    "    float2 p = (float2(id) + 0.5) / 16.0 - 1.0;\n"
+    "    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n"
+    "    intersection_query<instancing> q(r, as);\n"
+    "    while (q.next()) {\n"
+    "        if (q.get_candidate_intersection_type() != intersection_type::bounding_box) continue;\n"
+    "        float3 o = q.get_candidate_ray_origin(), d = q.get_candidate_ray_direction();\n"
+    "        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n"
+    "        if (disc < 0.0) continue;\n"
+    "        float t = (-b - sqrt(disc)) / a;\n"
+    "        if (t >= 0.0) q.commit_bounding_box_intersection(t);\n"
+    "    }\n"
+    "    out[id.y * 32 + id.x] = q.get_committed_intersection_type() == intersection_type::bounding_box ?\n"
+    "        (q.get_committed_instance_id() + 1) | ((q.get_committed_user_instance_id() + 1) << 8) : 0;\n"
     "}\n";
 
 /* D3D12: Ray Query im Compute-Shader (DXC, cs_6_5); TLAS als Root-SRV auf t0. */
@@ -48,6 +66,25 @@ static const char* k_hlsl =
     "    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)\n"
     "        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n"
     "    outv[id.y * 32 + id.x] = res;\n"
+    "}\n"
+    "[numthreads(NHAL_WORKGROUP_SIZE)] void trace_aabb(uint3 id : SV_DispatchThreadID) {\n"
+    "    if (id.x >= 32 || id.y >= 32) return;\n"
+    "    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n"
+    "    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n"
+    "    RayQuery<RAY_FLAG_NONE> q;\n"
+    "    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n"
+    "    while (q.Proceed()) {\n"
+    "        if (q.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE) continue;\n"
+    "        float3 o = q.CandidateObjectRayOrigin(), d = q.CandidateObjectRayDirection();\n"
+    "        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n"
+    "        if (disc < 0.0) continue;\n"
+    "        float t = (-b - sqrt(disc)) / a;\n"
+    "        if (t >= q.RayTMin() && t <= q.CommittedRayT()) q.CommitProceduralPrimitiveHit(t);\n"
+    "    }\n"
+    "    uint res = 0;\n"
+    "    if (q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT)\n"
+    "        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n"
+    "    outv[id.y * 32 + id.x] = res;\n"
     "}\n";
 
 static const char* k_glsl =
@@ -63,6 +100,27 @@ static const char* k_glsl =
     "    while (rayQueryProceedEXT(rq)) {}\n"
     "    uint r = 0u;\n"
     "    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT)\n"
+    "        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n"
+    "            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n"
+    "    outv[id.y * 32u + id.x] = r;\n"
+    "}\n"
+    "void trace_aabb() {\n"
+    "    uvec2 id = gl_GlobalInvocationID.xy;\n"
+    "    if (id.x >= 32u || id.y >= 32u) return;\n"
+    "    vec2 p = (vec2(id) + 0.5) / 16.0 - 1.0;\n"
+    "    rayQueryEXT rq;\n"
+    "    rayQueryInitializeEXT(rq, as, gl_RayFlagsNoneEXT, 0xFFu, vec3(p.x, -p.y, 1.0), 0.0, vec3(0.0, 0.0, -1.0), 10.0);\n"
+    "    while (rayQueryProceedEXT(rq)) {\n"
+    "        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionAABBEXT) continue;\n"
+    "        vec3 o = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);\n"
+    "        vec3 d = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);\n"
+    "        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n"
+    "        if (disc < 0.0) continue;\n"
+    "        float t = (-b - sqrt(disc)) / a;\n"
+    "        if (t >= 0.0) rayQueryGenerateIntersectionEXT(rq, t);\n"
+    "    }\n"
+    "    uint r = 0u;\n"
+    "    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionGeneratedEXT)\n"
     "        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n"
     "            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n"
     "    outv[id.y * 32u + id.x] = r;\n"
@@ -124,6 +182,80 @@ static void bad_refit_blas(nhal_gfx_commands* c, void* u) { R->commands_refit_bl
 static void bad_build(nhal_gfx_commands* c, void* u) {
     bad_case* b = (bad_case*)u;
     R->commands_build_tlas_ex(c, b->accel, &b->build);
+}
+
+/* Box [−0,3; 0,3]³ als BLAS, Instanz bei x = 0,5 mit ID 5; der Shader schneidet eine Kugel (Radius 0,3). */
+static void aabbs(nhal_gfx_shader* sh, nhal_gfx_buffer* out) {
+    const float box[6] = { -0.3f, -0.3f, -0.3f, 0.3f, 0.3f, 0.3f };
+    const nhal_gfx_buffer_desc bdesc = { 32, NHAL_GFX_BUFFER_VERTEX };
+    nhal_gfx_buffer* boxes = NULL;
+    float padded[8] = { 0 };
+    memcpy(padded, box, sizeof box);
+    CHECK_OK(G->buffer_create(&bdesc, padded, &boxes));
+    nhal_gfx_blas_desc bd;
+    memset(&bd, 0, sizeof bd);
+    bd.aabbs = boxes;
+    bd.aabb_stride = 24;
+    bd.aabb_count = 1;
+    nhal_gfx_accel *blas = NULL, *tlas = NULL, *none = NULL;
+    bd.aabb_stride = 20; /* kein Vielfaches von 8 */
+    CHECK(R->blas_create(&bd, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none);
+    bd.aabb_stride = 24;
+    bd.aabb_count = 2; /* reicht über den Puffer hinaus */
+    CHECK(R->blas_create(&bd, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none);
+    bd.aabb_count = 1;
+    bd.vertices = boxes; /* beides geht nicht */
+    CHECK(R->blas_create(&bd, &none).code == NHAL_ERR_INVALID_ARGUMENT && !none);
+    bd.vertices = NULL;
+    CHECK_OK(R->blas_create(&bd, &blas));
+    const nhal_gfx_tlas_desc td = { 1, false };
+    CHECK_OK(R->tlas_create(&td, &tlas));
+    const nhal_gfx_binding_desc binds[2] = {
+        { 0, NHAL_GFX_BIND_ACCELERATION_STRUCTURE, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE },
+        { 1, NHAL_GFX_BIND_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE },
+    };
+    nhal_gfx_compute_pipeline_desc cp;
+    memset(&cp, 0, sizeof cp);
+    cp.shader = sh;
+    cp.entry = "trace_aabb";
+    cp.binding_count = 2;
+    cp.bindings = binds;
+    cp.workgroup_size[0] = cp.workgroup_size[1] = 8;
+    cp.workgroup_size[2] = 1;
+    nhal_gfx_pipeline* pipe = NULL;
+    CHECK_OK(G->compute_pipeline_create(&cp, &pipe));
+    if (blas && tlas && pipe) {
+        const nhal_gfx_instance inst = { blas, { 1, 0, 0, 0.5f, 0, 1, 0, 0, 0, 0, 1, 0 }, 0 };
+        const uint32_t id = 5;
+        const nhal_gfx_tlas_build b = { sizeof b, &inst, 1, &id, false };
+        nhal_gfx_commands* c = NULL;
+        CHECK_OK(G->commands_begin(&c));
+        R->commands_build_blas(c, blas);
+        R->commands_build_tlas_ex(c, tlas, &b);
+        trace(c, pipe, tlas, out);
+        int hits = 0, outside = 0, wrong = 0;
+        for (int y = 0; y < S; ++y) {
+            for (int x = 0; x < S; ++x) {
+                const float px = (x + 0.5f) / 16.0f - 1.0f - 0.5f, py = (y + 0.5f) / 16.0f - 1.0f;
+                const float r2 = px * px + py * py;
+                const uint32_t v = at(x, y);
+                if (v) {
+                    ++hits;
+                    wrong += v != hit(0, 5);
+                    outside += r2 > 0.3f * 0.3f + 0.01f;
+                } else if (r2 < 0.3f * 0.3f - 0.01f) {
+                    ++outside; /* in der Kugel, aber kein Treffer */
+                }
+            }
+        }
+        CHECK(at(23, 15) == hit(0, 5) && at(28, 11) == 0); /* Mitte; Ecke der Box außerhalb der Kugel */
+        CHECK(hits > 50 && hits < 100 && outside == 0 && wrong == 0);
+        printf("raytracing_test: AABB-BLAS – Kugel im Shader, %d Pixel getroffen, Ecken der Box frei\n", hits);
+    }
+    G->pipeline_destroy(pipe);
+    R->accel_destroy(tlas);
+    R->accel_destroy(blas);
+    G->buffer_destroy(boxes);
 }
 
 /* Eigene IDs, Refit der TLAS und der BLAS. */
@@ -315,7 +447,10 @@ int main(void) {
         }
         CHECK(left > 0 && left == right);
         printf("raytracing_test: Treffer links %d, rechts %d Pixel\n", left, right);
-        if (R->struct_size >= sizeof *R) updates(pipe, out, blas, tlas);
+        if (R->struct_size >= sizeof *R) {
+            updates(pipe, out, blas, tlas);
+            aabbs(sh, out);
+        }
     }
 
     char msg[256];

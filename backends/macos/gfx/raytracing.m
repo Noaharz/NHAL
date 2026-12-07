@@ -46,35 +46,33 @@ static void free_accel(nhal_gfx_accel* a) {
 static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
     *out = NULL;
-    if (!d->vertices || !(d->vertices->usage & NHAL_GFX_BUFFER_VERTEX))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "BLAS braucht einen Vertex-Puffer mit Usage VERTEX");
-    if (d->vertex_stride < 12u || d->vertex_stride % 4u || d->vertex_offset % 4u || !d->vertex_count)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "vertex_stride ≥ 12 und Vielfaches von 4, Offset durch 4 teilbar");
-    const uint64_t vbytes = (uint64_t)d->vertex_stride * (d->vertex_count - 1u) + 12u;
-    if (d->vertex_offset > d->vertices->size || vbytes > d->vertices->size - d->vertex_offset)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Vertices reichen über den Puffer hinaus");
-    if (!d->triangle_count) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "triangle_count ist 0");
-    if (d->indices) {
-        const uint64_t isz = d->index_format == NHAL_GFX_INDEX_UINT32 ? 4u : 2u;
-        if (!(d->indices->usage & NHAL_GFX_BUFFER_INDEX) || d->index_offset % isz ||
-            d->index_offset > d->indices->size || (uint64_t)d->triangle_count * 3u * isz > d->indices->size - d->index_offset)
-            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Index-Puffer: Usage INDEX, Offset oder Größe ungültig");
-    } else if ((uint64_t)d->triangle_count * 3u > d->vertex_count) {
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ohne Indizes braucht jedes Dreieck drei eigene Vertices");
+    const char* why = nhal_rt_check_blas(d);
+    if (why) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why);
+    MTLAccelerationStructureGeometryDescriptor* gd = nil;
+    if (d->aabbs) {
+        MTLAccelerationStructureBoundingBoxGeometryDescriptor* box =
+            [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
+        box.boundingBoxBuffer = d->aabbs->mtl;
+        box.boundingBoxBufferOffset = (NSUInteger)d->aabb_offset;
+        box.boundingBoxStride = d->aabb_stride;
+        box.boundingBoxCount = d->aabb_count;
+        gd = box;
+    } else {
+        MTLAccelerationStructureTriangleGeometryDescriptor* geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+        geo.vertexBuffer = d->vertices->mtl;
+        geo.vertexBufferOffset = (NSUInteger)d->vertex_offset;
+        geo.vertexStride = d->vertex_stride;
+        if (d->indices) {
+            geo.indexBuffer = d->indices->mtl;
+            geo.indexBufferOffset = (NSUInteger)d->index_offset;
+            geo.indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+        }
+        geo.triangleCount = d->triangle_count;
+        gd = geo;
     }
-    MTLAccelerationStructureTriangleGeometryDescriptor* geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-    geo.vertexBuffer = d->vertices->mtl;
-    geo.vertexBufferOffset = (NSUInteger)d->vertex_offset;
-    geo.vertexStride = d->vertex_stride;
-    if (d->indices) {
-        geo.indexBuffer = d->indices->mtl;
-        geo.indexBufferOffset = (NSUInteger)d->index_offset;
-        geo.indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
-    }
-    geo.triangleCount = d->triangle_count;
-    geo.opaque = d->opaque;
+    gd.opaque = d->opaque;
     MTLPrimitiveAccelerationStructureDescriptor* pd = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-    pd.geometryDescriptors = @[ geo ];
+    pd.geometryDescriptors = @[ gd ];
     if (d->allow_update) pd.usage = MTLAccelerationStructureUsageRefit;
     nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_mtl_alloc(sizeof *a);
     if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");

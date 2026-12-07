@@ -72,22 +72,8 @@ static nhal_status make_as(nhal_gfx_accel* a, VkAccelerationStructureTypeKHR typ
 static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out) {
     if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
     *out = NULL;
-    if (!d->vertices || !(d->vertices->usage & NHAL_GFX_BUFFER_VERTEX))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "BLAS braucht einen Vertex-Puffer mit Usage VERTEX");
-    if (d->vertex_stride < 12u || d->vertex_stride % 4u || d->vertex_offset % 4u || !d->vertex_count)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "vertex_stride ≥ 12 und Vielfaches von 4, Offset durch 4 teilbar");
-    const uint64_t vbytes = (uint64_t)d->vertex_stride * (d->vertex_count - 1u) + 12u;
-    if (d->vertex_offset > d->vertices->size || vbytes > d->vertices->size - d->vertex_offset)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Vertices reichen über den Puffer hinaus");
-    if (!d->triangle_count) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "triangle_count ist 0");
-    if (d->indices) {
-        const uint64_t isz = d->index_format == NHAL_GFX_INDEX_UINT32 ? 4u : 2u;
-        if (!(d->indices->usage & NHAL_GFX_BUFFER_INDEX) || d->index_offset % isz || d->index_offset > d->indices->size ||
-            (uint64_t)d->triangle_count * 3u * isz > d->indices->size - d->index_offset)
-            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Index-Puffer: Usage INDEX, Offset oder Größe ungültig");
-    } else if ((uint64_t)d->triangle_count * 3u > d->vertex_count) {
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ohne Indizes braucht jedes Dreieck drei eigene Vertices");
-    }
+    const char* why = nhal_rt_check_blas(d);
+    if (why) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why);
     nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_vk_alloc(sizeof *a);
     if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");
     a->allow_update = d->allow_update;
@@ -95,19 +81,28 @@ static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out
     g->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
     g->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
     g->flags = d->opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
-    VkAccelerationStructureGeometryTrianglesDataKHR* t = &g->geometry.triangles;
-    t->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-    t->vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-    t->vertexData.deviceAddress = nhal_vk_address(d->vertices->buf) + d->vertex_offset;
-    t->vertexStride = d->vertex_stride;
-    t->maxVertex = d->vertex_count - 1u;
-    if (d->indices) {
-        t->indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
-        t->indexData.deviceAddress = nhal_vk_address(d->indices->buf) + d->index_offset;
+    if (d->aabbs) {
+        g->geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
+        VkAccelerationStructureGeometryAabbsDataKHR* b = &g->geometry.aabbs;
+        b->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
+        b->data.deviceAddress = nhal_vk_address(d->aabbs->buf) + d->aabb_offset;
+        b->stride = d->aabb_stride;
+        a->primitives = d->aabb_count;
     } else {
-        t->indexType = VK_INDEX_TYPE_NONE_KHR;
+        VkAccelerationStructureGeometryTrianglesDataKHR* t = &g->geometry.triangles;
+        t->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+        t->vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+        t->vertexData.deviceAddress = nhal_vk_address(d->vertices->buf) + d->vertex_offset;
+        t->vertexStride = d->vertex_stride;
+        t->maxVertex = d->vertex_count - 1u;
+        if (d->indices) {
+            t->indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+            t->indexData.deviceAddress = nhal_vk_address(d->indices->buf) + d->index_offset;
+        } else {
+            t->indexType = VK_INDEX_TYPE_NONE_KHR;
+        }
+        a->primitives = d->triangle_count;
     }
-    a->primitives = d->triangle_count;
     const nhal_status s = make_as(a, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, g, a->primitives);
     if (s.code) {
         nhal_vk_free(a, sizeof *a);
