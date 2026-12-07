@@ -21,7 +21,8 @@ try { using var bad = new Context(Request.Need("time.monotonic", 99)); Check(fal
 catch (NhalException e) { Check(e.Feature == "time.monotonic" && e.Reason.Length > 0, "Fehler nennt Feature und Grund"); }
 
 using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("gibt.es.nicht", 1),
-                             Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1)))
+                             Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
+                             Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -115,6 +116,77 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         }
         catch (NhalException e) { Check(e.Code == Code.Unavailable, "abgelehnter Port sofort Unavailable"); }
         Console.WriteLine("csharp_test: net.tls – Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
+    }
+    var files = ctx.Files;
+    var rd = ctx.Reader;
+    if (files is not null && rd is not null)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nhal-cs-{Environment.ProcessId}.bin");
+        files.WriteAll(path, "0123456789"u8);
+        Check(rd.Read(path, 3, 4).AsSpan().SequenceEqual("3456"u8), "fs.async_read Bereich");
+        Check(rd.Read(path, 8, 10).AsSpan().SequenceEqual("89"u8), "fs.async_read kürzer am Ende");
+        try { rd.Read(path + ".fehlt", 0, 4); Check(false, "fehlende Datei"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlende Datei liefert NotFound"); }
+        files.Remove(path);
+        Console.WriteLine($"csharp_test: fs.async_read – Bereiche lesen ({rd.IoThreads} I/O-Threads)");
+    }
+    var worlds = ctx.Worlds;
+    if (worlds is not null && files is not null)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nhal-cs-{Environment.ProcessId}.nworld");
+        using (var wr = worlds.Create(path))
+        {
+            wr.Add("kachel/0_0", 0, "Gras"u8);
+            wr.Add(null, 42, "ohne Namen"u8);
+            wr.Finish();
+        }
+        var k = worlds.Key("kachel/0_0");
+        ulong at;
+        using (var w = worlds.Open(path))
+        {
+            var es = w.Entries;
+            Check(es.Count == 2 && es[0].Key < es[1].Key, "nworld Index sortiert");
+            Check(w.Find(k)?.Name == "kachel/0_0", "nworld Name");
+            Check(w.Read(k).AsSpan().SequenceEqual("Gras"u8), "nworld lesen mit Namen");
+            Check(w.Read(42).AsSpan().SequenceEqual("ohne Namen"u8), "nworld lesen ohne Namen");
+            Check(w.Find(7) is null, "nworld fehlender Schlüssel");
+            try { w.Read(7); Check(false, "nworld fehlender Teil"); }
+            catch (NhalException e) { Check(e.Code == Code.NotFound, "nworld fehlender Teil liefert NotFound"); }
+            at = w.Find(k)!.Offset;
+        }
+        Check(worlds.Crc32c("123456789"u8) == 0xE3069283u, "CRC-32C");
+        var bytes = files.ReadAll(path);
+        bytes[at] ^= 1;
+        files.WriteAll(path, bytes);
+        using (var w = worlds.Open(path))
+        {
+            try { w.Read(k); Check(false, "verfälschter Teil"); }
+            catch (NhalException e) { Check(e.Code == Code.Io, "verfälschter Teil liefert Io"); }
+        }
+        files.Remove(path);
+        Console.WriteLine("csharp_test: fs.nworld – schreiben, Index, lesen, Prüfsumme");
+    }
+    var fonts = ctx.Fonts;
+    if (fonts is not null)
+    {
+        try { fonts.Load("kein Font"u8).Dispose(); Check(false, "kein Font"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "kein Font liefert InvalidArgument"); }
+        using var f = fonts.Load(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "nhal_test.ttf")));
+        var a = f.GlyphIndex('A');
+        Check(a == 1 && f.GlyphIndex('Z') == 0, "glyph_index");
+        var s = f.ScaleForPixelHeight(20);
+        Check(Math.Abs(s - 0.02f) < 1e-6f && Math.Abs(f.Metrics(s).Ascent - 16) < 1e-4f, "Maßstab und Maße");
+        var (g, px) = f.Rasterize(a, s);
+        Check(g is { X0: 0, Y0: -10, X1: 10, Y1: 0 } && Math.Abs(g.Advance - 12) < 1e-4f && px.Length == 100 && px.All(v => v == 255), "rastern");
+        Check(f.Shape("AZA").SequenceEqual(new[] { (1u, 0u), (0u, 1u), (1u, 2u) }), "shape");
+        var axes = f.Axes();
+        Check(axes.Count == 1 && axes[0].Tag == Fonts.Tag("wght") && axes[0].Min == 100 && axes[0].Max == 900, "Achsen");
+        f.SetVariation((Fonts.Tag("wght"), 900));
+        var gv = f.GlyphInfo(a, 1);
+        Check(gv.X1 == 800 && gv.Advance == 900, "Variation wght 900");
+        f.SetVariation();
+        Check(f.GlyphInfo(a, 1).X1 == 500, "zurück zum Standard");
+        Console.WriteLine("csharp_test: text.truetype – laden, Maße, rastern, shape, Achsen und Variation");
     }
 }
 using (var again = new Context(Request.Need("time.monotonic", 1))) { Check(again.Clock is not null, "neuer Kontext nach Dispose"); }

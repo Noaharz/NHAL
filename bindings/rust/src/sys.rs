@@ -236,3 +236,119 @@ pub struct nhal_net_tls_v1 {
     pub version: unsafe extern "C" fn(*mut nhal_tls_stream) -> u32,
     pub close: unsafe extern "C" fn(*mut nhal_tls_stream),
 }
+
+/* fs.async_read v2 */
+pub type nhal_fs_request = u64;
+pub const NHAL_FS_WAIT_FOREVER: u64 = u64::MAX;
+pub type nhal_read_done_fn = Option<unsafe extern "C" fn(*mut c_void, nhal_status, usize)>;
+
+#[repr(C)]
+pub struct nhal_fs_async_read_v2 {
+    pub struct_size: u32,
+    pub submit: unsafe extern "C" fn(*const c_char, u64, usize, *mut c_void, nhal_read_done_fn, *mut c_void, *mut nhal_fs_request) -> nhal_status,
+    pub poll: unsafe extern "C" fn(usize) -> usize,
+    pub drain: unsafe extern "C" fn(),
+    pub pending: unsafe extern "C" fn() -> usize,
+    pub wait: unsafe extern "C" fn(nhal_fs_request, u64) -> nhal_status,
+    pub result: unsafe extern "C" fn(nhal_fs_request, *mut usize) -> nhal_status,
+    pub io_threads: unsafe extern "C" fn() -> u32,
+    /* hinten angehängt; vorhanden, wenn struct_size es abdeckt */
+    pub cancel: unsafe extern "C" fn(nhal_fs_request) -> nhal_status,
+}
+
+/* fs.nworld v1 */
+pub enum nhal_nworld {}
+pub enum nhal_nworld_writer {}
+
+#[repr(C)]
+pub struct nhal_nworld_entry {
+    pub key: u64,
+    pub offset: u64,
+    pub size: u64,
+    pub crc32c: u32,
+    pub name: *const c_char,
+}
+
+#[repr(C)]
+pub struct nhal_fs_nworld_v1 {
+    pub struct_size: u32,
+    pub key: unsafe extern "C" fn(*const c_char) -> u64,
+    pub crc32c: unsafe extern "C" fn(u32, *const c_void, usize) -> u32,
+    pub open: unsafe extern "C" fn(*const nhal_fs_async_read_v2, *const c_char, *mut *mut nhal_nworld) -> nhal_status,
+    pub status: unsafe extern "C" fn(*mut nhal_nworld) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_nworld),
+    pub count: unsafe extern "C" fn(*const nhal_nworld) -> u32,
+    pub entry_at: unsafe extern "C" fn(*const nhal_nworld, u32, *mut nhal_nworld_entry) -> nhal_status,
+    pub find: unsafe extern "C" fn(*const nhal_nworld, u64, *mut nhal_nworld_entry) -> nhal_status,
+    pub read: unsafe extern "C" fn(*mut nhal_nworld, u64, *mut c_void, usize, *mut nhal_fs_request) -> nhal_status,
+    pub result: unsafe extern "C" fn(*mut nhal_nworld, nhal_fs_request, *mut usize) -> nhal_status,
+    pub writer_create: unsafe extern "C" fn(*const nhal_fs_file_v1, *const c_char, *mut *mut nhal_nworld_writer) -> nhal_status,
+    pub writer_add: unsafe extern "C" fn(*mut nhal_nworld_writer, *const c_char, u64, *const c_void, usize) -> nhal_status,
+    pub writer_finish: unsafe extern "C" fn(*mut nhal_nworld_writer) -> nhal_status,
+    pub writer_abort: unsafe extern "C" fn(*mut nhal_nworld_writer),
+}
+
+/* text.truetype v1 */
+pub enum nhal_ttf_font {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_ttf_metrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_ttf_glyph_info {
+    pub advance: f32,
+    pub left_bearing: f32,
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+#[repr(C)]
+pub struct nhal_ttf_shape_desc {
+    pub struct_size: u32,
+    pub script: u32,
+    pub language: u32,
+    pub features: *const u32,
+    pub feature_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_ttf_axis {
+    pub tag: u32,
+    pub min: f32,
+    pub def: f32,
+    pub max: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_ttf_variation {
+    pub tag: u32,
+    pub value: f32,
+}
+
+#[repr(C)]
+pub struct nhal_text_truetype_v1 {
+    pub struct_size: u32,
+    pub load: unsafe extern "C" fn(*const c_void, usize, *mut *mut nhal_ttf_font) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(*mut nhal_ttf_font),
+    pub scale_for_pixel_height: unsafe extern "C" fn(*const nhal_ttf_font, f32) -> f32,
+    pub metrics: unsafe extern "C" fn(*const nhal_ttf_font, f32, *mut nhal_ttf_metrics),
+    pub glyph_index: unsafe extern "C" fn(*const nhal_ttf_font, u32) -> u32,
+    pub glyph_info: unsafe extern "C" fn(*const nhal_ttf_font, u32, f32, *mut nhal_ttf_glyph_info) -> nhal_status,
+    pub kerning: unsafe extern "C" fn(*const nhal_ttf_font, u32, u32, f32) -> f32,
+    pub rasterize: unsafe extern "C" fn(*const nhal_ttf_font, u32, f32, *mut u8, u32, u32, u32) -> nhal_status,
+    pub bake: unsafe extern "C" fn(*const nhal_ttf_font, *const c_void, *mut c_void) -> nhal_status,
+    /* hinten angehängt; vorhanden, wenn struct_size sie abdeckt */
+    pub shape: unsafe extern "C" fn(*const nhal_ttf_font, *const u32, u32, *const nhal_ttf_shape_desc, *mut u32, *mut u32, u32, *mut u32) -> nhal_status,
+    pub axes: unsafe extern "C" fn(*const nhal_ttf_font, *mut nhal_ttf_axis, u32) -> u32,
+    pub set_variation: unsafe extern "C" fn(*mut nhal_ttf_font, *const nhal_ttf_variation, u32) -> nhal_status,
+}

@@ -6,4 +6,4 @@ targets = ["macos", "linux", "windows"]
 
 [features]
 required = ["time.monotonic"]
-optional = ["sys.info", "fs.file", "compute.tensor_basic", "net.tls"]
+optional = ["sys.info", "fs.file", "fs.async_read", "fs.nworld", "compute.tensor_basic", "net.tls", "text.truetype"]

@@ -1,4 +1,5 @@
-// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, fs.file, compute.tensor_basic und net.tls.
+// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, fs.file, fs.async_read, fs.nworld,
+// compute.tensor_basic, net.tls und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -152,6 +153,38 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("net.tls", 1);
             return t == 0 ? null : new Tls(this, (N.NetTlsV1*)t);
+        }
+    }
+
+    /// <summary>Asynchrones Lesen aus fs.async_read (blockierend verpackt); null, wenn nicht aktiv.</summary>
+    public Reader? Reader
+    {
+        get
+        {
+            var t = Table("fs.async_read", 2);
+            return t == 0 ? null : new Reader(this, (N.FsAsyncReadV2*)t);
+        }
+    }
+
+    /// <summary>.nworld-Container; null ohne fs.nworld oder fs.async_read (Schreiben braucht zusätzlich fs.file).</summary>
+    public Worlds? Worlds
+    {
+        get
+        {
+            var t = Table("fs.nworld", 1);
+            var r = Table("fs.async_read", 2);
+            if (t == 0 || r == 0) return null;
+            return new Worlds(this, (N.FsNworldV1*)t, (N.FsAsyncReadV2*)r, (N.FsFileV1*)Table("fs.file", 1));
+        }
+    }
+
+    /// <summary>Schriften aus text.truetype; null, wenn nicht aktiv.</summary>
+    public Fonts? Fonts
+    {
+        get
+        {
+            var t = Table("text.truetype", 1);
+            return t == 0 ? null : new Fonts(this, (N.TextTruetypeV1*)t);
         }
     }
 
@@ -476,5 +509,305 @@ public sealed unsafe class TlsStream : IDisposable
     {
         if (_s != 0) _t->Close(_s);
         _s = 0;
+    }
+}
+
+/* ── fs.async_read ────────────────────────────────────────────────────── */
+
+/// <summary>Asynchrones Lesen; hier blockierend verpackt (einreichen, warten, abholen).</summary>
+public sealed unsafe class Reader
+{
+    readonly Context _ctx;
+    readonly N.FsAsyncReadV2* _t;
+    internal Reader(Context ctx, N.FsAsyncReadV2* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Bis zu size Bytes ab offset; kürzer, wenn die Datei vorher endet.</summary>
+    public byte[] Read(string path, ulong offset, int size)
+    {
+        _ctx.EnsureAlive();
+        var buf = new byte[size];
+        nuint n = 0;
+        fixed (byte* p = Encoding.UTF8.GetBytes(path + "\0")) fixed (byte* b = buf)
+        {
+            ulong req = 0;
+            NhalException.Check(_t->Submit(p, offset, (nuint)size, b, 0, 0, &req));
+            for (;;)
+            {
+                var s = _t->Result(req, &n);
+                if (s.Code != (int)Code.Busy) { NhalException.Check(s); break; }
+                _t->Wait(req, ulong.MaxValue);
+            }
+        }
+        return buf[..(int)n];
+    }
+
+    /// <summary>Zahl der Lese-Threads (Desktop 2, Web 0).</summary>
+    public uint IoThreads { get { _ctx.EnsureAlive(); return _t->IoThreads(); } }
+}
+
+/* ── fs.nworld ────────────────────────────────────────────────────────── */
+
+public sealed record WorldEntry(ulong Key, ulong Offset, ulong Size, uint Crc32c, string? Name);
+
+/// <summary>.nworld-Container: Lesen über fs.async_read, Schreiben über fs.file.</summary>
+public sealed unsafe class Worlds
+{
+    readonly Context _ctx;
+    readonly N.FsNworldV1* _t;
+    readonly N.FsAsyncReadV2* _r;
+    readonly N.FsFileV1* _f;
+    internal Worlds(Context ctx, N.FsNworldV1* t, N.FsAsyncReadV2* r, N.FsFileV1* f) { _ctx = ctx; _t = t; _r = r; _f = f; }
+
+    internal static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s + "\0");
+
+    /// <summary>Schlüssel zu einem Namen (FNV-1a, 64 Bit).</summary>
+    public ulong Key(string name) { _ctx.EnsureAlive(); fixed (byte* p = Utf8(name)) return _t->Key(p); }
+
+    public uint Crc32c(ReadOnlySpan<byte> data)
+    {
+        _ctx.EnsureAlive();
+        fixed (byte* p = data) return _t->Crc32c(0, p, (nuint)data.Length);
+    }
+
+    /// <summary>Öffnen und warten, bis der Index geladen und geprüft ist.</summary>
+    public World Open(string path)
+    {
+        _ctx.EnsureAlive();
+        nint w = 0;
+        fixed (byte* p = Utf8(path)) NhalException.Check(_t->Open(_r, p, &w));
+        var world = new World(_t, _r, w);
+        for (;;)
+        {
+            var s = _t->Status(w);
+            if (s.Code != (int)Code.Busy)
+            {
+                if (s.Code != 0) world.Dispose();
+                NhalException.Check(s);
+                return world;
+            }
+            _r->Drain();
+        }
+    }
+
+    /// <summary>Neue Datei anlegen (vorhandene wird ersetzt); braucht fs.file.</summary>
+    public WorldWriter Create(string path)
+    {
+        _ctx.EnsureAlive();
+        if (_f == null) throw new NotSupportedException("fs.file fehlt (zum Schreiben)");
+        nint w = 0;
+        fixed (byte* p = Utf8(path)) NhalException.Check(_t->WriterCreate(_f, p, &w));
+        return new WorldWriter(_t, w);
+    }
+}
+
+/// <summary>Geöffnete .nworld-Datei.</summary>
+public sealed unsafe class World : IDisposable
+{
+    readonly N.FsNworldV1* _t;
+    readonly N.FsAsyncReadV2* _r;
+    nint _w;
+    internal World(N.FsNworldV1* t, N.FsAsyncReadV2* r, nint w) { _t = t; _r = r; _w = w; }
+
+    nint Handle => _w != 0 ? _w : throw new ObjectDisposedException(nameof(World));
+
+    static WorldEntry Entry(in N.NworldEntry e) =>
+        new(e.Key, e.Offset, e.Size, e.Crc32c, e.Name == 0 ? null : Marshal.PtrToStringUTF8(e.Name));
+
+    public IReadOnlyList<WorldEntry> Entries
+    {
+        get
+        {
+            var n = _t->Count(Handle);
+            var list = new List<WorldEntry>((int)n);
+            for (uint i = 0; i < n; ++i)
+            {
+                N.NworldEntry e;
+                if (_t->EntryAt(_w, i, &e).Code == 0) list.Add(Entry(e));
+            }
+            return list;
+        }
+    }
+
+    /// <summary>null, wenn es den Schlüssel nicht gibt.</summary>
+    public WorldEntry? Find(ulong key)
+    {
+        N.NworldEntry e;
+        return _t->Find(Handle, key, &e).Code == 0 ? Entry(e) : null;
+    }
+
+    /// <summary>Teil lesen und prüfen (Code.Io bei falscher Prüfsumme).</summary>
+    public byte[] Read(ulong key)
+    {
+        var buf = new byte[(int)(Find(key)?.Size ?? 0)];
+        nuint n = 0;
+        fixed (byte* b = buf)
+        {
+            ulong req = 0;
+            NhalException.Check(_t->Read(Handle, key, b, (nuint)buf.Length, &req));
+            for (;;)
+            {
+                var s = _t->Result(_w, req, &n);
+                if (s.Code != (int)Code.Busy) { NhalException.Check(s); break; }
+                _r->Wait(req, ulong.MaxValue);
+            }
+        }
+        return buf[..(int)n];
+    }
+
+    public void Dispose()
+    {
+        if (_w != 0) _t->Close(_w);
+        _w = 0;
+    }
+}
+
+/// <summary>Schreiber für eine neue .nworld-Datei; Dispose ohne Finish bricht ab.</summary>
+public sealed unsafe class WorldWriter : IDisposable
+{
+    readonly N.FsNworldV1* _t;
+    nint _w;
+    internal WorldWriter(N.FsNworldV1* t, nint w) { _t = t; _w = w; }
+
+    nint Handle => _w != 0 ? _w : throw new ObjectDisposedException(nameof(WorldWriter));
+
+    /// <summary>Teil anhängen: mit Namen (Schlüssel = Key(name)) oder eigenem Schlüssel ≠ 0.</summary>
+    public void Add(string? name, ulong key, ReadOnlySpan<byte> data)
+    {
+        fixed (byte* n = name is null ? null : Worlds.Utf8(name)) fixed (byte* d = data)
+            NhalException.Check(_t->WriterAdd(Handle, n, key, d, (nuint)data.Length));
+    }
+
+    /// <summary>Index und Kopf schreiben und schließen.</summary>
+    public void Finish()
+    {
+        var w = Handle;
+        _w = 0;
+        NhalException.Check(_t->WriterFinish(w));
+    }
+
+    public void Dispose()
+    {
+        if (_w != 0) _t->WriterAbort(_w);
+        _w = 0;
+    }
+}
+
+/* ── text.truetype ────────────────────────────────────────────────────── */
+
+public readonly record struct Metrics(float Ascent, float Descent, float LineGap);
+public readonly record struct GlyphInfo(float Advance, float LeftBearing, int X0, int Y0, int X1, int Y1);
+public readonly record struct Axis(uint Tag, float Min, float Default, float Max);
+
+/// <summary>Schriften aus text.truetype; gültig, solange der Kontext lebt.</summary>
+public sealed unsafe class Fonts
+{
+    readonly Context _ctx;
+    readonly N.TextTruetypeV1* _t;
+    internal Fonts(Context ctx, N.TextTruetypeV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>OpenType-Tag aus vier Zeichen, z. B. Tag("wght").</summary>
+    public static uint Tag(string t) => (uint)t[0] << 24 | (uint)t[1] << 16 | (uint)t[2] << 8 | t[3];
+
+    /// <summary>Lädt .ttf/.otf/.ttc (die Daten werden kopiert).</summary>
+    public Font Load(ReadOnlySpan<byte> data)
+    {
+        _ctx.EnsureAlive();
+        nint f = 0;
+        fixed (byte* p = data) NhalException.Check(_t->Load(p, (nuint)data.Length, &f));
+        return new Font(_t, f);
+    }
+}
+
+/// <summary>Geladene Schrift.</summary>
+public sealed unsafe class Font : IDisposable
+{
+    readonly N.TextTruetypeV1* _t;
+    nint _f;
+    internal Font(N.TextTruetypeV1* t, nint f) { _t = t; _f = f; }
+
+    nint Handle => _f != 0 ? _f : throw new ObjectDisposedException(nameof(Font));
+
+    bool Has(string field) => _t->StructSize >= (uint)Marshal.OffsetOf<N.TextTruetypeV1>(field) + (uint)IntPtr.Size;
+    void Need(string field)
+    {
+        if (!Has(field)) throw new NotSupportedException($"Diese NHAL-Bibliothek ist älter und kennt {field} nicht");
+    }
+
+    public float ScaleForPixelHeight(float px) => _t->ScaleForPixelHeight(Handle, px);
+
+    public Metrics Metrics(float scale)
+    {
+        N.TtfMetrics m;
+        _t->Metrics(Handle, scale, &m);
+        return new(m.Ascent, m.Descent, m.LineGap);
+    }
+
+    /// <summary>0 = Zeichen fehlt.</summary>
+    public uint GlyphIndex(int codepoint) => _t->GlyphIndex(Handle, (uint)codepoint);
+
+    public GlyphInfo GlyphInfo(uint glyph, float scale)
+    {
+        N.TtfGlyphInfo g;
+        NhalException.Check(_t->GlyphInfo(Handle, glyph, scale, &g));
+        return new(g.Advance, g.LeftBearing, g.X0, g.Y0, g.X1, g.Y1);
+    }
+
+    public float Kerning(uint left, uint right, float scale) => _t->Kerning(Handle, left, right, scale);
+
+    /// <summary>Abdeckung 0–255, Zeile für Zeile (Breite X1 − X0, Höhe Y1 − Y0).</summary>
+    public (GlyphInfo Info, byte[] Pixels) Rasterize(uint glyph, float scale)
+    {
+        var g = GlyphInfo(glyph, scale);
+        uint w = (uint)Math.Max(0, g.X1 - g.X0), h = (uint)Math.Max(0, g.Y1 - g.Y0);
+        var px = new byte[w * h];
+        fixed (byte* p = px) NhalException.Check(_t->Rasterize(_f, glyph, scale, p, w, h, w));
+        return (g, px);
+    }
+
+    /// <summary>Glyphen und Cluster (Index des Zeichens in text, in Unicode-Zeichen) nach GSUB.</summary>
+    public IReadOnlyList<(uint Glyph, uint Cluster)> Shape(string text)
+    {
+        Need(nameof(N.TextTruetypeV1.Shape));
+        var cps = new List<uint>();
+        for (int i = 0; i < text.Length; i += char.IsSurrogatePair(text, i) ? 2 : 1)
+            cps.Add((uint)char.ConvertToUtf32(text, i));
+        var cp = cps.ToArray();
+        int cap = cp.Length * 2 + 8;
+        for (;;)
+        {
+            var g = new uint[cap];
+            var c = new uint[cap];
+            uint n = 0;
+            N.Status s;
+            fixed (uint* pc = cp) fixed (uint* pg = g) fixed (uint* pk = c)
+                s = _t->Shape(Handle, pc, (uint)cp.Length, null, pg, pk, (uint)cap, &n);
+            if (s.Code == (int)Code.OutOfMemory && cap < cp.Length * 64 + 64) { cap *= 4; continue; }
+            NhalException.Check(s);
+            return Enumerable.Range(0, (int)n).Select(i => (g[i], c[i])).ToList();
+        }
+    }
+
+    /// <summary>Achsen aus fvar (leer bei festen Schriften).</summary>
+    public IReadOnlyList<Axis> Axes()
+    {
+        if (!Has(nameof(N.TextTruetypeV1.Axes))) return Array.Empty<Axis>();
+        var n = _t->Axes(Handle, null, 0);
+        var a = new N.TtfAxis[n];
+        fixed (N.TtfAxis* p = a) _t->Axes(_f, p, n);
+        return a.Select(x => new Axis(x.Tag, x.Min, x.Def, x.Max)).ToList();
+    }
+
+    /// <summary>Achsenwerte in Nutzer-Einheiten, z. B. (Fonts.Tag("wght"), 700); leer = Standard.</summary>
+    public void SetVariation(params (uint Tag, float Value)[] values)
+    {
+        Need(nameof(N.TextTruetypeV1.SetVariation));
+        var v = values.Select(x => new N.TtfVariation { Tag = x.Tag, Value = x.Value }).ToArray();
+        fixed (N.TtfVariation* p = v) NhalException.Check(_t->SetVariation(Handle, p, (uint)v.Length));
+    }
+
+    public void Dispose()
+    {
+        if (_f != 0) _t->Destroy(_f);
+        _f = 0;
     }
 }

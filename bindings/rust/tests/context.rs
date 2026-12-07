@@ -1,6 +1,12 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
-use nhal::{Code, Context, FsFile, NetTls, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic, TimeMonotonic};
+use nhal::{
+    tag, Code, Context, FsAsyncRead, FsFile, FsNworld, NetTls, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic,
+    TextTruetype, TimeMonotonic,
+};
+
+/* Kleine variable Testschrift: Glyphe A = Quadrat 500 breit, bei wght 900 um 300 breiter. */
+static TEST_FONT: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../testdata/nhal_test.ttf"));
 
 #[test]
 fn context_features_and_errors() {
@@ -19,6 +25,9 @@ fn context_features_and_errors() {
         Request::optional::<FsFile>(),
         Request::optional::<TensorBasic>(),
         Request::optional::<NetTls>(),
+        Request::optional::<FsAsyncRead>(),
+        Request::optional::<FsNworld>(),
+        Request::optional::<TextTruetype>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -110,6 +119,68 @@ fn context_features_and_errors() {
             }
         }
         println!("net.tls: Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
+    }
+    if let (Some(fs), Some(rd)) = (ctx.files(), ctx.reader()) {
+        let path = std::env::temp_dir().join(format!("nhal-rust-{}.bin", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        fs.write_all(&path, b"0123456789").unwrap();
+        assert_eq!(rd.read(&path, 3, 4).unwrap(), b"3456");
+        assert_eq!(rd.read(&path, 8, 10).unwrap(), b"89"); /* Datei endet vorher */
+        assert_eq!(rd.read(&format!("{path}.fehlt"), 0, 4).err().unwrap().code, Code::NotFound);
+        fs.remove(&path).unwrap();
+        println!("fs.async_read: Bereiche lesen ({} I/O-Threads)", rd.io_threads());
+    }
+    if let (Some(w), Some(fs)) = (ctx.worlds(), ctx.files()) {
+        let path = std::env::temp_dir().join(format!("nhal-rust-{}.nworld", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        let mut wr = w.create(&path).unwrap();
+        wr.add(Some("kachel/0_0"), 0, b"Gras").unwrap();
+        wr.add(None, 42, b"ohne Namen").unwrap();
+        wr.finish().unwrap();
+        let mut world = w.open(&path).unwrap();
+        let entries = world.entries();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].key < entries[1].key);
+        let k = w.key("kachel/0_0");
+        assert_eq!(world.find(k).unwrap().name.as_deref(), Some("kachel/0_0"));
+        assert_eq!(world.read(k).unwrap(), b"Gras");
+        assert_eq!(world.read(42).unwrap(), b"ohne Namen");
+        assert_eq!(world.find(7), None);
+        assert_eq!(world.read(7).err().unwrap().code, Code::NotFound);
+        assert_eq!(w.crc32c(b"123456789"), 0xE306_9283);
+        drop(world);
+        let mut bytes = fs.read_all(&path).unwrap();
+        let at = entries.iter().find(|e| e.key == k).unwrap().offset as usize;
+        bytes[at] ^= 1; /* ein Datenbyte verfälschen */
+        fs.write_all(&path, &bytes).unwrap();
+        let mut world = w.open(&path).unwrap();
+        assert_eq!(world.read(k).err().unwrap().code, Code::Io);
+        drop(world);
+        fs.remove(&path).unwrap();
+        println!("fs.nworld: schreiben, Index, lesen, Prüfsumme");
+    }
+    if let Some(fonts) = ctx.fonts() {
+        assert_eq!(fonts.load(b"kein Font").err().unwrap().code, Code::InvalidArgument);
+        let mut f = fonts.load(TEST_FONT).unwrap();
+        let a = f.glyph_index('A');
+        assert_eq!(a, 1);
+        assert_eq!(f.glyph_index('Z'), 0);
+        let s = f.scale_for_pixel_height(20.0);
+        assert!((s - 0.02).abs() < 1e-6);
+        assert!((f.metrics(s).ascent - 16.0).abs() < 1e-4);
+        let (g, px) = f.rasterize(a, s).unwrap();
+        assert_eq!((g.x0, g.y0, g.x1, g.y1), (0, -10, 10, 0));
+        assert!((g.advance - 12.0).abs() < 1e-4 && px.iter().all(|&v| v == 255) && px.len() == 100);
+        assert_eq!(f.shape("AZA").unwrap(), vec![(1, 0), (0, 1), (1, 2)]);
+        let axes = f.axes();
+        assert_eq!(axes.len(), 1);
+        assert!(axes[0].tag == tag(b"wght") && axes[0].min == 100.0 && axes[0].max == 900.0);
+        f.set_variation(&[(tag(b"wght"), 900.0)]).unwrap();
+        let g = f.glyph_info(a, 1.0).unwrap();
+        assert_eq!((g.x1, g.advance), (800, 900.0));
+        f.set_variation(&[]).unwrap();
+        assert_eq!(f.glyph_info(a, 1.0).unwrap().x1, 500);
+        println!("text.truetype: laden, Maße, rastern, shape, Achsen und Variation");
     }
     drop(ctx);
 

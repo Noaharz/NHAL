@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Nhal/Nhal.csproj" />
+    <None Include="../../testdata/nhal_test.ttf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -5,9 +5,11 @@ Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
 holen. Höchstens ein aktiver Kontext pro Prozess.
 
 Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `fs.file`
-(Dateien und Ordner), `compute.tensor_basic` (float32-Tensoren, auch die
-später angehängten Rechenarten – geprüft über `struct_size`) und `net.tls`
-(TLS-Client). Weitere
+(Dateien und Ordner), `fs.async_read` (blockierend verpackt), `fs.nworld`
+(Container lesen und schreiben), `compute.tensor_basic` (float32-Tensoren,
+auch die später angehängten Rechenarten – geprüft über `struct_size`),
+`net.tls` (TLS-Client) und `text.truetype` (laden, Maße, rastern, `shape`,
+Achsen und Variationen; `bake` nicht, das braucht `gfx.2d`). Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 
@@ -46,3 +48,5 @@ var t = ctx.Clock!.NowNs;
 
 Beide Testprogramme laufen in der CI (Job `bindings`) auf macOS, Linux und
 Windows, mit dem kleinen Manifest `bindings/nhal.toml`. Web noch nicht.
+`testdata/nhal_test.ttf` ist eine winzige variable Testschrift (eine Glyphe,
+Achse `wght`), mit fontTools erzeugt.

@@ -6,8 +6,9 @@
 //! aktiven Kontext pro Prozess (sonst `Code::Busy`).
 //!
 //! Abgedeckt sind der Kern, `time.monotonic`, `sys.info`, `fs.file`,
-//! `compute.tensor_basic` und `net.tls`; weitere Features folgen demselben
-//! Muster ([`Feature`] + sichere Hülle).
+//! `fs.async_read`, `fs.nworld`, `compute.tensor_basic`, `net.tls` und
+//! `text.truetype`; weitere Features folgen demselben Muster ([`Feature`] +
+//! sichere Hülle).
 
 pub mod sys;
 
@@ -76,6 +77,11 @@ fn check(s: sys::nhal_status) -> Result<(), Error> {
     }
     let feature = feature_name(s.feature);
     Err(Error { code: Code::from_raw(s.code), feature, reason: text(s.reason) })
+}
+
+/// Fehler für eine Funktion, die das Backend (noch) nicht hat.
+fn missing(feature: &str, what: &str) -> Error {
+    Error { code: Code::Unsupported, feature: Some(feature.to_string()), reason: format!("{what} fehlt in diesem Backend") }
 }
 
 /// Name eines Features (z. B. "time.monotonic"); None ohne Feature.
@@ -667,6 +673,337 @@ impl TlsStream<'_> {
 impl Drop for TlsStream<'_> {
     fn drop(&mut self) {
         unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── fs.async_read ──────────────────────────────────────────────────────── */
+
+pub struct FsAsyncRead;
+impl Feature for FsAsyncRead {
+    const NAME: &'static str = "fs.async_read";
+    const VERSION: u32 = 2;
+    type Table = sys::nhal_fs_async_read_v2;
+}
+
+/// Asynchrones Lesen aus fs.async_read; hier blockierend verpackt (einreichen, warten, abholen).
+#[derive(Clone, Copy)]
+pub struct Reader<'a> {
+    table: &'a sys::nhal_fs_async_read_v2,
+}
+
+impl<'a> Reader<'a> {
+    /// Liest bis zu `size` Bytes ab `offset`; kürzer, wenn die Datei vorher endet.
+    pub fn read(&self, path: &str, offset: u64, size: usize) -> Result<Vec<u8>, Error> {
+        let p = c_path(path)?;
+        let mut buf = vec![0u8; size];
+        let mut req: sys::nhal_fs_request = 0;
+        check(unsafe {
+            (self.table.submit)(p.as_ptr(), offset, size, buf.as_mut_ptr().cast(), None, std::ptr::null_mut(), &mut req)
+        })?;
+        let mut n = 0usize;
+        loop {
+            let s = unsafe { (self.table.result)(req, &mut n) };
+            if s.code != sys::NHAL_ERR_BUSY {
+                check(s)?;
+                break;
+            }
+            unsafe { (self.table.wait)(req, sys::NHAL_FS_WAIT_FOREVER) };
+        }
+        buf.truncate(n);
+        Ok(buf)
+    }
+    /// Zahl der Lese-Threads (Desktop 2, Web 0).
+    pub fn io_threads(&self) -> u32 {
+        unsafe { (self.table.io_threads)() }
+    }
+}
+
+/* ── fs.nworld ──────────────────────────────────────────────────────────── */
+
+pub struct FsNworld;
+impl Feature for FsNworld {
+    const NAME: &'static str = "fs.nworld";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_fs_nworld_v1;
+}
+
+/// Eintrag im Index einer .nworld-Datei.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldEntry {
+    pub key: u64,
+    pub offset: u64,
+    pub size: u64,
+    pub crc32c: u32,
+    pub name: Option<String>,
+}
+
+fn world_entry(e: &sys::nhal_nworld_entry) -> WorldEntry {
+    WorldEntry {
+        key: e.key,
+        offset: e.offset,
+        size: e.size,
+        crc32c: e.crc32c,
+        name: if e.name.is_null() { None } else { Some(text(e.name)) },
+    }
+}
+
+/// .nworld-Container: Lesen über fs.async_read, Schreiben über fs.file.
+#[derive(Clone, Copy)]
+pub struct Worlds<'a> {
+    table: &'a sys::nhal_fs_nworld_v1,
+    reader: &'a sys::nhal_fs_async_read_v2,
+    files: Option<&'a sys::nhal_fs_file_v1>,
+}
+
+impl<'a> Worlds<'a> {
+    /// Schlüssel zu einem Namen (FNV-1a, 64 Bit).
+    pub fn key(&self, name: &str) -> u64 {
+        match std::ffi::CString::new(name) {
+            Ok(c) => unsafe { (self.table.key)(c.as_ptr()) },
+            Err(_) => 0,
+        }
+    }
+    /// CRC-32C über `data`.
+    pub fn crc32c(&self, data: &[u8]) -> u32 {
+        unsafe { (self.table.crc32c)(0, data.as_ptr().cast(), data.len()) }
+    }
+    /// Öffnen und warten, bis der Index geladen und geprüft ist.
+    pub fn open(&self, path: &str) -> Result<World<'a>, Error> {
+        let p = c_path(path)?;
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.open)(self.reader, p.as_ptr(), &mut raw) })?;
+        let w = World { table: self.table, reader: self.reader, raw };
+        loop {
+            let s = unsafe { (self.table.status)(w.raw) };
+            if s.code != sys::NHAL_ERR_BUSY {
+                check(s)?;
+                return Ok(w);
+            }
+            unsafe { (self.reader.drain)() };
+        }
+    }
+    /// Neue Datei anlegen (vorhandene wird ersetzt); braucht fs.file.
+    pub fn create(&self, path: &str) -> Result<WorldWriter<'a>, Error> {
+        let files = self.files.ok_or_else(|| missing(FsFile::NAME, "fs.file (zum Schreiben)"))?;
+        let p = c_path(path)?;
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.writer_create)(files, p.as_ptr(), &mut raw) })?;
+        Ok(WorldWriter { table: self.table, raw })
+    }
+}
+
+/// Geöffnete .nworld-Datei; `Drop` schließt sie.
+pub struct World<'a> {
+    table: &'a sys::nhal_fs_nworld_v1,
+    reader: &'a sys::nhal_fs_async_read_v2,
+    raw: *mut sys::nhal_nworld,
+}
+
+impl World<'_> {
+    pub fn entries(&self) -> Vec<WorldEntry> {
+        let n = unsafe { (self.table.count)(self.raw) };
+        let mut v = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let mut e = sys::nhal_nworld_entry { key: 0, offset: 0, size: 0, crc32c: 0, name: std::ptr::null() };
+            if unsafe { (self.table.entry_at)(self.raw, i, &mut e) }.code == sys::NHAL_OK {
+                v.push(world_entry(&e));
+            }
+        }
+        v
+    }
+    /// None, wenn es den Schlüssel nicht gibt.
+    pub fn find(&self, key: u64) -> Option<WorldEntry> {
+        let mut e = sys::nhal_nworld_entry { key: 0, offset: 0, size: 0, crc32c: 0, name: std::ptr::null() };
+        (unsafe { (self.table.find)(self.raw, key, &mut e) }.code == sys::NHAL_OK).then(|| world_entry(&e))
+    }
+    /// Teil lesen und prüfen (`Code::Io` bei falscher Prüfsumme).
+    pub fn read(&mut self, key: u64) -> Result<Vec<u8>, Error> {
+        let size = self.find(key).map(|e| e.size as usize).unwrap_or(0);
+        let mut buf = vec![0u8; size];
+        let mut req: sys::nhal_fs_request = 0;
+        check(unsafe { (self.table.read)(self.raw, key, buf.as_mut_ptr().cast(), buf.len(), &mut req) })?;
+        let mut n = 0usize;
+        loop {
+            let s = unsafe { (self.table.result)(self.raw, req, &mut n) };
+            if s.code != sys::NHAL_ERR_BUSY {
+                check(s)?;
+                break;
+            }
+            unsafe { (self.reader.wait)(req, sys::NHAL_FS_WAIT_FOREVER) };
+        }
+        buf.truncate(n);
+        Ok(buf)
+    }
+}
+
+impl Drop for World<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/// Schreiber für eine neue .nworld-Datei; ohne `finish` bleibt die Datei unfertig.
+pub struct WorldWriter<'a> {
+    table: &'a sys::nhal_fs_nworld_v1,
+    raw: *mut sys::nhal_nworld_writer,
+}
+
+impl WorldWriter<'_> {
+    /// Teil anhängen: mit Namen (Schlüssel = key(name)) oder eigenem Schlüssel ≠ 0.
+    pub fn add(&mut self, name: Option<&str>, key: u64, data: &[u8]) -> Result<(), Error> {
+        let n = name.map(c_path).transpose()?;
+        check(unsafe {
+            (self.table.writer_add)(self.raw, n.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), key, data.as_ptr().cast(), data.len())
+        })
+    }
+    /// Index und Kopf schreiben und schließen.
+    pub fn finish(mut self) -> Result<(), Error> {
+        let raw = std::mem::replace(&mut self.raw, std::ptr::null_mut());
+        check(unsafe { (self.table.writer_finish)(raw) })
+    }
+}
+
+impl Drop for WorldWriter<'_> {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { (self.table.writer_abort)(self.raw) };
+        }
+    }
+}
+
+/* ── text.truetype ──────────────────────────────────────────────────────── */
+
+pub struct TextTruetype;
+impl Feature for TextTruetype {
+    const NAME: &'static str = "text.truetype";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_text_truetype_v1;
+}
+
+/// OpenType-Tag aus vier Zeichen, z. B. `tag(b"wght")`.
+pub const fn tag(t: &[u8; 4]) -> u32 {
+    (t[0] as u32) << 24 | (t[1] as u32) << 16 | (t[2] as u32) << 8 | t[3] as u32
+}
+
+pub type Metrics = sys::nhal_ttf_metrics;
+pub type GlyphInfo = sys::nhal_ttf_glyph_info;
+pub type Axis = sys::nhal_ttf_axis;
+
+/// Schriften aus text.truetype; gültig, solange der Kontext lebt.
+#[derive(Clone, Copy)]
+pub struct Fonts<'a> {
+    table: &'a sys::nhal_text_truetype_v1,
+}
+
+impl<'a> Fonts<'a> {
+    /// Lädt .ttf/.otf/.ttc (die Daten werden kopiert).
+    pub fn load(&self, data: &[u8]) -> Result<Font<'a>, Error> {
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.load)(data.as_ptr().cast(), data.len(), &mut raw) })?;
+        Ok(Font { table: self.table, raw })
+    }
+}
+
+/// Geladene Schrift; `Drop` gibt sie frei.
+pub struct Font<'a> {
+    table: &'a sys::nhal_text_truetype_v1,
+    raw: *mut sys::nhal_ttf_font,
+}
+
+impl Font<'_> {
+    fn has(&self, end: usize) -> bool {
+        self.table.struct_size as usize >= end
+    }
+    pub fn scale_for_pixel_height(&self, px: f32) -> f32 {
+        unsafe { (self.table.scale_for_pixel_height)(self.raw, px) }
+    }
+    pub fn metrics(&self, scale: f32) -> Metrics {
+        let mut m = Metrics::default();
+        unsafe { (self.table.metrics)(self.raw, scale, &mut m) };
+        m
+    }
+    /// 0 = Zeichen fehlt.
+    pub fn glyph_index(&self, c: char) -> u32 {
+        unsafe { (self.table.glyph_index)(self.raw, c as u32) }
+    }
+    pub fn glyph_info(&self, glyph: u32, scale: f32) -> Result<GlyphInfo, Error> {
+        let mut g = GlyphInfo::default();
+        check(unsafe { (self.table.glyph_info)(self.raw, glyph, scale, &mut g) })?;
+        Ok(g)
+    }
+    pub fn kerning(&self, left: u32, right: u32, scale: f32) -> f32 {
+        unsafe { (self.table.kerning)(self.raw, left, right, scale) }
+    }
+    /// Abdeckung 0–255, Zeile für Zeile (Breite x1 − x0, Höhe y1 − y0 aus glyph_info).
+    pub fn rasterize(&self, glyph: u32, scale: f32) -> Result<(GlyphInfo, Vec<u8>), Error> {
+        let g = self.glyph_info(glyph, scale)?;
+        let (w, h) = ((g.x1 - g.x0).max(0) as u32, (g.y1 - g.y0).max(0) as u32);
+        let mut px = vec![0u8; (w * h) as usize];
+        check(unsafe { (self.table.rasterize)(self.raw, glyph, scale, px.as_mut_ptr(), w, h, w) })?;
+        Ok((g, px))
+    }
+    /// Glyphen und Cluster (Index des Zeichens in `text`, in Zeichen gezählt) nach GSUB.
+    pub fn shape(&self, text: &str) -> Result<Vec<(u32, u32)>, Error> {
+        if !self.has(std::mem::offset_of!(sys::nhal_text_truetype_v1, shape) + std::mem::size_of::<usize>()) {
+            return Err(missing(TextTruetype::NAME, "shape"));
+        }
+        let cps: Vec<u32> = text.chars().map(|c| c as u32).collect();
+        let mut cap = cps.len() * 2 + 8;
+        loop {
+            let (mut g, mut c, mut n) = (vec![0u32; cap], vec![0u32; cap], 0u32);
+            let s = unsafe {
+                (self.table.shape)(self.raw, cps.as_ptr(), cps.len() as u32, std::ptr::null(), g.as_mut_ptr(), c.as_mut_ptr(), cap as u32, &mut n)
+            };
+            if s.code == sys::NHAL_ERR_OUT_OF_MEMORY && cap < cps.len() * 64 + 64 {
+                cap *= 4;
+                continue;
+            }
+            check(s)?;
+            g.truncate(n as usize);
+            c.truncate(n as usize);
+            return Ok(g.into_iter().zip(c).collect());
+        }
+    }
+    /// Achsen aus fvar (leer bei festen Schriften).
+    pub fn axes(&self) -> Vec<Axis> {
+        if !self.has(std::mem::offset_of!(sys::nhal_text_truetype_v1, axes) + std::mem::size_of::<usize>()) {
+            return Vec::new();
+        }
+        let n = unsafe { (self.table.axes)(self.raw, std::ptr::null_mut(), 0) };
+        let mut v = vec![Axis::default(); n as usize];
+        unsafe { (self.table.axes)(self.raw, v.as_mut_ptr(), n) };
+        v
+    }
+    /// Achsenwerte in Nutzer-Einheiten, z. B. `&[(tag(b"wght"), 700.0)]`; leer = Standard.
+    pub fn set_variation(&mut self, values: &[(u32, f32)]) -> Result<(), Error> {
+        if !self.has(std::mem::offset_of!(sys::nhal_text_truetype_v1, set_variation) + std::mem::size_of::<usize>()) {
+            return Err(missing(TextTruetype::NAME, "set_variation"));
+        }
+        let v: Vec<sys::nhal_ttf_variation> = values.iter().map(|&(tag, value)| sys::nhal_ttf_variation { tag, value }).collect();
+        check(unsafe { (self.table.set_variation)(self.raw, v.as_ptr(), v.len() as u32) })
+    }
+}
+
+impl Drop for Font<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}
+
+impl Context {
+    /// Asynchrones Lesen aus fs.async_read (blockierend verpackt), falls aktiv.
+    pub fn reader(&self) -> Option<Reader<'_>> {
+        self.table::<FsAsyncRead>().map(|t| Reader { table: t })
+    }
+    /// .nworld-Container, falls fs.nworld und fs.async_read aktiv sind (Schreiben zusätzlich mit fs.file).
+    pub fn worlds(&self) -> Option<Worlds<'_>> {
+        let table = self.table::<FsNworld>()?;
+        let reader = self.table::<FsAsyncRead>()?;
+        Some(Worlds { table, reader, files: self.table::<FsFile>() })
+    }
+    /// Schriften aus text.truetype, falls aktiv.
+    pub fn fonts(&self) -> Option<Fonts<'_>> {
+        self.table::<TextTruetype>().map(|t| Fonts { table: t })
     }
 }
 

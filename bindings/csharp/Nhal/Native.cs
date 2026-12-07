@@ -162,6 +162,82 @@ public unsafe struct NetTlsV1
     public delegate* unmanaged[Cdecl]<nint, void> Close;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct FsAsyncReadV2
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, ulong, nuint, void*, nint, nint, ulong*, Status> Submit;
+    public delegate* unmanaged[Cdecl]<nuint, nuint> Poll;
+    public delegate* unmanaged[Cdecl]<void> Drain;
+    public delegate* unmanaged[Cdecl]<nuint> Pending;
+    public delegate* unmanaged[Cdecl]<ulong, ulong, Status> Wait;
+    public delegate* unmanaged[Cdecl]<ulong, nuint*, Status> Result;
+    public delegate* unmanaged[Cdecl]<uint> IoThreads;
+    /* hinten angehängt; vorhanden, wenn StructSize es abdeckt */
+    public delegate* unmanaged[Cdecl]<ulong, Status> Cancel;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NworldEntry
+{
+    public ulong Key;
+    public ulong Offset;
+    public ulong Size;
+    public uint Crc32c;
+    public nint Name;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct FsNworldV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, ulong> Key;
+    public delegate* unmanaged[Cdecl]<uint, void*, nuint, uint> Crc32c;
+    public delegate* unmanaged[Cdecl]<FsAsyncReadV2*, byte*, nint*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, Status> Status;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, uint> Count;
+    public delegate* unmanaged[Cdecl]<nint, uint, NworldEntry*, Status> EntryAt;
+    public delegate* unmanaged[Cdecl]<nint, ulong, NworldEntry*, Status> Find;
+    public delegate* unmanaged[Cdecl]<nint, ulong, void*, nuint, ulong*, Status> Read;
+    public delegate* unmanaged[Cdecl]<nint, ulong, nuint*, Status> Result;
+    public delegate* unmanaged[Cdecl]<FsFileV1*, byte*, nint*, Status> WriterCreate;
+    public delegate* unmanaged[Cdecl]<nint, byte*, ulong, void*, nuint, Status> WriterAdd;
+    public delegate* unmanaged[Cdecl]<nint, Status> WriterFinish;
+    public delegate* unmanaged[Cdecl]<nint, void> WriterAbort;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TtfMetrics { public float Ascent, Descent, LineGap; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TtfGlyphInfo { public float Advance, LeftBearing; public int X0, Y0, X1, Y1; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TtfAxis { public uint Tag; public float Min, Def, Max; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TtfVariation { public uint Tag; public float Value; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TextTruetypeV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<void*, nuint, nint*, Status> Load;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<nint, float, float> ScaleForPixelHeight;
+    public delegate* unmanaged[Cdecl]<nint, float, TtfMetrics*, void> Metrics;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint> GlyphIndex;
+    public delegate* unmanaged[Cdecl]<nint, uint, float, TtfGlyphInfo*, Status> GlyphInfo;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, float, float> Kerning;
+    public delegate* unmanaged[Cdecl]<nint, uint, float, byte*, uint, uint, uint, Status> Rasterize;
+    public nint Bake; /* braucht gfx2d-Strukturen; hier nicht verpackt */
+    /* hinten angehängt; vorhanden, wenn StructSize sie abdeckt */
+    public delegate* unmanaged[Cdecl]<nint, uint*, uint, void*, uint*, uint*, uint, uint*, Status> Shape;
+    public delegate* unmanaged[Cdecl]<nint, TtfAxis*, uint, uint> Axes;
+    public delegate* unmanaged[Cdecl]<nint, TtfVariation*, uint, Status> SetVariation;
+}
+
 public static unsafe partial class Api
 {
     const string Lib = "nhal_shared";
