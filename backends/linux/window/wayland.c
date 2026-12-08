@@ -12,9 +12,11 @@
  *   - HIDDEN bzw. show(false): Das Fenster verliert seine Rolle und ist damit
  *     nicht sichtbar. Rendern mit vsync in ein unsichtbares Fenster kann je
  *     nach Treiber warten, bis es wieder sichtbar ist.
- *   - Fensterrahmen gibt es nur, wenn der Compositor ihn zeichnet
- *     (xdg-decoration, z. B. KDE, Sway, weston); GNOME zeichnet für Clients
- *     ohne eigene Dekoration keinen.
+ *   - Fensterrahmen: zeichnet der Compositor sie (xdg-decoration, z. B. KDE,
+ *     Sway, weston), gilt das; sonst (GNOME) lädt NHAL zur Laufzeit libdecor
+ *     (libdecor-0.so.0), falls installiert, und lässt sie dort zeichnen.
+ *     Ohne libdecor bleibt das Fenster auf GNOME ohne Rahmen.
+ *     NHAL_WAYLAND_LIBDECOR=1 erzwingt libdecor, =0 schaltet es ab.
  *   - set_size: Die Größe legt unter Wayland der Client fest; NHAL meldet sie
  *     sofort als RESIZE. Der Compositor kann sie später überschreiben.
  *   - inject_key: Ein Client kann sich unter Wayland keine Eingaben schicken.
@@ -49,6 +51,7 @@
 
 #include <linux/input-event-codes.h>
 #include <poll.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -368,6 +371,7 @@ typedef struct w_window {
     struct xdg_surface* xs;
     struct xdg_toplevel* top;
     struct zxdg_toplevel_decoration_v1* deco;
+    struct libdecor_frame* frame; /* statt xs/top, wenn libdecor den Rahmen zeichnet */
     uint32_t width, height; /* Punkte */
     int32_t scale;
     uint32_t outputs; /* Bit i: liegt auf L.out[i] */
@@ -584,15 +588,156 @@ static const struct xdg_toplevel_listener top_listener = { top_configure, top_cl
 static void deco_configure(void* d, struct zxdg_toplevel_decoration_v1* x, uint32_t mode) { (void)d, (void)x, (void)mode; }
 static const struct deco_listener deco_listener_ = { deco_configure };
 
+/* ── libdecor (zur Laufzeit geladen) ───────────────────────────────────── */
+
+struct libdecor;
+struct libdecor_frame;
+struct libdecor_configuration;
+struct libdecor_state;
+struct libdecor_interface {
+    void (*error)(struct libdecor*, int, const char*);
+    void (*reserved[10])(void);
+};
+struct libdecor_frame_interface {
+    void (*configure)(struct libdecor_frame*, struct libdecor_configuration*, void*);
+    void (*close)(struct libdecor_frame*, void*);
+    void (*commit)(struct libdecor_frame*, void*);
+    void (*dismiss_popup)(struct libdecor_frame*, const char*, void*);
+    void (*reserved[10])(void);
+};
+#define LIBDECOR_ACTION_RESIZE (1 << 1)
+
+static struct {
+    void* lib;
+    struct libdecor* ctx;
+    struct libdecor* (*new_)(struct wl_display*, struct libdecor_interface*);
+    void (*unref)(struct libdecor*);
+    int (*dispatch)(struct libdecor*, int);
+    struct libdecor_frame* (*decorate)(struct libdecor*, struct wl_surface*, struct libdecor_frame_interface*, void*);
+    void (*frame_unref)(struct libdecor_frame*);
+    void (*set_title)(struct libdecor_frame*, const char*);
+    void (*set_app_id)(struct libdecor_frame*, const char*);
+    void (*map)(struct libdecor_frame*);
+    void (*set_min)(struct libdecor_frame*, int, int);
+    void (*set_max)(struct libdecor_frame*, int, int);
+    void (*unset_caps)(struct libdecor_frame*, int);
+    void (*set_caps)(struct libdecor_frame*, int);
+    bool (*content_size)(struct libdecor_configuration*, struct libdecor_frame*, int*, int*);
+    struct libdecor_state* (*state_new)(int, int);
+    void (*state_free)(struct libdecor_state*);
+    void (*commit)(struct libdecor_frame*, struct libdecor_state*, struct libdecor_configuration*);
+} D;
+
+static void decor_error(struct libdecor* c, int code, const char* msg) {
+    (void)c, (void)code;
+    fprintf(stderr, "NHAL: libdecor – %s\n", msg ? msg : "");
+}
+static struct libdecor_interface decor_iface = { decor_error, { NULL } };
+
+/* libdecor laden, wenn der Compositor keine Rahmen zeichnet (oder erzwungen). */
+static void load_libdecor(void) {
+    const char* env = getenv("NHAL_WAYLAND_LIBDECOR");
+    if (env && env[0] == '0') return;
+    if (L.deco_mgr && !(env && env[0] == '1')) return;
+    D.lib = dlopen("libdecor-0.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!D.lib) return;
+    bool ok = true;
+#define DECOR_SYM(field, name)                                         \
+    do {                                                               \
+        *(void**)(&D.field) = dlsym(D.lib, name);                      \
+        ok = ok && D.field != NULL;                                    \
+    } while (0)
+    DECOR_SYM(new_, "libdecor_new");
+    DECOR_SYM(unref, "libdecor_unref");
+    DECOR_SYM(dispatch, "libdecor_dispatch");
+    DECOR_SYM(decorate, "libdecor_decorate");
+    DECOR_SYM(frame_unref, "libdecor_frame_unref");
+    DECOR_SYM(set_title, "libdecor_frame_set_title");
+    DECOR_SYM(set_app_id, "libdecor_frame_set_app_id");
+    DECOR_SYM(map, "libdecor_frame_map");
+    DECOR_SYM(set_min, "libdecor_frame_set_min_content_size");
+    DECOR_SYM(set_max, "libdecor_frame_set_max_content_size");
+    DECOR_SYM(unset_caps, "libdecor_frame_unset_capabilities");
+    DECOR_SYM(set_caps, "libdecor_frame_set_capabilities");
+    DECOR_SYM(content_size, "libdecor_configuration_get_content_size");
+    DECOR_SYM(state_new, "libdecor_state_new");
+    DECOR_SYM(state_free, "libdecor_state_free");
+    DECOR_SYM(commit, "libdecor_frame_commit");
+#undef DECOR_SYM
+    if (ok) D.ctx = D.new_(L.dpy, &decor_iface);
+    if (!D.ctx) {
+        dlclose(D.lib);
+        memset(&D, 0, sizeof D);
+    }
+}
+
+static void decor_commit_size(w_window* w, struct libdecor_configuration* c) {
+    struct libdecor_state* st = D.state_new((int)w->width, (int)w->height);
+    if (!st) return;
+    D.commit(w->frame, st, c);
+    D.state_free(st);
+}
+static void decor_configure(struct libdecor_frame* f, struct libdecor_configuration* c, void* d) {
+    (void)f;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    if (!w) return;
+    int cw = 0, ch = 0;
+    if (w->resizable && D.content_size(c, w->frame, &cw, &ch) && cw > 0 && ch > 0 &&
+        ((uint32_t)cw != w->width || (uint32_t)ch != w->height)) {
+        w->width = (uint32_t)cw;
+        w->height = (uint32_t)ch;
+        push_resize(w);
+    }
+    decor_commit_size(w, c);
+    wl_surface_commit(w->surface);
+    w->configured = true;
+}
+static void decor_close(struct libdecor_frame* f, void* d) {
+    (void)f;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    if (w) push_simple(w, NHAL_EVENT_WINDOW_CLOSE);
+}
+static void decor_commit(struct libdecor_frame* f, void* d) {
+    (void)f;
+    w_window* w = find((uint32_t)(uintptr_t)d);
+    if (w) wl_surface_commit(w->surface);
+}
+static void decor_dismiss(struct libdecor_frame* f, const char* seat, void* d) { (void)f, (void)seat, (void)d; }
+static struct libdecor_frame_interface decor_frame_iface = { decor_configure, decor_close, decor_commit, decor_dismiss,
+                                                             { NULL } };
+
 static void set_limits(w_window* w) {
     const int32_t mw = w->resizable ? 0 : (int32_t)w->width, mh = w->resizable ? 0 : (int32_t)w->height;
+    if (w->frame) {
+        D.set_min(w->frame, mw, mh);
+        D.set_max(w->frame, mw, mh);
+        if (w->resizable) D.set_caps(w->frame, LIBDECOR_ACTION_RESIZE);
+        else D.unset_caps(w->frame, LIBDECOR_ACTION_RESIZE);
+        return;
+    }
     wl_proxy_marshal_flags((struct wl_proxy*)w->top, 7, NULL, 1, 0, mw, mh); /* set_max_size */
     wl_proxy_marshal_flags((struct wl_proxy*)w->top, 8, NULL, 1, 0, mw, mh); /* set_min_size */
 }
 
 static void give_role(w_window* w) {
-    if (w->top || !L.wm) return;
+    if (w->top || w->frame || !L.wm) return;
     void* data = (void*)(uintptr_t)w->id;
+    if (D.ctx && !w->borderless) {
+        w->frame = D.decorate(D.ctx, w->surface, &decor_frame_iface, data);
+        if (w->frame) {
+            D.set_title(w->frame, w->title);
+            D.set_app_id(w->frame, "nhal");
+            set_limits(w);
+            w->configured = false;
+            D.map(w->frame);
+            for (int i = 0; i < 100 && !w->configured; ++i) {
+                if (wl_display_roundtrip(L.dpy) < 0) break;
+                D.dispatch(D.ctx, 0);
+            }
+            w->visible = true;
+            return;
+        }
+    }
     w->xs = (struct xdg_surface*)wl_proxy_marshal_flags((struct wl_proxy*)L.wm, 2, &xdg_surface_interface,
                                                         wl_proxy_get_version((struct wl_proxy*)L.wm), 0, NULL, w->surface);
     wl_proxy_add_listener((struct wl_proxy*)w->xs, (void (**)(void))&xs_listener, data);
@@ -617,6 +762,8 @@ static void give_role(w_window* w) {
 }
 
 static void drop_role(w_window* w) {
+    if (w->frame) D.frame_unref(w->frame);
+    w->frame = NULL;
     if (w->deco) req_destroy(w->deco);
     if (w->top) req_destroy(w->top);
     if (w->xs) req_destroy(w->xs);
@@ -1360,6 +1507,7 @@ static nhal_status ensure_display(void) {
     }
     wl_display_roundtrip(L.dpy); /* Fähigkeiten des Seats, Skalierung der Ausgaben, Tastaturbelegung */
     if (!L.comp || !L.wm) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Compositor ohne wl_compositor oder xdg_wm_base");
+    load_libdecor();
     L.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     if (L.xkb && !L.keymap) set_keymap(xkb_keymap_new_from_names(L.xkb, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS));
     if (L.shm) {
@@ -1421,7 +1569,7 @@ static void win_destroy(uint32_t id) {
     for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
         if (L.fingers[i].window == w->id) L.fingers[i].window = 0;
     }
-    if (w->top) drop_role(w);
+    if (w->top || w->frame) drop_role(w);
     wl_surface_destroy(w->surface);
     wl_display_flush(L.dpy);
     memset(w, 0, sizeof *w);
@@ -1431,7 +1579,7 @@ static nhal_status win_show(uint32_t id, bool visible) {
     w_window* w = find(id);
     if (!w) return no_window();
     if (visible) give_role(w);
-    else if (w->top) drop_role(w);
+    else if (w->top || w->frame) drop_role(w);
     wl_display_flush(L.dpy);
     return nhal_status_ok();
 }
@@ -1441,6 +1589,7 @@ static nhal_status win_set_title(uint32_t id, const char* title) {
     if (!w) return no_window();
     snprintf(w->title, sizeof w->title, "%s", title ? title : "");
     if (w->top) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 2, NULL, 1, 0, w->title);
+    if (w->frame) D.set_title(w->frame, w->title);
     wl_display_flush(L.dpy);
     return nhal_status_ok();
 }
@@ -1451,7 +1600,8 @@ static nhal_status win_set_size(uint32_t id, uint32_t width, uint32_t height) {
     if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
     w->width = width;
     w->height = height;
-    if (w->top) set_limits(w);
+    if (w->top || w->frame) set_limits(w);
+    if (w->frame) decor_commit_size(w, NULL);
     push_resize(w); /* unter Wayland bestimmt der Client die Größe */
     return nhal_status_ok();
 }
@@ -1499,6 +1649,7 @@ static void pump(int timeout_ms) {
     if (poll(&p, 1, timeout_ms) > 0) wl_display_read_events(L.dpy);
     else wl_display_cancel_read(L.dpy);
     wl_display_dispatch_pending(L.dpy);
+    if (D.ctx) D.dispatch(D.ctx, 0);
     do_repeat();
 }
 
@@ -1616,6 +1767,9 @@ static void feature_shutdown(void) {
         for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
             if (L.out[i].o) wl_output_destroy(L.out[i].o);
         }
+        if (D.ctx) D.unref(D.ctx);
+        if (D.lib) dlclose(D.lib);
+        memset(&D, 0, sizeof D);
         if (L.deco_mgr) req_destroy(L.deco_mgr);
         if (L.wm) req_destroy(L.wm);
         if (L.comp) wl_compositor_destroy(L.comp);

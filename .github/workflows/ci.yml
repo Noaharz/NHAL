@@ -55,7 +55,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake python3 git \
             libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools libx11-dev libasound2-dev xvfb xauth \
-            libwayland-dev libxkbcommon-dev xkb-data weston openssl
+            libwayland-dev libxkbcommon-dev xkb-data weston openssl libdecor-0-0 libdecor-0-plugin-1-gtk
       - name: Konfigurieren
         run: cmake -S . -B build -DNHAL_WERROR=ON
       - name: Bauen
@@ -75,6 +75,9 @@ jobs:
           export WAYLAND_DISPLAY=wayland-nhal
           timeout 300 ctest --test-dir build --output-on-failure -V -R "^(window|game_input|ui|gfx|gfx3)$" \
             | grep -E "_test:|game_input:|tests passed|Failed|\*\*\*"
+          # Rahmen über libdecor (wie auf GNOME), hier erzwungen, weil weston selbst Rahmen zeichnet
+          NHAL_WAYLAND_LIBDECOR=1 timeout 120 ctest --test-dir build --output-on-failure -V -R "^(window|game_input)$" \
+            | grep -E "_test:|game_input:|libdecor|tests passed|Failed|\*\*\*"
       - name: Beispiele
         run: |
           cmake -S examples/files_minimal -B examples/files_minimal/build && cmake --build examples/files_minimal/build

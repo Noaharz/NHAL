@@ -19,8 +19,8 @@ note = "Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohn
 [platforms.linux]
 policy = "native"
 sources = ["backends/linux/window/basic.c", "backends/linux/window/x11.c", "backends/linux/window/wayland.c"]
-link = ["-lX11", "-lwayland-client", "-lwayland-cursor", "-lxkbcommon"]
-note = "Wayland (xdg-shell, xkbcommon) oder X11/Xlib, Wahl beim Start (WAYLAND_DISPLAY, NHAL_WINDOW_BACKEND); noch ohne Drops, Touch und Stift"
+link = ["-lX11", "-lwayland-client", "-lwayland-cursor", "-lxkbcommon", "-ldl"]
+note = "Wayland (xdg-shell, xkbcommon; Drops, Touch, Stift, text-input-v3, Rahmen über libdecor, falls installiert) oder X11/Xlib (Drops über XDND), Wahl beim Start (WAYLAND_DISPLAY, NHAL_WINDOW_BACKEND)"
 
 [platforms.xernel]
 policy = "planned"

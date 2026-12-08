@@ -158,7 +158,9 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   xdg-decoration, HiDPI), ✅ Datei-Drops (wl_data_device, text/uri-list) und
   Touch (wl_touch), ✅ Eingabemethoden über text-input-v3 (fertiger Text und
   Komposition), ✅ Stift über tablet-v2 (Druck, Neigung, Radierer, Tasten;
-  dazu Mausereignisse wie auf dem Mac). Offen: Rahmen auf GNOME (libdecor). ✅ Datei-Drops auch unter X11
+  dazu Mausereignisse wie auf dem Mac), ✅ Rahmen auf GNOME über libdecor
+  (zur Laufzeit geladen, nur wenn der Compositor keine Rahmen zeichnet; in
+  der CI unter weston erzwungen geprüft). ✅ Datei-Drops auch unter X11
   (XDND, in der CI mit dem Test als Quellprogramm geprüft).
 - **Statische Bindung, zweite Stufe:** `NHAL_STATIC_<FEATURE>` spart die
   Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
