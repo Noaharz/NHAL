@@ -91,6 +91,8 @@ def build_parser(cat: nhalgen.Catalog) -> argparse.ArgumentParser:
     b.add_argument("--skip-unavailable", action="store_true",
                    help="nicht baubare Plattformen nur melden statt als Fehler zu werten")
     b.add_argument("--werror", action="store_true", help="Warnungen als Fehler")
+    b.add_argument("--lto", action="store_true",
+                   help="Link-Time-Optimierung (NHAL_STATIC_* wird zu direkten Aufrufen)")
     b.add_argument("--external-backends", action="append", default=[], type=Path, metavar="ORDNER",
                    help="Ordner mit externen Backends (Katalog-Overlay, z. B. für Konsolen)")
     return ap
@@ -218,7 +220,7 @@ def cmd_build(cat: nhalgen.Catalog, args) -> int:
             continue
 
         build = args.build_dir.resolve() / pid
-        defines = [f"-DNHAL_WERROR={'ON' if args.werror else 'OFF'}"]
+        defines = [f"-DNHAL_WERROR={'ON' if args.werror else 'OFF'}", f"-DNHAL_LTO={'ON' if args.lto else 'OFF'}"]
         if args.external_backends:
             dirs = ";".join(str(d.resolve()) for d in args.external_backends)
             defines.append(f"-DNHAL_EXTERNAL_BACKEND_DIR={dirs}")

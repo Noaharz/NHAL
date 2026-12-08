@@ -140,6 +140,11 @@ Ohne Suche zur Laufzeit geht es auch statisch, für Features des Builds:
 const nhal_time_monotonic_v1* clock = NHAL_STATIC_TIME_MONOTONIC; /* Fehler beim Kompilieren, wenn nicht im Build */
 ```
 
+Mit Link-Time-Optimierung (`./nhal build --lto`, CMake `NHAL_LTO=ON`, die App
+ebenfalls mit LTO) macht der Compiler daraus direkte Aufrufe ohne Umweg über
+die Tabelle; `clock->now_ns()` wird dann z. B. auf macOS zu einem eingebetteten
+`clock_gettime`.
+
 Beispiele: [examples/minimal](examples/minimal) (Start, Fähigkeiten, Uhr) und
 [examples/files_minimal](examples/files_minimal) (Werkzeug ohne Fenster: Ordner
 lesen, asynchron laden, Prüfsummen parallel).

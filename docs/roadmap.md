@@ -162,10 +162,11 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   (zur Laufzeit geladen, nur wenn der Compositor keine Rahmen zeichnet; in
   der CI unter weston erzwungen geprüft). ✅ Datei-Drops auch unter X11
   (XDND, in der CI mit dem Test als Quellprogramm geprüft).
-- **Statische Bindung, zweite Stufe:** `NHAL_STATIC_<FEATURE>` spart die
-  Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
-  Direkt deklarierte Funktionen ohne Zeiger bräuchten feste Symbolnamen in
-  allen Backends.
+- ✅ **Statische Bindung, zweite Stufe:** entschieden für LTO statt fester
+  Symbolnamen in allen Backends. Gemessen (clang -O2, macOS): ohne LTO bleibt
+  ein indirekter Sprung über die Tabelle, mit LTO wird
+  `NHAL_STATIC_TIME_MONOTONIC->now_ns()` vollständig eingebettet (direkter
+  `clock_gettime`-Aufruf). Schalter: `./nhal build --lto` bzw. `NHAL_LTO=ON`.
 - ✅ **Mehrere Versionen gleichzeitig:** Ein Backend bietet neben der aktuellen
   Tabelle ältere an (Katalog `older = N`, Symbol `nhal_older_<feature>`),
   `nhal_init` akzeptiert sie im Manifest und `nhal_get` liefert jede davon;

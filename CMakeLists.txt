@@ -16,6 +16,19 @@ set(NHAL_PLATFORM "" CACHE STRING "Zielplattform aus catalog/platforms.toml (lee
 set(NHAL_EXTERNAL_BACKEND_DIR "" CACHE STRING "Ordner mit externen Backends (Katalog-Overlay), durch ; getrennt")
 option(NHAL_BUILD_TESTS "Tests bauen" ${PROJECT_IS_TOP_LEVEL})
 option(NHAL_WERROR "Warnungen als Fehler" OFF)
+# NHAL_LTO: Link-Time-Optimierung für NHAL und alles im selben Build. Damit
+# löst der Compiler Aufrufe über NHAL_STATIC_<FEATURE> zu direkten (oft
+# eingebetteten) Aufrufen auf; die App braucht dafür ebenfalls LTO.
+option(NHAL_LTO "Link-Time-Optimierung (statische Bindung ohne Umweg über die Tabelle)" OFF)
+if(NHAL_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _nhal_ipo OUTPUT _nhal_ipo_why LANGUAGES C)
+    if(_nhal_ipo)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    else()
+        message(WARNING "NHAL: LTO wird hier nicht unterstützt – ${_nhal_ipo_why}")
+    endif()
+endif()
 
 set(NHAL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(NHAL_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/nhal_generated")
