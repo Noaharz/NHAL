@@ -1952,7 +1952,7 @@ enum {
 
 /* Zusatzdaten je Glyphe (nur bei unsichtbaren Zeichen, Verbindungs- und
  * indischen Schriften). */
-enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16 };
+enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16, GP_MARK = 32 };
 typedef struct gaux {
     uint32_t syl;     /* Silbe (1 …; 0 = keine) */
     uint16_t mask;    /* Feature-Maske der Glyphe (Formen, indische Features) */
@@ -1980,10 +1980,22 @@ static uint32_t gdef_class(const nhal_ttf_font* f, uint32_t g) {
 }
 
 /* Lookup-Flag: soll die Glyphe übersprungen werden? */
-static bool skip_glyph(const shaper* s, uint32_t lookup, uint32_t g) {
+static bool has_glyph_classes(const nhal_ttf_font* f) { return f->gdef && rd16(f, f->gdef + 4u); }
+
+/* Glyphenklasse: aus GDEF, sonst wie HarfBuzz aus Unicode (Mn = Mark,
+ * Ligatur nach einer Ersetzung, sonst Basis). */
+static uint32_t glyph_class_at(const shaper* s, uint32_t i) {
+    if (has_glyph_classes(s->f)) return gdef_class(s->f, s->g[i]);
+    if (!s->aux) return 0;
+    const uint8_t p = s->aux[i].props;
+    return (p & GP_MARK) ? 3u : (p & GP_LIGATED) ? 2u : 1u;
+}
+
+static bool skip_glyph(const shaper* s, uint32_t lookup, uint32_t i) {
     const uint16_t flag = rd16(s->f, lookup + 2u);
     if (!(flag & 0xFF1Eu)) return false;
-    const uint32_t c = gdef_class(s->f, g);
+    const uint32_t g = s->g[i];
+    const uint32_t c = glyph_class_at(s, i);
     if (((flag & 2u) && c == 1) || ((flag & 4u) && c == 2) || ((flag & 8u) && c == 3)) return true;
     if (c != 3 || !s->f->gdef) return false;
     const nhal_ttf_font* f = s->f;
@@ -2001,13 +2013,13 @@ static bool skip_glyph(const shaper* s, uint32_t lookup, uint32_t g) {
 
 static int32_t next_pos(const shaper* s, uint32_t lookup, int32_t i) {
     for (++i; (uint32_t)i < s->n; ++i)
-        if (!skip_glyph(s, lookup, s->g[i])) return s->cur_syl && s->aux[i].syl != s->cur_syl ? -1 : i;
+        if (!skip_glyph(s, lookup, (uint32_t)i)) return s->cur_syl && s->aux[i].syl != s->cur_syl ? -1 : i;
     return -1;
 }
 
 static int32_t prev_pos(const shaper* s, uint32_t lookup, int32_t i) {
     for (--i; i >= 0; --i)
-        if (!skip_glyph(s, lookup, s->g[i])) return s->cur_syl && s->aux[i].syl != s->cur_syl ? -1 : i;
+        if (!skip_glyph(s, lookup, (uint32_t)i)) return s->cur_syl && s->aux[i].syl != s->cur_syl ? -1 : i;
     return -1;
 }
 
@@ -2262,7 +2274,7 @@ static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int d
     if (lookup_index >= rd16(f, s->lookups) || *i >= s->n || !s->budget) return false;
     --s->budget;
     const uint32_t lk = s->lookups + rd16(f, s->lookups + 2u + 2u * lookup_index);
-    if (skip_glyph(s, lk, s->g[*i])) return false;
+    if (skip_glyph(s, lk, *i)) return false;
     const uint16_t type = rd16(f, lk), n = rd16(f, lk + 4u);
     for (uint32_t k = 0; k < n; ++k)
         if (apply_subtable(s, lk, type, lk + rd16(f, lk + 6u + 2u * k), i, depth)) return true;
@@ -3618,6 +3630,104 @@ static bool ucd_pictographic(uint32_t u) {
     return false;
 }
 
+static bool ucd_nonspacing(uint32_t u) {
+    if (u < 0x300u) return false;
+    uint32_t lo = 0, hi = sizeof ucd_nsm_table / sizeof ucd_nsm_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (u < ucd_nsm_table[mid].lo) hi = mid;
+        else if (u > ucd_nsm_table[mid].hi) lo = mid + 1u;
+        else return true;
+    }
+    return false;
+}
+
+/* ── Arabische Ersatzformen (Schrift ohne init/medi/fina/isol in GSUB) ──── */
+
+/* Ersetzung je Form aus den Präsentationsformen der cmap (wie HarfBuzz). */
+static void fallback_forms(shaper* s) {
+    const nhal_ttf_font* f = s->f;
+    static const uint16_t bits[4] = { FORM_INIT, FORM_MEDI, FORM_FINA, FORM_ISOL };
+    enum { N = sizeof ucd_arabic_forms / sizeof ucd_arabic_forms[0] };
+    for (uint32_t k = 0; k < 4u; ++k) {
+        uint16_t from[N], to[N];
+        uint32_t n = 0;
+        for (uint32_t r = 0; r < N; ++r) {
+            if (!ucd_arabic_forms[r][1u + k]) continue;
+            const uint32_t ug = tt_glyph_index(f, ucd_arabic_forms[r][0]), sg = tt_glyph_index(f, ucd_arabic_forms[r][1u + k]);
+            if (!ug || !sg || ug == sg || ug > 0xFFFFu || sg > 0xFFFFu) continue;
+            uint32_t at = n; /* stabil nach Glyphe sortieren */
+            while (at && from[at - 1u] > ug) {
+                from[at] = from[at - 1u], to[at] = to[at - 1u];
+                --at;
+            }
+            from[at] = (uint16_t)ug, to[at] = (uint16_t)sg;
+            ++n;
+        }
+        for (uint32_t i = 0; i < s->n && n; ++i) {
+            if (!(s->aux[i].mask & bits[k])) continue;
+            uint32_t lo = 0, hi = n; /* erste passende */
+            while (lo < hi) {
+                const uint32_t mid = (lo + hi) / 2u;
+                if (from[mid] < s->g[i]) lo = mid + 1u;
+                else hi = mid;
+            }
+            if (lo < n && from[lo] == s->g[i]) {
+                s->g[i] = to[lo];
+                s->aux[i].props |= GP_SUBST;
+            }
+        }
+    }
+}
+
+/* Nächste Position für die Ersatz-Ligaturen (Marks überspringen oder nicht). */
+static int32_t fallback_next(const shaper* s, int32_t i, bool ignore_marks) {
+    for (++i; (uint32_t)i < s->n; ++i)
+        if (!ignore_marks || glyph_class_at(s, (uint32_t)i) != 3u) return i;
+    return -1;
+}
+
+/* Ligaturen aus einer Tabelle mit k Bestandteilen je Zeile (k + 1 Werte). */
+static void fallback_ligatures(shaper* s, const uint16_t* table, uint32_t rows, uint32_t k, bool ignore_marks) {
+    const nhal_ttf_font* f = s->f;
+    for (uint32_t i = 0; i < s->n;) {
+        if (ignore_marks && glyph_class_at(s, i) == 3u) {
+            ++i;
+            continue;
+        }
+        bool done = false;
+        for (uint32_t r = 0; r < rows && !done; ++r) {
+            const uint16_t* e = table + r * (k + 1u);
+            if (tt_glyph_index(f, e[0]) != s->g[i]) continue;
+            const uint32_t lig = tt_glyph_index(f, e[k]);
+            if (!lig) continue;
+            uint32_t pos[3] = { i, 0, 0 };
+            bool ok = true;
+            int32_t p = (int32_t)i;
+            for (uint32_t c = 1; c < k && ok; ++c) {
+                const uint32_t want = tt_glyph_index(f, e[c]);
+                p = fallback_next(s, p, ignore_marks);
+                ok = want && p >= 0 && s->g[p] == want;
+                if (ok) pos[c] = (uint32_t)p;
+            }
+            if (!ok) continue;
+            merge_clusters(s, i, pos[k - 1u] + 1u);
+            s->g[i] = lig;
+            s->aux[i].props = (uint8_t)((s->aux[i].props | GP_SUBST | GP_LIGATED) & ~GP_MULTIPLIED);
+            for (uint32_t c = k - 1u; c >= 1u; --c) remove_at(s, pos[c]);
+            done = true;
+        }
+        ++i;
+    }
+}
+
+static void arabic_fallback(shaper* s) {
+    fallback_forms(s);
+    fallback_ligatures(s, &ucd_arabic_lig3[0][0], sizeof ucd_arabic_lig3 / sizeof ucd_arabic_lig3[0], 3, true);
+    fallback_ligatures(s, &ucd_arabic_lig2[0][0], sizeof ucd_arabic_lig2 / sizeof ucd_arabic_lig2[0], 2, true);
+    fallback_ligatures(s, &ucd_arabic_ligmark[0][0], sizeof ucd_arabic_ligmark / sizeof ucd_arabic_ligmark[0], 2, false);
+}
+
 static bool regional_indicator(uint32_t u) { return u >= 0x1F1E6u && u <= 0x1F1FFu; }
 
 static uint32_t vowel_rule(const uint32_t* cps, uint32_t count, uint32_t i) {
@@ -3690,8 +3800,10 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     }
     /* Zusatzdaten: unsichtbare Zeichen (fallen weg, wenn GSUB sie nicht
      * ersetzt), Verbindungsformen, indische Kategorien und Silben */
-    bool need_aux = count && ((mode == MODE_JOIN && f->gsub) || mode == MODE_INDIC);
-    for (uint32_t k = 0; k < count && !need_aux; ++k) need_aux = ucd_ignorable(glyphs[k]);
+    const bool synth_marks = !has_glyph_classes(f); /* ohne GDEF: Marks aus Unicode */
+    bool need_aux = count && (mode == MODE_JOIN || mode == MODE_INDIC);
+    for (uint32_t k = 0; k < count && !need_aux; ++k)
+        need_aux = ucd_ignorable(glyphs[k]) || (synth_marks && ucd_nonspacing(glyphs[k]));
     gaux* aux = NULL;
     const size_t aux_bytes = (size_t)capacity * sizeof(gaux);
     if (need_aux) {
@@ -3700,7 +3812,8 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         memset(aux, 0, aux_bytes);
         for (uint32_t k = 0; k < count; ++k) {
             const uint32_t u = glyphs[k];
-            aux[k].props = (uint8_t)((ucd_ignorable(u) ? GP_IGNORABLE : 0u) | (word_char(u) ? GP_WORD : 0u));
+            aux[k].props = (uint8_t)((ucd_ignorable(u) ? GP_IGNORABLE : 0u) | (word_char(u) ? GP_WORD : 0u) |
+                                     (synth_marks && ucd_nonspacing(u) && !ucd_ignorable(u) ? GP_MARK : 0u));
             if (mode == MODE_INDIC) {
                 const uint32_t v = indic_props(u);
                 aux[k].cat = (uint8_t)(v & 0xFFu);
@@ -3720,7 +3833,7 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     s.n = count;
     s.cap = capacity;
     s.budget = 64u * (count + 16u) * 16u;
-    if (count && (f->gsub || (mode == MODE_INDIC && aux))) {
+    if (count && (f->gsub || aux)) {
         shape_lookup list[SHAPE_MAX_LOOKUPS];
         uint32_t nl = 0, chosen = 0, ls = 0;
         indic_plan P;
@@ -3742,12 +3855,18 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             P.pref = has_feature(f, ls, TAG('p', 'r', 'e', 'f'));
             P.virama = tt_glyph_index(f, P.cfg->virama);
         }
+        /* Arabisch ohne Form-Features: Ersatzformen nach rlig (Stufe 9) */
+        const uint32_t fb_tags[4] = { TAG('i', 'n', 'i', 't'), TAG('m', 'e', 'd', 'i'), TAG('f', 'i', 'n', 'a'),
+                                      TAG('i', 's', 'o', 'l') };
+        bool fallback = mode == MODE_JOIN && script == TAG('a', 'r', 'a', 'b') && aux;
+        for (uint32_t t = 0; t < 4u && fallback; ++t) fallback = !has_feature(f, ls, fb_tags[t]);
         uint32_t k = 0;
         for (uint32_t stage = 0; stage < 256u && !s.overflow; ++stage) {
             if (mode == MODE_INDIC && stage == 2u) indic_initial(&s, &P);
             if (mode == MODE_INDIC && stage == INDIC_STAGE_FINAL) indic_final(&s, &P);
+            if (fallback && stage == 10u) arabic_fallback(&s);
             for (; k < nl && list[k].stage == stage && !s.overflow; ++k) apply_lookup_all(&s, &list[k]);
-            if (k >= nl && (mode != MODE_INDIC || stage >= INDIC_STAGE_FINAL)) break;
+            if (k >= nl && (mode != MODE_INDIC || stage >= INDIC_STAGE_FINAL) && (!fallback || stage >= 10u)) break;
         }
     }
     if (aux) {

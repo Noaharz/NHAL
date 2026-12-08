@@ -431,7 +431,7 @@ static size_t put_gdef(size_t at) {
 }
 
 enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128,
-       FONT_INDIC = 256 };
+       FONT_INDIC = 256, FONT_ARABFB = 512 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -490,16 +490,30 @@ static size_t build(int kind) {
                           deltas_indic[9] = { (uint16_t)(7 - 0x905), (uint16_t)(1 - 0x915), (uint16_t)(2 - 0x930),
                                               (uint16_t)(3 - 0x937), (uint16_t)(4 - 0x93F), (uint16_t)(8 - 0x945),
                                               (uint16_t)(5 - 0x94D), (uint16_t)(6 - 0x25CC), 1 };
-    const bool indic = (kind & FONT_INDIC) != 0;
-    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : indic ? ends_indic : ends_std;
+    /* FONT_ARABFB (ohne GSUB, Präsentationsformen in der cmap): Alef 1, Beh 2, Lam 3, Fatha 4, Shadda 5,
+     * Shadda + Fatha (U+FC60) 6, Alef fina (U+FE8E) 7, Beh isol 8, fina 9, init 10, Lam init (U+FEDF) 11,
+     * Lam-Alef isol (U+FEFB) 12 */
+    static const uint16_t ends_fb[13] = { 0x628, 0x644, 0x64E, 0x651, 0xFC60, 0xFE8E, 0xFE8F, 0xFE90, 0xFE91,
+                                          0xFEDF, 0xFEFB, 0xFFFF, 0 },
+                          starts_fb[13] = { 0x627, 0x644, 0x64E, 0x651, 0xFC60, 0xFE8E, 0xFE8F, 0xFE90, 0xFE91,
+                                            0xFEDF, 0xFEFB, 0xFFFF, 0 },
+                          deltas_fb[13] = { (uint16_t)(1 - 0x627), (uint16_t)(3 - 0x644), (uint16_t)(4 - 0x64E),
+                                            (uint16_t)(5 - 0x651), (uint16_t)(6 - 0xFC60), (uint16_t)(7 - 0xFE8E),
+                                            (uint16_t)(8 - 0xFE8F), (uint16_t)(9 - 0xFE90), (uint16_t)(10 - 0xFE91),
+                                            (uint16_t)(11 - 0xFEDF), (uint16_t)(12 - 0xFEFB), 1, 0 };
+    const bool indic = (kind & FONT_INDIC) != 0, arabfb = (kind & FONT_ARABFB) != 0;
+    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : indic ? ends_indic
+                           : arabfb                                                        ? ends_fb
+                                                                                           : ends_std;
     const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join
                              : indic                ? deltas_indic
+                             : arabfb               ? deltas_fb
                                                     : deltas_std;
-    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : 4;
+    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : arabfb ? 12 : 4;
     w16(s, 4), w16(s + 2, 16 + 8 * (uint32_t)nseg), w16(s + 6, 2 * (uint32_t)nseg);
     for (int i = 0; i < nseg; ++i) {
         w16(s + 14 + 2 * (size_t)i, ends[i]);
-        w16(s + 16 + 2 * (size_t)(nseg + i), ends[i]);
+        w16(s + 16 + 2 * (size_t)(nseg + i), arabfb ? starts_fb[i] : ends[i]);
         w16(s + 16 + 2 * (size_t)(2 * nseg + i), deltas[i]);
     }
     if (with_cmap12) {
@@ -596,7 +610,7 @@ static size_t build(int kind) {
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
-    const int nglyphs = indic || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
+    const int nglyphs = indic || arabfb || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
     if (!cff) { /* loca (lang) */
         table* tl = &t[nt++];
         tl->tag = "loca", tl->at = p, tl->len = 4 * ((size_t)nglyphs + 1);
@@ -969,6 +983,28 @@ static void indic(void) {
     printf("truetype_test: Indisch – Silben, linke Matra, Reph, Halbform, ZWNJ, Dotted Circle\n");
 }
 
+/* Arabisch ohne GSUB-Formen: Ersatzformen aus den Präsentationsformen der
+ * cmap, Lam-Alef und Shadda + Fatha als Ligaturen (wie HarfBuzz). */
+static void arabic_fallback(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_ARABFB);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const uint32_t arab = NHAL_TTF_TAG('a', 'r', 'a', 'b');
+    static const uint32_t bb[2] = { 0x628, 0x628 }, b1[1] = { 0x628 }, la[2] = { 0x644, 0x627 },
+                          bfs[3] = { 0x628, 0x64E, 0x651 };
+    static const uint32_t g10_9[2] = { 10, 9 }, g8[1] = { 8 }, g12[1] = { 12 }, g8_6[2] = { 8, 6 }, g2_2[2] = { 2, 2 },
+                          c01[2] = { 0, 1 }, c0[2] = { 0, 0 };
+    CHECK(shaped_in(f, arab, bb, 2, g10_9, c01, 2));  /* init, fina */
+    CHECK(shaped_in(f, arab, b1, 1, g8, c0, 1));      /* isol */
+    CHECK(shaped_in(f, arab, la, 2, g12, c0, 1));     /* Lam init + Alef fina → Lam-Alef */
+    CHECK(shaped_in(f, arab, bfs, 3, g8_6, c0, 2));   /* Shadda vor Fatha, dann Ligatur */
+    CHECK(shaped_in(f, 0, bb, 2, g2_2, c01, 2));      /* ohne 'arab': keine Formen */
+    T->destroy(f);
+    printf("truetype_test: arabische Ersatzformen – Formen, Lam-Alef, Shadda-Ligatur\n");
+}
+
 /* Normalisierung vor GSUB: A → 1, Akut U+0301 → 2, Á → 3; U+0323 (Punkt
  * darunter, Klasse 220) und U+0341 (zerlegt sich in U+0301) fehlen. */
 static void normalization(void) {
@@ -1019,9 +1055,10 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[8] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR, FONT_JOIN, FONT_INDIC };
+    static const int kinds[9] = { FONT_TT,  FONT_GPOS, FONT_CFF,   FONT_GSUB,  FONT_CFF2,
+                                  FONT_GVAR, FONT_JOIN, FONT_INDIC, FONT_ARABFB };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 8]);
+        g_size = build(kinds[round % 9]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -1168,6 +1205,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) normalization();
     if (T->struct_size >= sizeof *T) joining();
     if (T->struct_size >= sizeof *T) indic();
+    if (T->struct_size >= sizeof *T) arabic_fallback();
     broken();
     real_font();
     nhal_shutdown(ctx);

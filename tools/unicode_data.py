@@ -205,6 +205,58 @@ def icu_pictographic():
     sys.exit("u_hasBinaryProperty nicht gefunden")
 
 
+# Arabische Ersatzformen (Schriften ohne GSUB-Formen): Präsentationsformen aus
+# den Zerlegungen <initial>/<medial>/<final>/<isolated>. Ligaturen: dieselbe
+# Auswahl wie HarfBuzz (übliche Zwei-Buchstaben-Ligaturen und Lam-Alef); die
+# Bestandteile ergeben sich aus der Form der Ligatur.
+FORM_TAGS = ["<initial>", "<medial>", "<final>", "<isolated>"]
+FALLBACK_LIG2 = [
+    0xFC08, 0xFC0E, 0xFC12, 0xFC32, 0xFC3F, 0xFC40, 0xFC41, 0xFC42, 0xFC43, 0xFC44, 0xFC4E, 0xFC6A, 0xFC6D, 0xFC6F,
+    0xFC70, 0xFC73, 0xFC75, 0xFC86, 0xFC8F, 0xFC91, 0xFC94, 0xFC9C, 0xFC9D, 0xFC9E, 0xFC9F, 0xFCA1, 0xFCA2, 0xFCA3,
+    0xFCA4, 0xFCA8, 0xFCAA, 0xFCAC, 0xFCB0, 0xFCC9, 0xFCCA, 0xFCCB, 0xFCCC, 0xFCCD, 0xFCCE, 0xFCCF, 0xFCD0, 0xFCD1,
+    0xFCD2, 0xFCD3, 0xFCD5, 0xFCDA, 0xFCDB, 0xFCDC, 0xFCDD, 0xFD30, 0xFEF5, 0xFEF6, 0xFEF7, 0xFEF8, 0xFEF9, 0xFEFA,
+    0xFEFB, 0xFEFC,
+]
+FALLBACK_LIG3 = [0xFD88]
+# Ligaturen ohne Zerlegung (Privatbereich älterer Schriften): Bestandteile, Ligatur
+FALLBACK_LIG3_PUA = [((0x644, 0x644, 0x647), 0xF201), ((0x644, 0x645, 0x62C), 0xF211)]
+# Shadda + Vokalzeichen (Marks, nicht in Formen): erstes, zweites, Ligatur
+FALLBACK_MARK = [(0x651, 0x64C, 0xFC5E), (0x651, 0x64E, 0xFC60), (0x651, 0x64F, 0xFC61), (0x651, 0x650, 0xFC62),
+                 (0x651, 0x64B, 0xF2EE)]
+
+
+def arabic_fallback():
+    forms = {}
+    for cp in range(0xFB50, 0xFF00):
+        d = ud.decomposition(chr(cp)).split()
+        if len(d) == 2 and d[0] in FORM_TAGS:
+            row = forms.setdefault(int(d[1], 16), [0, 0, 0, 0])
+            k = FORM_TAGS.index(d[0])
+            if not row[k]:
+                row[k] = cp
+    I, M, F = 0, 1, 2
+
+    def components(seq, tag):
+        n = len(seq)
+        pattern = {"<isolated>": [I] + [M] * (n - 2) + [F], "<initial>": [I] + [M] * (n - 1),
+                   "<final>": [M] * (n - 1) + [F], "<medial>": [M] * n}[tag]
+        out = [forms[c][k] for c, k in zip(seq, pattern)]
+        assert all(out), [hex(c) for c in seq]
+        return out
+
+    lig2, lig3 = [], []
+    for lig in FALLBACK_LIG2 + FALLBACK_LIG3:
+        d = ud.decomposition(chr(lig)).split()
+        comps = components([int(x, 16) for x in d[1:]], d[0])
+        (lig2 if len(comps) == 2 else lig3).append(tuple(comps) + (lig,))
+    for seq, lig in FALLBACK_LIG3_PUA:
+        lig3.append(tuple(components(list(seq), "<initial>" if seq[-1] != 0x647 else "<isolated>")) + (lig,))
+    lig2.sort(key=lambda e: e[0])  # stabil: Reihenfolge je erster Glyphe bleibt
+    lig3.sort(key=lambda e: e[0])
+    rows = sorted((u, r) for u, r in forms.items() if 0x621 <= u <= 0x6D3)
+    return rows, lig2, lig3
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else "backends/common/text/unicode_data.h"
     joining = ranges(icu_joining())
@@ -212,6 +264,8 @@ def main():
     picto = ranges(icu_pictographic())
     ccc = ranges(lambda cp: ud.combining(chr(cp)))
     marks = ranges(lambda cp: ud.category(chr(cp)) in ("Mn", "Mc", "Me"))
+    nsm = ranges(lambda cp: ud.category(chr(cp)) == "Mn")
+    fb_forms, fb_lig2, fb_lig3 = arabic_fallback()
     decomp = []
     for cp in range(MAX):
         d = ud.decomposition(chr(cp))
@@ -260,6 +314,36 @@ def main():
             row = []
     if row:
         lines.append("    " + " ".join(row))
+    lines += ["};", "", "/* Allgemeine Kategorie Mn (Marks ohne GDEF wie bei HarfBuzz). */",
+              "static const ucd_range ucd_nsm_table[%d] = {" % len(nsm)]
+    row = []
+    for lo, hi, _ in nsm:
+        row.append("{0x%X, 0x%X}," % (lo, hi))
+        if len(row) == 6:
+            lines.append("    " + " ".join(row))
+            row = []
+    if row:
+        lines.append("    " + " ".join(row))
+    lines += ["};", "", "/* Arabische Ersatzformen: Buchstabe → init, medi, fina, isol (0 = keine). */",
+              "static const uint16_t ucd_arabic_forms[%d][5] = {" % len(fb_forms)]
+    for u, r in fb_forms:
+        lines.append("    {0x%04X, 0x%04X, 0x%04X, 0x%04X, 0x%04X}," % ((u,) + tuple(r)))
+    lines += ["};", "", "/* Ligaturen aus Präsentationsformen: Bestandteile, Ligatur (nach erstem sortiert). */",
+              "static const uint16_t ucd_arabic_lig2[%d][3] = {" % len(fb_lig2)]
+    row = []
+    for e in fb_lig2:
+        row.append("{0x%04X, 0x%04X, 0x%04X}," % e)
+        if len(row) == 4:
+            lines.append("    " + " ".join(row))
+            row = []
+    if row:
+        lines.append("    " + " ".join(row))
+    lines += ["};", "static const uint16_t ucd_arabic_lig3[%d][4] = {" % len(fb_lig3)]
+    for e in fb_lig3:
+        lines.append("    {0x%04X, 0x%04X, 0x%04X, 0x%04X}," % e)
+    lines += ["};", "/* Shadda + Vokalzeichen: erstes, zweites, Ligatur. */",
+              "static const uint16_t ucd_arabic_ligmark[%d][3] = {" % len(FALLBACK_MARK)]
+    lines.append("    " + " ".join("{0x%04X, 0x%04X, 0x%04X}," % e for e in FALLBACK_MARK))
     lines += ["};", "", "static const ucd_range ucd_picto_table[%d] = {" % len(picto)]
     row = []
     for lo, hi, _ in picto:

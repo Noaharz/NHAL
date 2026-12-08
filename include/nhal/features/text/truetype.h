@@ -49,7 +49,10 @@
  * dieser Form; Marks, die den Buchstaben verändern (MCM wie Hamza U+0654),
  * kommen wie bei HarfBuzz an den Anfang ihrer Mark-Folge. Reihenfolge der
  * Features dann: ccmp/locl, die Formen einzeln, rlig, rclt/calt, dann der
- * Rest (clig, liga, mset). Die Formen-Features
+ * Rest (clig, liga, mset). Hat eine Schrift für 'arab' keine der Formen
+ * init/medi/fina/isol, kommen wie bei HarfBuzz Ersatzformen aus den
+ * Präsentationsformen der cmap (U+FB50–U+FEFF) samt Lam-Alef, üblichen
+ * Zwei-Buchstaben-Ligaturen und Shadda + Vokalzeichen. Die Formen-Features
  * gelten immer, auch wenn desc.features eine eigene Liste nennt. Ausgabe
  * bleibt in logischer Reihenfolge; Bidi und Spiegelung (Klammern) macht der
  * Aufrufer.
@@ -64,8 +67,8 @@
  * Vokal aussehen. Das neue Schema ('dev2' …) hat Vorrang, sonst gilt das
  * alte ('deva' …) mit seinen Abweichungen.
  * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
- * üblich), Ersatzformen für Schriften ohne GSUB-Formen, Südostasiatisch
- * (Khmer, Myanmar, USE), 'morx'.
+ * üblich), Südostasiatisch (Khmer, Myanmar, USE), 'morx'. Ohne Glyphenklassen
+ * in GDEF gelten wie bei HarfBuzz Zeichen der Kategorie Mn als Marks.
  * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
  * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,
  * ZWJ + Piktogramm und Tags zum Cluster des Zeichens davor, und Ligaturen
