@@ -66,8 +66,18 @@
  * ihn hat) für gebrochene Silben und für Vokalfolgen, die wie ein anderer
  * Vokal aussehen. Das neue Schema ('dev2' …) hat Vorrang, sonst gilt das
  * alte ('deva' …) mit seinen Abweichungen.
+ * Khmer (script 'khmr'): wie der Khmer-Shaper von HarfBuzz – Silben,
+ * Coeng + Ro wandert vor die Basis (pref, danach cfar), linke Vokalzeichen an
+ * den Anfang, geteilte Vokalzeichen (U+17BE … U+17C5) werden zerlegt, Masken
+ * für blwf, abvf, pstf, Dotted Circle für gebrochene Silben; Stufen: locl,
+ * ccmp und die Grund-Features je Silbe, dann pres, abvs, blws, psts und der
+ * Rest (clig statt liga).
+ * Unsichtbare Zeichen beim Abgleich wie HarfBuzz: Kontext überspringt ZWJ
+ * immer, ZWNJ und die Eingabe je nach Feature (Shaper-Features behandeln
+ * Joiner selbst); andere unsichtbare Zeichen werden übersprungen, wenn sie
+ * nicht selbst passen; CGJ nur, wo er keine Umordnung von Marks verhindert.
  * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
- * üblich), Südostasiatisch (Khmer, Myanmar, USE), 'morx'. Ohne Glyphenklassen
+ * üblich), Myanmar und USE (übrige südostasiatische Schriften), 'morx'. Ohne Glyphenklassen
  * in GDEF gelten wie bei HarfBuzz Zeichen der Kategorie Mn als Marks.
  * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
  * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,

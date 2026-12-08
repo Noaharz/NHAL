@@ -1,7 +1,7 @@
 id = "text.truetype"
 version = 1
 status = "experimental"
-summary = "TrueType- und OpenType-Schriften (glyf und CFF, variabel über gvar bzw. CFF2) lesen und mit Kantenglättung rastern (CPU), Shaping über GSUB mit Unicode-Normalisierung, arabischen und indischen Formen, Atlas für gfx2d.batch"
+summary = "TrueType- und OpenType-Schriften (glyf und CFF, variabel über gvar bzw. CFF2) lesen und mit Kantenglättung rastern (CPU), Shaping über GSUB mit Unicode-Normalisierung, arabischen, indischen und Khmer-Formen, Atlas für gfx2d.batch"
 requires = []
 
 [platforms.macos]

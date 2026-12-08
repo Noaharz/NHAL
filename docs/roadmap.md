@@ -90,14 +90,21 @@
    Feature-Stufen wie HarfBuzz, altes und neues Schema, Dotted Circle,
    Vokal-Einschränkungen) und Graphem-Cluster wie HarfBuzz; bei 39 Schriften
    und 123 Texten Glyph für Glyph und Cluster für Cluster gleich. Offen:
-   Südostasiatisch (Khmer, Myanmar, USE). ✅ Arabische Ersatzformen ohne
+   Myanmar und USE (übrige südostasiatische Schriften). ✅ Arabische Ersatzformen ohne
    GSUB-Formen (Präsentationsformen der cmap, Lam-Alef und weitere
    Ligaturen wie HarfBuzz; hilft auch den macOS-Schriften, die nur `morx`
    haben) und Mark-Klassen ohne GDEF aus Unicode; bei 15 Schriften
    (ohne `morx`) Glyph für Glyph und Cluster für Cluster gleich. ✅
    MCM-Umordnung (Hamza & Co. an den Anfang der Mark-Folge) und Cluster
    beim Entfernen unsichtbarer Zeichen wie HarfBuzz; Arabisch & Co. bei 22
-   Schriften Glyph für Glyph und Cluster für Cluster gleich.
+   Schriften Glyph für Glyph und Cluster für Cluster gleich. ✅ Khmer
+   (Silben, Coeng + Ro vor der Basis, linke und geteilte Vokalzeichen,
+   Robat, Masken und Feature-Stufen, Dotted Circle wie HarfBuzz 15) und
+   Joiner beim Abgleich wie HarfBuzz (ZWJ im Kontext immer übersprungen,
+   sonst je nach Feature; CGJ nur, wo er keine Umordnung verhindert); bei
+   2 Khmer-Schriften mit 702 Texten und 7368 Kategorienfolgen sowie bei
+   Latein, Arabisch und Devanagari (rund 53 000 Zeilen) Glyph für Glyph und
+   Cluster für Cluster gleich, außer den Schriften auf der GDEF-Sperrliste.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
