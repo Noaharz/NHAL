@@ -359,7 +359,7 @@ static size_t put_gdef(size_t at) {
     return 24;
 }
 
-enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32 };
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -403,8 +403,13 @@ static size_t build(int kind) {
     w16(p + 4, 3), w16(p + 6, 1), w32(p + 8, with_cmap12 ? 20 : 12);
     if (with_cmap12) w16(p + 12, 3), w16(p + 14, 10), w32(p + 16, 68);
     size_t s = p + (with_cmap12 ? 20 : 12);
-    static const uint16_t ends[4] = { 65, 67, 79, 0xFFFF }, deltas[4] = { (uint16_t)(1 - 65), (uint16_t)(3 - 67),
-                                                                            (uint16_t)(2 - 79), 1 };
+    static const uint16_t ends_std[4] = { 65, 67, 79, 0xFFFF }, deltas_std[4] = { (uint16_t)(1 - 65), (uint16_t)(3 - 67),
+                                                                                    (uint16_t)(2 - 79), 1 };
+    /* FONT_NORM: A → 1, Á (U+00C1) → 3, kombinierender Akut U+0301 → 2 */
+    static const uint16_t ends_norm[4] = { 65, 0xC1, 0x301, 0xFFFF },
+                          deltas_norm[4] = { (uint16_t)(1 - 65), (uint16_t)(3 - 0xC1), (uint16_t)(2 - 0x301), 1 };
+    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : ends_std;
+    const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : deltas_std;
     w16(s, 4), w16(s + 2, 48), w16(s + 6, 8);
     for (int i = 0; i < 4; ++i) {
         w16(s + 14 + 2 * i, ends[i]);
@@ -790,6 +795,47 @@ static void gsub(void) {
     printf("truetype_test: GSUB – Ligatur, Kontext, Mehrfach, Extension, Mark-Flag, Standard-Features\n");
 }
 
+static bool shaped_cp(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, const uint32_t* want_g,
+                      const uint32_t* want_c, uint32_t want_n) {
+    uint32_t g[16], c[16], n = 0;
+    if (T->shape(f, cps, count, NULL, g, c, 16, &n).code != NHAL_OK || n != want_n) return false;
+    for (uint32_t i = 0; i < n; ++i)
+        if (g[i] != want_g[i] || c[i] != want_c[i]) return false;
+    return true;
+}
+
+/* Normalisierung vor GSUB: A → 1, Akut U+0301 → 2, Á → 3; U+0323 (Punkt
+ * darunter, Klasse 220) und U+0341 (zerlegt sich in U+0301) fehlen. */
+static void normalization(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_NORM);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    static const uint32_t a_acute[2] = { 'A', 0x301 }, precomposed[1] = { 0xC1 }, tone[2] = { 'A', 0x341 },
+                          lone[1] = { 0x341 }, below_acute[3] = { 'A', 0x323, 0x301 },
+                          acute_below[3] = { 'A', 0x301, 0x323 }, missing[1] = { 0xC0 },
+                          vs[3] = { 'A', 0x301, 0xFE00 }, mark_first[2] = { 0x301, 'A' };
+    static const uint32_t g3[1] = { 3 }, c0[3] = { 0, 0, 0 }, g2[1] = { 2 }, g30[2] = { 3, 0 }, g0[1] = { 0 },
+                          g21[2] = { 2, 1 }, c01[2] = { 0, 1 }, c03[2] = { 0, 3 }, g11[2] = { 1, 1 };
+    CHECK(shaped_cp(f, a_acute, 2, g3, c0, 1));     /* A + Akut → Á, Cluster 0 */
+    CHECK(shaped_cp(f, precomposed, 1, g3, c0, 1)); /* fertiges Á bleibt */
+    CHECK(shaped_cp(f, tone, 2, g3, c0, 1));        /* U+0341 → U+0301, dann Á */
+    CHECK(shaped_cp(f, lone, 1, g2, c0, 1));        /* allein: zerlegt, weil U+0341 fehlt */
+    CHECK(shaped_cp(f, below_acute, 3, g30, c0, 2)); /* Punkt darunter blockiert nicht (220 < 230) */
+    CHECK(shaped_cp(f, acute_below, 3, g30, c0, 2)); /* erst umgeordnet, dann wie oben */
+    CHECK(shaped_cp(f, missing, 1, g0, c0, 1));     /* À: Teile fehlen, bleibt .notdef */
+    CHECK(shaped_cp(f, vs, 3, g3, c0, 1));          /* Variationsselektor: nicht zerlegt, Á; fällt weg */
+    CHECK(shaped_cp(f, mark_first, 2, g21, c01, 2)); /* Mark am Anfang: kein Starter davor */
+    static const uint32_t zwj[4] = { 'A', 0x200D, 0xAD, 'A' }; /* ZWJ und weiches Trennzeichen fallen weg */
+    CHECK(shaped_cp(f, zwj, 4, g11, c03, 2));
+    uint32_t g[4], n = 0;
+    CHECK(T->shape(f, tone, 2, NULL, g, NULL, 2, &n).code == NHAL_OK && n == 1 && g[0] == 3);
+    static const uint32_t greek[1] = { 0x1FB7 }; /* ᾷ → α + ͂ + ͅ, vier Stufen tief; alle fehlen */
+    CHECK(shaped_cp(f, greek, 1, g0, c0, 1));
+    T->destroy(f);
+    printf("truetype_test: Normalisierung – zusammensetzen, zerlegen, umordnen, blockieren; unsichtbare Zeichen fallen weg\n");
+}
+
 static void broken(void) {
     nhal_ttf_font* f = NULL;
     CHECK(T->load(NULL, 0, &f).code == NHAL_ERR_INVALID_ARGUMENT && !f);
@@ -948,6 +994,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) cff2();
     if (T->struct_size >= sizeof *T) gvar();
     if (T->struct_size >= sizeof *T) gsub();
+    if (T->struct_size >= sizeof *T) normalization();
     broken();
     real_font();
     nhal_shutdown(ctx);

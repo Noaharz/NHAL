@@ -21,6 +21,7 @@
  */
 #include "nhal/features/text/truetype.h"
 #include "nhal/nhal_backend.h"
+#include "unicode_data.h"
 
 #include <string.h>
 
@@ -40,6 +41,7 @@ struct nhal_ttf_font {
     uint32_t glyf_len, hmtx_len, kern_len;
     uint32_t cmap_sub; /* gewählte Untertabelle */
     uint16_t cmap_format;
+    bool cmap_symbol;  /* (3,0): U+0000..00FF auch unter U+F000..F0FF suchen */
     uint16_t units_per_em, num_glyphs, num_hmetrics;
     bool loca_long;
     int16_t ascent, descent, line_gap;
@@ -112,15 +114,16 @@ static void choose_cmap(nhal_ttf_font* f, uint32_t cmap) {
         const uint16_t pid = rd16(f, rec), eid = rd16(f, rec + 2u);
         const uint32_t sub = cmap + rd32(f, rec + 4u);
         const uint16_t fmt = rd16(f, sub);
+        /* Reihenfolge wie HarfBuzz: Symbol zuerst, dann 32 Bit, dann 16 Bit */
         int score = 0;
-        const bool unicode = pid == 0 || (pid == 3 && (eid == 1 || eid == 10));
-        if (fmt == 12 && unicode) score = 3;
-        else if (fmt == 4 && unicode) score = 2;
-        else if (fmt == 4 && pid == 3 && eid == 0) score = 1; /* Symbol-Schriften */
+        if (pid == 3) score = eid == 0 ? 9 : eid == 10 ? 8 : eid == 1 ? 5 : 0;
+        else if (pid == 0) score = eid == 6 ? 7 : eid == 4 ? 6 : eid <= 3 ? 1 + eid : 0; /* (0,3) … (0,0): 4 … 1 */
+        if (fmt != 4 && fmt != 12) score = 0;
         if (score > best) {
             best = score;
             f->cmap_sub = sub;
             f->cmap_format = fmt;
+            f->cmap_symbol = pid == 3 && eid == 0;
         }
     }
 }
@@ -164,7 +167,8 @@ static uint32_t cmap12(const nhal_ttf_font* f, uint32_t cp) {
 
 static uint32_t tt_glyph_index(const nhal_ttf_font* f, uint32_t cp) {
     if (!f || !f->cmap_sub) return 0;
-    const uint32_t g = f->cmap_format == 12 ? cmap12(f, cp) : cmap4(f, cp);
+    uint32_t g = f->cmap_format == 12 ? cmap12(f, cp) : cmap4(f, cp);
+    if (!g && f->cmap_symbol && cp <= 0xFFu) g = f->cmap_format == 12 ? cmap12(f, 0xF000u + cp) : cmap4(f, 0xF000u + cp);
     return g < f->num_glyphs ? g : 0;
 }
 
@@ -1929,7 +1933,8 @@ static nhal_status tt_bake(const nhal_ttf_font* f, const nhal_ttf_bake_desc* d, 
 typedef struct shaper {
     const nhal_ttf_font* f;
     uint32_t* g;
-    uint32_t* cl; /* NULL = ohne Cluster */
+    uint32_t* cl;  /* NULL = ohne Cluster */
+    uint8_t* hide; /* NULL = keine unsichtbaren Zeichen; 1 = unsichtbar und noch nicht ersetzt */
     uint32_t n, cap;
     uint32_t lookups; /* Anfang der LookupList */
     uint32_t budget;  /* Schutz vor Endlosschleifen in kaputten Schriften */
@@ -1983,9 +1988,11 @@ static bool splice(shaper* s, uint32_t at, uint32_t count, const uint32_t* repl,
     const uint32_t tail = s->n - at - count;
     memmove(s->g + at + k, s->g + at + count, tail * sizeof *s->g);
     if (s->cl) memmove(s->cl + at + k, s->cl + at + count, tail * sizeof *s->cl);
+    if (s->hide) memmove(s->hide + at + k, s->hide + at + count, tail);
     for (uint32_t j = 0; j < k; ++j) {
         s->g[at + j] = repl[j];
         if (s->cl) s->cl[at + j] = cl;
+        if (s->hide) s->hide[at + j] = 0;
     }
     s->n = s->n - count + k;
     return true;
@@ -2073,6 +2080,7 @@ static bool apply_subtable(shaper* s, uint32_t lookup, uint16_t type, uint32_t s
             if (fmt == 1) s->g[*i] = (uint16_t)(g + (uint32_t)rd16(f, st + 4u));
             else if (fmt == 2 && (uint32_t)ci < rd16(f, st + 4u)) s->g[*i] = rd16(f, st + 6u + 2u * (uint32_t)ci);
             else return false;
+            if (s->hide) s->hide[*i] = 0;
             ++*i;
             return true;
         }
@@ -2090,6 +2098,7 @@ static bool apply_subtable(shaper* s, uint32_t lookup, uint16_t type, uint32_t s
         if (type == 3) { /* Alternate: die erste */
             if (!rd16(f, set)) return false;
             s->g[*i] = rd16(f, set + 2u);
+            if (s->hide) s->hide[*i] = 0;
             ++*i;
             return true;
         }
@@ -2109,6 +2118,7 @@ static bool apply_subtable(shaper* s, uint32_t lookup, uint16_t type, uint32_t s
             }
             if (!ok) continue;
             s->g[*i] = rd16(f, lig);
+            if (s->hide) s->hide[*i] = 0;
             for (uint32_t c = comps - 1u; c >= 1u; --c) remove_at(s, pos[c]); /* von hinten: Positionen bleiben gültig */
             ++*i;
             return true;
@@ -2259,6 +2269,216 @@ static uint32_t collect_lookups(const nhal_ttf_font* f, const nhal_ttf_shape_des
     return count;
 }
 
+/* ── Unicode-Normalisierung (vor GSUB, wie HarfBuzz) ─────────────────── */
+
+static uint32_t ucd_class(uint32_t u) {
+    uint32_t lo = 0, hi = sizeof ucd_ccc_table / sizeof ucd_ccc_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (u < ucd_ccc_table[mid].lo) hi = mid;
+        else if (u > (ucd_ccc_table[mid].hi_ccc & 0xFFFFFFu)) lo = mid + 1u;
+        else return ucd_ccc_table[mid].hi_ccc >> 24;
+    }
+    return 0;
+}
+
+/* Kombinationsklasse mit den Umstellungen von HarfBuzz: Hebräisch in der
+ * Reihenfolge des SBL-Handbuchs, Arabisch Shadda vor den Vokalen, Telugu-
+ * Längenzeichen und Thai sara u/uu vor dem Virama, Tibetisch u vor i. */
+static uint32_t norm_ccc(uint32_t u) {
+    static const uint8_t hebrew[17] = { 22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26 };
+    static const uint8_t arabic[9] = { 28, 29, 30, 31, 32, 33, 27, 34, 35 };
+    const uint32_t c = ucd_class(u);
+    if (c >= 10u && c <= 26u) return hebrew[c - 10u];
+    if (c >= 27u && c <= 35u) return arabic[c - 27u];
+    switch (c) {
+    case 84u: return 4u;
+    case 91u: return 5u;
+    case 103u: return 3u;
+    case 130u: return 132u;
+    case 132u: return 131u;
+    default: return c;
+    }
+}
+
+static bool ucd_is_mark(uint32_t u) {
+    if (u < 0x300u) return false;
+    if (u >= 0x1F3FBu && u <= 0x1F3FFu) return true; /* Hauttöne zählen wie bei HarfBuzz als Mark */
+    uint32_t lo = 0, hi = sizeof ucd_mark_table / sizeof ucd_mark_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (u < ucd_mark_table[mid].lo) hi = mid;
+        else if (u > ucd_mark_table[mid].hi) lo = mid + 1u;
+        else return true;
+    }
+    return false;
+}
+
+/* Default_Ignorable_Code_Point, ohne die Hangul-Füller und U+1BCA0..1BCA3
+ * (die Schriften als normale Glyphen zeichnen; wie HarfBuzz). */
+static bool ucd_ignorable(uint32_t u) {
+    if (u < 0xADu) return false;
+    return u == 0xADu || u == 0x34Fu || u == 0x61Cu || (u >= 0x17B4u && u <= 0x17B5u) || (u >= 0x180Bu && u <= 0x180Fu) ||
+           (u >= 0x200Bu && u <= 0x200Fu) || (u >= 0x202Au && u <= 0x202Eu) || (u >= 0x2060u && u <= 0x206Fu) ||
+           (u >= 0xFE00u && u <= 0xFE0Fu) || u == 0xFEFFu || (u >= 0xFFF0u && u <= 0xFFF8u) ||
+           (u >= 0x1D173u && u <= 0x1D17Au) || (u >= 0xE0000u && u <= 0xE0FFFu);
+}
+
+static bool ucd_variation_selector(uint32_t u) {
+    return (u >= 0x180Bu && u <= 0x180Du) || u == 0x180Fu || (u >= 0xFE00u && u <= 0xFE0Fu) ||
+           (u >= 0xE0100u && u <= 0xE01EFu);
+}
+
+/* Kanonische Zerlegung in einem Schritt (b = 0: ein Zeichen). */
+static bool ucd_decompose(uint32_t u, uint32_t* a, uint32_t* b) {
+    if (u >= 0xAC00u && u <= 0xD7A3u) { /* Hangul-Silben rechnerisch */
+        const uint32_t s = u - 0xAC00u, t = s % 28u;
+        if (t) {
+            *a = u - t;
+            *b = 0x11A7u + t;
+        } else {
+            *a = 0x1100u + s / 588u;
+            *b = 0x1161u + (s % 588u) / 28u;
+        }
+        return true;
+    }
+    uint32_t lo = 0, hi = sizeof ucd_decomp_table / sizeof ucd_decomp_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u, cp = ucd_decomp_table[mid].cp & ~UCD_COMPOSES;
+        if (u < cp) hi = mid;
+        else if (u > cp) lo = mid + 1u;
+        else {
+            *a = ucd_decomp_table[mid].a;
+            *b = ucd_decomp_table[mid].b;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ucd_compose(uint32_t a, uint32_t b, uint32_t* ab) {
+    for (size_t k = 0; k < sizeof ucd_decomp_table / sizeof ucd_decomp_table[0]; ++k) {
+        const ucd_decomp* d = &ucd_decomp_table[k];
+        if ((d->cp & UCD_COMPOSES) && d->a == a && d->b == b) {
+            *ab = d->cp & ~UCD_COMPOSES;
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct norm_buf {
+    uint32_t* u;  /* Zeichen (liegt in glyphs) */
+    uint32_t* cl; /* Cluster oder NULL */
+    uint32_t n, cap;
+    bool overflow;
+} norm_buf;
+
+static void norm_put(norm_buf* o, uint32_t u, uint32_t cl) {
+    if (o->n >= o->cap) {
+        o->overflow = true;
+        return;
+    }
+    o->u[o->n] = u;
+    if (o->cl) o->cl[o->n] = cl;
+    ++o->n;
+}
+
+static bool has_glyph(const nhal_ttf_font* f, uint32_t u) { return tt_glyph_index(f, u) != 0; }
+
+/* Zerlegt ab so weit, dass die Schrift alle Teile hat; 0 = geht nicht. */
+static uint32_t norm_decompose(const nhal_ttf_font* f, norm_buf* o, bool shortest, uint32_t ab, uint32_t cl, int depth) {
+    uint32_t a, b;
+    if (depth > 8 || !ucd_decompose(ab, &a, &b) || (b && !has_glyph(f, b))) return 0;
+    const bool has_a = has_glyph(f, a);
+    uint32_t r = 0;
+    if (!(shortest && has_a)) r = norm_decompose(f, o, shortest, a, cl, depth + 1);
+    if (!r) {
+        if (!has_a) return 0;
+        norm_put(o, a, cl);
+        r = 1;
+    }
+    if (b) norm_put(o, b, cl);
+    return r + (b ? 1u : 0u);
+}
+
+static void norm_current(const nhal_ttf_font* f, norm_buf* o, uint32_t u, uint32_t cl, bool shortest) {
+    if (shortest && has_glyph(f, u)) norm_put(o, u, cl);
+    else if (!norm_decompose(f, o, shortest, u, cl, 0)) norm_put(o, u, cl);
+}
+
+/* Schreibt die normalisierten Zeichen nach o (Zerlegen, Marks sortieren,
+ * wieder Zusammensetzen, wo die Schrift die fertige Glyphe hat). */
+static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, norm_buf* o) {
+    for (uint32_t i = 0; i < count && !o->overflow;) {
+        uint32_t end = i + 1u;
+        while (end < count && ucd_is_mark(cps[end])) ++end;
+        if (end == i + 1u) {
+            norm_current(f, o, cps[i], i, true);
+        } else {
+            bool vs = false;
+            for (uint32_t k = i; k < end; ++k) vs |= ucd_variation_selector(cps[k]);
+            for (uint32_t k = i; k < end; ++k) {
+                if (vs) norm_put(o, cps[k], k);
+                else norm_current(f, o, cps[k], k, false);
+            }
+        }
+        i = end;
+    }
+    if (o->overflow) return;
+    /* Marks nach Kombinationsklasse ordnen (stabil, höchstens 32 am Stück). */
+    for (uint32_t i = 0; i < o->n; ++i) {
+        if (!norm_ccc(o->u[i])) continue;
+        uint32_t end = i + 1u;
+        while (end < o->n && norm_ccc(o->u[end])) ++end;
+        if (end - i <= 32u) {
+            bool moved = false;
+            for (uint32_t k = i + 1u; k < end; ++k) {
+                const uint32_t u = o->u[k], c = norm_ccc(u), cl = o->cl ? o->cl[k] : 0;
+                uint32_t j = k;
+                for (; j > i && norm_ccc(o->u[j - 1u]) > c; --j) {
+                    o->u[j] = o->u[j - 1u];
+                    if (o->cl) o->cl[j] = o->cl[j - 1u];
+                }
+                if (j != k) {
+                    moved = true;
+                    o->u[j] = u;
+                    if (o->cl) o->cl[j] = cl;
+                }
+            }
+            if (moved && o->cl) { /* umgestellte Marks teilen sich den kleinsten Cluster */
+                uint32_t m = o->cl[i];
+                for (uint32_t k = i; k < end; ++k) m = o->cl[k] < m ? o->cl[k] : m;
+                for (uint32_t k = i; k < end; ++k) o->cl[k] = m;
+            }
+        }
+        i = end;
+    }
+    /* Zusammensetzen: nur Marks mit dem vorigen Starter, wenn nichts blockiert. */
+    if (!o->n) return;
+    uint32_t out = 1, starter = 0; /* das erste Zeichen gilt immer als Starter */
+    for (uint32_t i = 1; i < o->n; ++i) {
+        const uint32_t u = o->u[i];
+        uint32_t c;
+        if (ucd_is_mark(u) &&
+            (starter == out - 1u || norm_ccc(o->u[out - 1u]) < norm_ccc(u)) && ucd_compose(o->u[starter], u, &c) &&
+            has_glyph(f, c)) {
+            o->u[starter] = c;
+            if (o->cl) {
+                uint32_t m = o->cl[i];
+                for (uint32_t k = starter; k < out; ++k) m = o->cl[k] < m ? o->cl[k] : m;
+                for (uint32_t k = starter; k < out; ++k) o->cl[k] = m;
+            }
+            continue;
+        }
+        o->u[out] = u;
+        if (o->cl) o->cl[out] = o->cl[i];
+        ++out;
+        if (!norm_ccc(u)) starter = out - 1u;
+    }
+    o->n = out;
+}
+
 static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, const nhal_ttf_shape_desc* d,
                             uint32_t* glyphs, uint32_t* clusters, uint32_t capacity, uint32_t* glyph_count) {
     if (glyph_count) *glyph_count = 0;
@@ -2267,12 +2487,32 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     if (d && d->struct_size < sizeof(uint32_t)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc.struct_size fehlt");
     if (d && d->struct_size < sizeof *d) d = NULL; /* ältere Beschreibung: Standard */
     if (count > capacity) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity kleiner als count");
-    for (uint32_t k = 0; k < count; ++k) {
-        glyphs[k] = tt_glyph_index(f, cps[k]);
-        if (clusters) clusters[k] = k;
+    bool plain = true; /* nur Zeichen unter U+00C0: Normalisierung ändert nichts */
+    for (uint32_t k = 0; k < count && plain; ++k) plain = cps[k] < 0xC0u;
+    if (plain) {
+        for (uint32_t k = 0; k < count; ++k) {
+            glyphs[k] = cps[k];
+            if (clusters) clusters[k] = k;
+        }
+    } else {
+        norm_buf o = { glyphs, clusters, 0, capacity, false };
+        normalize(f, cps, count, &o);
+        if (o.overflow) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity reicht für die Zerlegung nicht");
+        count = o.n;
     }
+    /* Unsichtbare Zeichen (Variationsselektoren, ZWJ, weiches Trennzeichen …)
+     * merken: Ersetzt GSUB sie nicht, fallen sie am Ende weg. */
+    uint8_t* hide = NULL;
+    for (uint32_t k = 0; k < count && !hide; ++k) {
+        if (!ucd_ignorable(glyphs[k])) continue;
+        hide = (uint8_t*)g_alloc->alloc(g_alloc->user, capacity, 1u);
+        if (!hide) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "kein Speicher für shape");
+        for (uint32_t j = 0; j < count; ++j) hide[j] = ucd_ignorable(glyphs[j]) ? 1u : 0u;
+    }
+    for (uint32_t k = 0; k < count; ++k) glyphs[k] = tt_glyph_index(f, glyphs[k]);
     shaper s;
     memset(&s, 0, sizeof s);
+    s.hide = hide;
     s.f = f;
     s.g = glyphs;
     s.cl = clusters;
@@ -2290,6 +2530,17 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
                 if (!apply_lookup_at(&s, list[k], &i, 0)) ++i;
             }
         }
+    }
+    if (hide) {
+        uint32_t out = 0;
+        for (uint32_t k = 0; k < s.n; ++k) {
+            if (hide[k]) continue;
+            glyphs[out] = glyphs[k];
+            if (clusters) clusters[out] = clusters[k];
+            ++out;
+        }
+        s.n = out;
+        g_alloc->free(g_alloc->user, hide, capacity);
     }
     *glyph_count = s.n;
     if (s.overflow) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity reicht für die Ersetzungen nicht");

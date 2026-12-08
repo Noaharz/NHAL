@@ -7,7 +7,8 @@
  *     Unterstützt: Umrisse aus 'glyf' (einfach und zusammengesetzt, z. B.
  *     Umlaute aus Grundbuchstabe + Punkten) oder 'CFF ' (Type-2-Charstrings
  *     mit Subroutinen, auch CID-Schriften wie Hiragino), Zeichentabellen
- *     'cmap' Format 4 und 12, Abstände aus 'hmtx', Kerning aus 'GPOS'
+ *     'cmap' Format 4 und 12 (Untertabelle in der Reihenfolge von HarfBuzz;
+ *     Symbol-Tabellen (3,0) finden U+0000–00FF auch unter U+F0xx), Abstände aus 'hmtx', Kerning aus 'GPOS'
  *     (Feature 'kern', Paare und Klassenpaare, XAdvance der ersten Glyphe)
  *     oder, ohne GPOS-Kerning, aus 'kern' (Format 0), dazu 'CFF2' (variable
  *     OpenType-Schriften, siehe Variationen). Nicht unterstützt: Hinting wird
@@ -30,12 +31,21 @@
  * verkettet, alle drei Formate, Extension-Lookups); Lookup-Flags mit den
  * Glyphenklassen aus 'GDEF' (Basis, Ligatur, Mark, Mark-Klassen und
  * Mark-Filter). Standard-Features: ccmp, locl, rlig, rclt, calt, clig, liga
- * im Sprachsystem 'latn' (sonst DFLT, sonst das erste). Nicht unterstützt:
- * Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften üblich), Unicode-
- * Normalisierung und Umordnung für komplexe Schriften (Indisch, Arabisch
- * ohne fertige Formen). clusters[k] ist der Index des Zeichens, aus dem
- * Glyphe k entstand (bei Ligaturen das erste). Positionen kommen weiter aus
- * glyph_info() und kerning().
+ * im Sprachsystem 'latn' (sonst DFLT, sonst das erste).
+ * Vorher wird normalisiert wie bei HarfBuzz: Einzelne Zeichen bleiben, wenn
+ * die Schrift sie hat, sonst werden sie kanonisch zerlegt (soweit die Schrift
+ * die Teile hat); Basis + Marks werden ganz zerlegt, die Marks nach
+ * Kombinationsklasse geordnet (mit den Umstellungen von HarfBuzz für
+ * Hebräisch, Arabisch, Telugu, Thai und Tibetisch) und wieder zusammengesetzt,
+ * wo die Schrift die fertige Glyphe hat (z. B. e + U+0301 → é). Unsichtbare
+ * Zeichen (Default_Ignorable_Code_Point: Variationsselektoren, ZWJ, ZWNJ,
+ * weiches Trennzeichen …) fallen nach GSUB weg, wenn GSUB sie nicht ersetzt
+ * hat (wie HarfBuzz mit REMOVE_DEFAULT_IGNORABLES). Nicht unterstützt:
+ * Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften üblich), Umordnung
+ * und Formenwahl für komplexe Schriften (Indisch, Arabisch ohne fertige
+ * Formen), 'morx'. clusters[k] ist der Index des Zeichens, aus dem Glyphe k
+ * entstand (bei Ligaturen, Zusammensetzungen und umgeordneten Marks das
+ * kleinste). Positionen kommen weiter aus glyph_info() und kerning().
  *
  * Variationen (neu, hinten an der Tabelle): axes() nennt die Achsen aus
  * 'fvar' (z. B. 'wght' 100–900), set_variation() wählt Werte in Nutzer-
@@ -136,8 +146,10 @@ typedef struct nhal_text_truetype_v1 {
     nhal_status (*bake)(const nhal_ttf_font* font, const nhal_ttf_bake_desc* desc, nhal_ttf_bake_result* out);
 
     /* Shaping (neu): count Zeichen → *glyph_count Glyphen (höchstens capacity;
-     * capacity ≥ count). desc und clusters dürfen NULL sein.
-     * NHAL_ERR_OUT_OF_MEMORY, wenn Mehrfach-Ersetzungen nicht hineinpassen. */
+     * capacity ≥ count). desc und clusters dürfen NULL sein; codepoints darf
+     * sich nicht mit glyphs oder clusters überschneiden.
+     * NHAL_ERR_OUT_OF_MEMORY, wenn Zerlegungen oder Mehrfach-Ersetzungen nicht
+     * hineinpassen. */
     nhal_status (*shape)(const nhal_ttf_font* font, const uint32_t* codepoints, uint32_t count,
                          const nhal_ttf_shape_desc* desc, uint32_t* glyphs, uint32_t* clusters, uint32_t capacity,
                          uint32_t* glyph_count);

@@ -76,8 +76,13 @@
    fontTools, auch mit zusätzlichem avar). ✅ `gvar` für TrueType-Umrisse
    (Punktlisten, Interpolation, Phantom-Breiten, Teil-Versatz; SFNS mit vier
    Achsen, New York und STIX Two Glyph für Glyph wie fontTools) und
-   zusammengesetzte Glyphen mit Punkt-Anbindung. Offen: Unicode-Normalisierung
-   und Umordnung für komplexe Schriften.
+   zusammengesetzte Glyphen mit Punkt-Anbindung. ✅ Unicode-Normalisierung vor
+   GSUB (zerlegen, Marks ordnen, zusammensetzen; Tabellen aus
+   `tools/unicode_data.py`), unsichtbare Zeichen fallen weg, `cmap`-Wahl wie
+   HarfBuzz mit Symbol-Spiegelung; bei 369 Systemschriften und 41 Texten
+   Glyph für Glyph wie HarfBuzz, außer Schriften mit `morx` und zwei
+   Windows-Schriften auf der GDEF-Sperrliste von HarfBuzz. Offen: Umordnung
+   und Formenwahl für komplexe Schriften (Indisch, Arabisch).
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
