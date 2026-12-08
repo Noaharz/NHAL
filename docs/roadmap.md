@@ -89,8 +89,7 @@
    Telugu, Kannada, Malayalam; Silben, Basis, Reph, linke Matras, Masken und
    Feature-Stufen wie HarfBuzz, altes und neues Schema, Dotted Circle,
    Vokal-Einschränkungen) und Graphem-Cluster wie HarfBuzz; bei 39 Schriften
-   und 123 Texten Glyph für Glyph und Cluster für Cluster gleich. Offen:
-   Myanmar und USE (übrige südostasiatische Schriften). ✅ Arabische Ersatzformen ohne
+   und 123 Texten Glyph für Glyph und Cluster für Cluster gleich. ✅ Arabische Ersatzformen ohne
    GSUB-Formen (Präsentationsformen der cmap, Lam-Alef und weitere
    Ligaturen wie HarfBuzz; hilft auch den macOS-Schriften, die nur `morx`
    haben) und Mark-Klassen ohne GDEF aus Unicode; bei 15 Schriften
@@ -105,6 +104,12 @@
    2 Khmer-Schriften mit 702 Texten und 7368 Kategorienfolgen sowie bei
    Latein, Arabisch und Devanagari (rund 53 000 Zeilen) Glyph für Glyph und
    Cluster für Cluster gleich, außer den Schriften auf der GDEF-Sperrliste.
+   ✅ Myanmar (Schriften mit `mym2`: Silben, Kinzi hinter die Basis,
+   Medial Ra und linke Vokalzeichen davor, Positionen und Feature-Stufen
+   wie HarfBuzz 15, Dotted Circle ohne Glyphenklasse); bei 2 Schriften mit
+   626 Texten und 22 278 Kategorienfolgen Glyph für Glyph und Cluster für
+   Cluster gleich (die macOS-Schriften mit `morx` ausgenommen). Offen: USE
+   (übrige südostasiatische Schriften).
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

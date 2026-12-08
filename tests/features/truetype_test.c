@@ -450,6 +450,20 @@ static size_t put_gsub_khmer(size_t at) {
     return p - at;
 }
 
+/* GSUB für Myanmar: Skript 'mym2' mit blwf: (Virama 5, Ka 1) → Ka unten 9. */
+static size_t put_gsub_myanmar(size_t at) {
+    const size_t sl = at + 10, fl = sl + 20, ll = fl + 14;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(sl, 1), memcpy(&g_font[sl + 2], "mym2", 4), w16(sl + 6, 8);
+    w16(sl + 8, 4), w16(sl + 10, 0);
+    w16(sl + 12, 0), w16(sl + 14, 0xFFFF), w16(sl + 16, 1), w16(sl + 18, 0);
+    w16(fl, 1), memcpy(&g_font[fl + 2], "blwf", 4), w16(fl + 6, 8);
+    w16(fl + 8, 0), w16(fl + 10, 1), w16(fl + 12, 0);
+    w16(ll, 1), w16(ll + 2, 4);
+    const size_t p = put_lig2(lookup_head(ll + 4, 4, 0), 5, 1, 9);
+    return p - at;
+}
+
 static size_t put_gdef(size_t at) {
     w16(at, 1), w16(at + 4, 12);
     w16(at + 12, 1), w16(at + 14, 1), w16(at + 16, 3), w16(at + 18, 1), w16(at + 20, 3), w16(at + 22, 1);
@@ -457,7 +471,8 @@ static size_t put_gdef(size_t at) {
 }
 
 enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128,
-       FONT_INDIC = 256, FONT_ARABFB = 512, FONT_KHMER = 1024 };
+       FONT_INDIC = 256, FONT_ARABFB = 512, FONT_KHMER = 1024,
+       FONT_MYANMAR = 2048 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -533,17 +548,25 @@ static size_t build(int kind) {
                           deltas_kh[10] = { (uint16_t)(1 - 0x1780), (uint16_t)(2 - 0x179A), (uint16_t)(3 - 0x17B7),
                                             (uint16_t)(5 - 0x17BE), (uint16_t)(4 - 0x17C1), (uint16_t)(6 - 0x17CC),
                                             (uint16_t)(7 - 0x17D2), (uint16_t)(8 - 0x200D), (uint16_t)(9 - 0x25CC), 1 };
-    const bool indic = (kind & FONT_INDIC) != 0, arabfb = (kind & FONT_ARABFB) != 0, khmer = (kind & FONT_KHMER) != 0;
+    /* FONT_MYANMAR: Ka 1, Ga 2, Nga 3, Vokalzeichen E (links) 4, Virama 5, Asat 6, Medial Ra 7, Dotted Circle 8 */
+    static const uint16_t ends_my[9] = { 0x1000, 0x1002, 0x1004, 0x1031, 0x1039, 0x103A, 0x103C, 0x25CC, 0xFFFF },
+                          deltas_my[9] = { (uint16_t)(1 - 0x1000), (uint16_t)(2 - 0x1002), (uint16_t)(3 - 0x1004),
+                                           (uint16_t)(4 - 0x1031), (uint16_t)(5 - 0x1039), (uint16_t)(6 - 0x103A),
+                                           (uint16_t)(7 - 0x103C), (uint16_t)(8 - 0x25CC), 1 };
+    const bool indic = (kind & FONT_INDIC) != 0, arabfb = (kind & FONT_ARABFB) != 0, khmer = (kind & FONT_KHMER) != 0,
+               myanmar = (kind & FONT_MYANMAR) != 0;
     const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : indic ? ends_indic
                            : arabfb                                                        ? ends_fb
                            : khmer                                                         ? ends_kh
+                           : myanmar                                                       ? ends_my
                                                                                            : ends_std;
     const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join
                              : indic                ? deltas_indic
                              : arabfb               ? deltas_fb
                              : khmer                ? deltas_kh
+                             : myanmar              ? deltas_my
                                                     : deltas_std;
-    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : arabfb ? 12 : khmer ? 10 : 4;
+    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : arabfb ? 12 : khmer ? 10 : myanmar ? 9 : 4;
     w16(s, 4), w16(s + 2, 16 + 8 * (uint32_t)nseg), w16(s + 6, 2 * (uint32_t)nseg);
     for (int i = 0; i < nseg; ++i) {
         w16(s + 14 + 2 * (size_t)i, ends[i]);
@@ -619,6 +642,11 @@ static size_t build(int kind) {
         x->tag = "GSUB", x->at = p, x->len = put_gsub_khmer(p);
         p += (x->len + 3) & ~(size_t)3;
     }
+    if (myanmar) {
+        table* x = &t[nt++];
+        x->tag = "GSUB", x->at = p, x->len = put_gsub_myanmar(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
     if (kind & FONT_GSUB) {
         table* x = &t[nt++];
         x->tag = "GSUB", x->at = p, x->len = put_gsub(p);
@@ -649,7 +677,7 @@ static size_t build(int kind) {
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
-    const int nglyphs = indic || arabfb || khmer || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
+    const int nglyphs = indic || arabfb || khmer || myanmar || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
     if (!cff) { /* loca (lang) */
         table* tl = &t[nt++];
         tl->tag = "loca", tl->at = p, tl->len = 4 * ((size_t)nglyphs + 1);
@@ -1054,6 +1082,31 @@ static void khmer(void) {
     printf("truetype_test: Khmer – Coeng + Ro, linke und geteilte Vokale, Unterformen, Robat, Dotted Circle, Joiner\n");
 }
 
+/* Myanmar wie HarfBuzz (Schrift mit 'mym2'): linkes Vokalzeichen und Medial
+ * Ra vor die Basis, Kinzi hinter die Basis, Unterform (blwf), gebrochene
+ * Silbe mit Dotted Circle. */
+static void myanmar(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_MYANMAR);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const uint32_t mymr = NHAL_TTF_TAG('m', 'y', 'm', 'r');
+    static const uint32_t ka_e[2] = { 0x1000, 0x1031 }, ka_r[2] = { 0x1000, 0x103C }, ka_r_e[3] = { 0x1000, 0x103C, 0x1031 },
+                          kinzi[4] = { 0x1004, 0x103A, 0x1039, 0x1002 }, ka_ka[3] = { 0x1000, 0x1039, 0x1000 },
+                          e[1] = { 0x1031 };
+    static const uint32_t g4_1[2] = { 4, 1 }, g7_1[2] = { 7, 1 }, g4_7_1[3] = { 4, 7, 1 }, g2_3_6_5[4] = { 2, 3, 6, 5 },
+                          g1_9[2] = { 1, 9 }, g4_8[2] = { 4, 8 }, c0[4] = { 0, 0, 0, 0 };
+    CHECK(shaped_in(f, mymr, ka_e, 2, g4_1, c0, 2));          /* E steht links */
+    CHECK(shaped_in(f, mymr, ka_r, 2, g7_1, c0, 2));          /* Medial Ra vor der Basis */
+    CHECK(shaped_in(f, mymr, ka_r_e, 3, g4_7_1, c0, 3));      /* E vor Medial Ra */
+    CHECK(shaped_in(f, mymr, kinzi, 4, g2_3_6_5, c0, 4));     /* Kinzi hinter die Basis */
+    CHECK(shaped_in(f, mymr, ka_ka, 3, g1_9, c0, 2));         /* Unterform */
+    CHECK(shaped_in(f, mymr, e, 1, g4_8, c0, 2));             /* gebrochen: Dotted Circle */
+    T->destroy(f);
+    printf("truetype_test: Myanmar – linke Vokale, Medial Ra, Kinzi, Unterform, Dotted Circle\n");
+}
+
 /* Arabisch ohne GSUB-Formen: Ersatzformen aus den Präsentationsformen der
  * cmap, Lam-Alef und Shadda + Fatha als Ligaturen (wie HarfBuzz). */
 static void arabic_fallback(void) {
@@ -1126,10 +1179,10 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[10] = { FONT_TT,  FONT_GPOS, FONT_CFF,   FONT_GSUB,   FONT_CFF2,
-                                   FONT_GVAR, FONT_JOIN, FONT_INDIC, FONT_ARABFB, FONT_KHMER };
+    static const int kinds[11] = { FONT_TT,  FONT_GPOS, FONT_CFF,    FONT_GSUB,  FONT_CFF2,   FONT_GVAR,
+                                   FONT_JOIN, FONT_INDIC, FONT_ARABFB, FONT_KHMER, FONT_MYANMAR };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 10]);
+        g_size = build(kinds[round % 11]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -1165,6 +1218,9 @@ static void broken(void) {
         static const uint32_t khmr_text[9] = { 0x17CC, 0x1780, 0x17D2, 0x179A, 0x17BE, 0x200D, 0x17D2, 0x17B7, 0x17C1 };
         const nhal_ttf_shape_desc khmr = { sizeof khmr, NHAL_TTF_TAG('k', 'h', 'm', 'r'), 0, NULL, 0 };
         if (T->struct_size >= sizeof *T) (void)T->shape(f, khmr_text, 9, &khmr, sg, sc, 32, &sn);
+        static const uint32_t mymr_text[9] = { 0x1031, 0x1004, 0x103A, 0x1039, 0x1000, 0x103C, 0x1031, 0x1039, 0x00B2 };
+        const nhal_ttf_shape_desc mymr = { sizeof mymr, NHAL_TTF_TAG('m', 'y', 'm', 'r'), 0, NULL, 0 };
+        if (T->struct_size >= sizeof *T) (void)T->shape(f, mymr_text, 9, &mymr, sg, sc, 32, &sn);
         T->destroy(f);
         f = NULL;
     }
@@ -1281,6 +1337,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) indic();
     if (T->struct_size >= sizeof *T) arabic_fallback();
     if (T->struct_size >= sizeof *T) khmer();
+    if (T->struct_size >= sizeof *T) myanmar();
     broken();
     real_font();
     nhal_shutdown(ctx);

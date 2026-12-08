@@ -858,7 +858,7 @@ typedef struct xform {
     float a, b, c, d, e, f; /* x' = a·x + c·y + e, y' = b·x + d·y + f */
 } xform;
 
-static void line(raster* r, float x0, float y0, float x1, float y1) {
+static void line_in(raster* r, float x0, float y0, float x1, float y1) {
     if (y0 == y1) return;
     float dir = 1.0f;
     if (y0 > y1) {
@@ -921,6 +921,20 @@ static void line(raster* r, float x0, float y0, float x1, float y1) {
         }
         x = xn;
     }
+}
+
+/* Linie an x = 0 und x = Breite teilen: Teile außerhalb werden zur senkrechten
+ * Kante am Rand (für die Pixel im Puffer exakt dieselbe Abdeckung). */
+static void line(raster* r, float x0, float y0, float x1, float y1) {
+    const float b[2] = { 0.0f, (float)r->w };
+    for (int k = 0; k < 2; ++k)
+        if ((x0 < b[k] && x1 > b[k]) || (x0 > b[k] && x1 < b[k])) {
+            const float ym = y0 + (y1 - y0) * ((b[k] - x0) / (x1 - x0));
+            line(r, x0, y0, b[k], ym);
+            line(r, b[k], ym, x1, y1);
+            return;
+        }
+    line_in(r, x0, y0, x1, y1);
 }
 
 static void quad(raster* r, float x0, float y0, float cx, float cy, float x1, float y1) {
@@ -1804,9 +1818,13 @@ static nhal_status tt_rasterize(const nhal_ttf_font* f, uint32_t g, float scale,
     if (s.code != NHAL_OK) return s;
     if (!dst && width && height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "dst ist NULL");
     if (stride < width) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "stride < width");
-    const int w = gi.x1 - gi.x0, h = gi.y1 - gi.y0;
+    /* Puffer nur so groß wie der sichtbare Teil (kaputte Schriften melden
+     * riesige Boxen; abgeschnittene Kanten bleiben exakt, siehe line) */
+    int w = gi.x1 - gi.x0, h = gi.y1 - gi.y0;
     for (uint32_t y = 0; y < height; ++y) memset(dst + (size_t)y * stride, 0, width);
     if (w <= 0 || h <= 0 || !width || !height) return nhal_status_ok();
+    if ((uint32_t)w > width) w = (int)width;
+    if ((uint32_t)h > height) h = (int)height;
     const size_t bytes = ((size_t)w * (size_t)h + 4u) * sizeof(float);
     float* acc = (float*)g_alloc->alloc(g_alloc->user, bytes, _Alignof(float));
     if (!acc) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher zum Rastern");
@@ -1953,7 +1971,9 @@ enum {
 
 /* Zusatzdaten je Glyphe (nur bei unsichtbaren Zeichen, Verbindungs- und
  * indischen Schriften). */
-enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16, GP_MARK = 32 };
+/* GP_NOCLASS: eingefügter Dotted Circle, ohne Glyphenklasse bis zur ersten
+ * Ersetzung (wie HarfBuzz: wird nie als Basis übersprungen). */
+enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16, GP_MARK = 32, GP_NOCLASS = 64 };
 typedef struct gaux {
     uint32_t syl;     /* Silbe (1 …; 0 = keine) */
     uint16_t mask;    /* Feature-Maske der Glyphe (Formen, indische Features) */
@@ -2000,6 +2020,7 @@ static bool has_glyph_classes(const nhal_ttf_font* f) { return f->gdef && rd16(f
 /* Glyphenklasse: aus GDEF, sonst wie HarfBuzz aus Unicode (Mn = Mark,
  * Ligatur nach einer Ersetzung, sonst Basis). */
 static uint32_t glyph_class_at(const shaper* s, uint32_t i) {
+    if (s->aux && (s->aux[i].props & (GP_NOCLASS | GP_SUBST)) == GP_NOCLASS) return 0;
     if (has_glyph_classes(s->f)) return gdef_class(s->f, s->g[i]);
     if (!s->aux) return 0;
     const uint8_t p = s->aux[i].props;
@@ -2322,7 +2343,7 @@ static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int d
 }
 
 /* Lookups der gewünschten Features im Sprachsystem, aufsteigend und ohne Doppelte. */
-enum { MODE_PLAIN, MODE_JOIN, MODE_INDIC, MODE_KHMER };
+enum { MODE_PLAIN, MODE_JOIN, MODE_INDIC, MODE_KHMER, MODE_MYANMAR };
 
 /* Ein Lookup mit Stufe (Reihenfolge der Features), Maske und Silbenbindung. */
 typedef struct shape_lookup {
@@ -2350,6 +2371,7 @@ static uint8_t feature_manual(uint32_t tag, int mode, uint8_t stage, uint16_t ma
     }
     if (mode == MODE_INDIC) return per_syl && stage >= 2u ? MANUAL_ZWJ | MANUAL_ZWNJ : 0;
     if (mode == MODE_KHMER) return is_shaper_feature(tag, mode) ? MANUAL_ZWJ | MANUAL_ZWNJ : 0;
+    if (mode == MODE_MYANMAR) return is_shaper_feature(tag, mode) ? MANUAL_ZWJ : 0;
     return 0;
 }
 
@@ -2424,6 +2446,22 @@ static void feature_stage(uint32_t tag, int mode, uint8_t* stage, uint16_t* mask
             *stage = 1;
             *per_syl = 1;
         }
+    } else if (mode == MODE_MYANMAR) {
+        /* locl/ccmp je Silbe, Umordnung, rphf, pref, blwf, pstf einzeln je
+         * Silbe, dann pres … psts und der Rest. */
+        static const uint32_t basic[4] = { TAG('r', 'p', 'h', 'f'), TAG('p', 'r', 'e', 'f'), TAG('b', 'l', 'w', 'f'),
+                                           TAG('p', 's', 't', 'f') };
+        *stage = 6;
+        for (uint32_t k = 0; k < 4u; ++k)
+            if (tag == basic[k]) {
+                *stage = (uint8_t)(2u + k);
+                *per_syl = 1;
+                return;
+            }
+        if (tag == TAG('c', 'c', 'm', 'p') || tag == TAG('l', 'o', 'c', 'l')) {
+            *stage = 1;
+            *per_syl = 1;
+        }
     }
 }
 
@@ -2433,9 +2471,11 @@ static bool is_shaper_feature(uint32_t tag, int mode) {
     uint16_t mask;
     feature_stage(tag, mode, &stage, &mask, &per_syl);
     if (mode == MODE_JOIN) return mask != MASK_GLOBAL;
-    if (mode == MODE_KHMER)
-        return mask != MASK_GLOBAL || tag == TAG('p', 'r', 'e', 's') || tag == TAG('a', 'b', 'v', 's') ||
-               tag == TAG('b', 'l', 'w', 's') || tag == TAG('p', 's', 't', 's');
+    if (mode == MODE_KHMER || mode == MODE_MYANMAR) {
+        if (mode == MODE_KHMER ? mask != MASK_GLOBAL : per_syl && stage >= 2u) return true;
+        return tag == TAG('p', 'r', 'e', 's') || tag == TAG('a', 'b', 'v', 's') || tag == TAG('b', 'l', 'w', 's') ||
+               tag == TAG('p', 's', 't', 's');
+    }
     return mode == MODE_INDIC && per_syl && stage >= 2u;
 }
 
@@ -2755,6 +2795,7 @@ typedef struct norm_buf {
     bool overflow;
     bool indic; /* indische Schriften: immer zerlegen, Ausnahmen wie HarfBuzz */
     bool khmer; /* Khmer: immer zerlegen, geteilte Vokalzeichen ohne Unicode-Zerlegung */
+    bool full;  /* immer zerlegen (Myanmar) */
     const uint32_t* clmap; /* Cluster je Eingabezeichen (NULL = Index) */
     uint8_t* cc; /* Verbindungsschriften: Klasse je Zeichen (MCM umnummeriert), sonst NULL */
 } norm_buf;
@@ -2864,7 +2905,7 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
         uint32_t end = i + 1u;
         while (end < count && ucd_is_mark(cps[end])) ++end;
         if (end == i + 1u) {
-            norm_current(f, o, cps[i], o->clmap ? o->clmap[i] : i, !o->indic && !o->khmer);
+            norm_current(f, o, cps[i], o->clmap ? o->clmap[i] : i, !o->indic && !o->khmer && !o->full);
         } else {
             bool vs = false;
             for (uint32_t k = i; k < end; ++k) vs |= ucd_variation_selector(cps[k]);
@@ -3029,8 +3070,10 @@ typedef struct nfa {
     uint32_t n, npat;
     const char* p;
     bool bad;
-    bool khmer; /* Zeichen der Khmer-Regeln statt der indischen */
+    uint8_t abc; /* Alphabet der Regeln: ABC_INDIC, ABC_KHMER, ABC_MYANMAR */
 } nfa;
+
+enum { ABC_INDIC, ABC_KHMER, ABC_MYANMAR };
 
 typedef struct frag {
     uint16_t start, nout;
@@ -3058,14 +3101,76 @@ static uint8_t khmer_cat(uint32_t u) {
     case 0x17D2u: return KC_H;
     default: break;
     }
-    /* Allgemeine Zeichen: Joiner, Platzhalter, Dotted Circle wie in den indischen Daten */
+    /* Zeichen anderer Schriften mit ihrer indischen Kategorie (wie HarfBuzz) */
     switch (indic_props(u) & 0xFFu) {
+    case IC_C: return KC_C;
+    case IC_RA: return KC_RA;
+    case IC_V: return KC_V;
+    case IC_H: return KC_H;
     case IC_ZWNJ: return KC_ZWNJ;
     case IC_ZWJ: return KC_ZWJ;
     case IC_PLACEHOLDER: return KC_PH;
     case IC_DOTTEDCIRCLE: return KC_DC;
     default: return KC_X;
     }
+}
+
+/* Myanmar-Kategorien (wie HarfBuzz, kompakt nummeriert). */
+enum { MC_X, MC_C, MC_IV, MC_DB, MC_H, MC_ZWNJ, MC_ZWJ, MC_SM, MC_A, MC_GB, MC_DC, MC_RA, MC_CS, MC_VABV, MC_VBLW,
+       MC_VPRE, MC_VPST, MC_AS, MC_MH, MC_MR, MC_MW, MC_MY, MC_PT, MC_VS, MC_ML, MC_SMPST };
+
+typedef struct my_range {
+    uint32_t lo, hi;
+    uint8_t cat;
+} my_range;
+
+static uint8_t myanmar_cat(uint32_t u) {
+    static const my_range r[] = {
+        { 0x1000, 0x1003, MC_C },    { 0x1004, 0x1004, MC_RA },   { 0x1005, 0x101A, MC_C },    { 0x101B, 0x101B, MC_RA },
+        { 0x101C, 0x1020, MC_C },    { 0x1021, 0x102A, MC_IV },   { 0x102B, 0x102C, MC_VPST }, { 0x102D, 0x102E, MC_VABV },
+        { 0x102F, 0x1030, MC_VBLW }, { 0x1031, 0x1031, MC_VPRE }, { 0x1032, 0x1032, MC_A },    { 0x1033, 0x1035, MC_VABV },
+        { 0x1036, 0x1036, MC_A },    { 0x1037, 0x1037, MC_DB },   { 0x1038, 0x1038, MC_SM },   { 0x1039, 0x1039, MC_H },
+        { 0x103A, 0x103A, MC_AS },   { 0x103B, 0x103B, MC_MY },   { 0x103C, 0x103C, MC_MR },   { 0x103D, 0x103D, MC_MW },
+        { 0x103E, 0x103E, MC_MH },   { 0x103F, 0x103F, MC_C },    { 0x1040, 0x104B, MC_GB },   { 0x104E, 0x104E, MC_C },
+        { 0x1050, 0x1051, MC_C },    { 0x1052, 0x1055, MC_IV },   { 0x1056, 0x1057, MC_VPST }, { 0x1058, 0x1059, MC_VBLW },
+        { 0x105A, 0x105A, MC_RA },   { 0x105B, 0x105D, MC_C },    { 0x105E, 0x105F, MC_MY },   { 0x1060, 0x1060, MC_ML },
+        { 0x1061, 0x1061, MC_C },    { 0x1062, 0x1062, MC_VPST }, { 0x1063, 0x1064, MC_PT },   { 0x1065, 0x1066, MC_C },
+        { 0x1067, 0x1068, MC_VPST }, { 0x1069, 0x106D, MC_PT },   { 0x106E, 0x1070, MC_C },    { 0x1071, 0x1074, MC_VABV },
+        { 0x1075, 0x1081, MC_C },    { 0x1082, 0x1082, MC_MW },   { 0x1083, 0x1083, MC_VPST }, { 0x1084, 0x1084, MC_VPRE },
+        { 0x1085, 0x1086, MC_VABV }, { 0x1087, 0x108D, MC_SM },   { 0x108E, 0x108E, MC_C },    { 0x108F, 0x108F, MC_SM },
+        { 0x1090, 0x1099, MC_GB },   { 0x109A, 0x109C, MC_SM },   { 0x109D, 0x109D, MC_VABV }, { 0xA9E0, 0xA9E4, MC_C },
+        { 0xA9E5, 0xA9E5, MC_VABV }, { 0xA9E7, 0xA9EF, MC_C },    { 0xA9F0, 0xA9F9, MC_GB },   { 0xA9FA, 0xA9FE, MC_C },
+        { 0xAA60, 0xAA6F, MC_C },    { 0xAA71, 0xAA73, MC_C },    { 0xAA74, 0xAA76, MC_GB },   { 0xAA7A, 0xAA7A, MC_C },
+        { 0xAA7B, 0xAA7B, MC_PT },   { 0xAA7C, 0xAA7D, MC_DB },   { 0xAA7E, 0xAA7F, MC_C },    { 0xFE00, 0xFE0F, MC_VS },
+        { 0x116D0, 0x116E3, MC_GB },
+    };
+    for (uint32_t k = 0; k < sizeof r / sizeof r[0]; ++k)
+        if (u >= r[k].lo && u <= r[k].hi) return r[k].cat;
+    if (u == 0xB2u || u == 0xB3u || u == 0x2074u || (u >= 0x2082u && u <= 0x2084u)) return MC_SMPST;
+    /* Zeichen anderer Schriften mit ihrer indischen Kategorie (wie HarfBuzz) */
+    switch (indic_props(u) & 0xFFu) {
+    case IC_C: return MC_C;
+    case IC_RA: return MC_RA;
+    case IC_V: return MC_IV;
+    case IC_N: return MC_DB;
+    case IC_H: return MC_H;
+    case IC_ZWNJ: return MC_ZWNJ;
+    case IC_ZWJ: return MC_ZWJ;
+    case IC_SM: return MC_SM;
+    case IC_A: case IC_VD: return MC_A;
+    case IC_PLACEHOLDER: return MC_GB;
+    case IC_DOTTEDCIRCLE: return MC_DC;
+    case IC_CS: return MC_CS;
+    case IC_SMPST: return MC_SMPST;
+    default: return MC_X;
+    }
+}
+
+static uint32_t nfa_symbol_myanmar(char c) {
+    static const char sym[] = "CIDHnjSAGoRcabLPshrwyTvlQ";
+    for (uint32_t k = 0; sym[k]; ++k)
+        if (sym[k] == c) return ICF(k + 1u);
+    return 0xFFFFFFFFu; /* '.' */
 }
 
 static uint32_t nfa_symbol_khmer(char c) {
@@ -3142,6 +3247,10 @@ static void frag_patch(nfa* m, const frag* f, uint16_t to) {
 
 static void nfa_alt(nfa* m, frag* out);
 
+static uint32_t nfa_sym(const nfa* m, char c) {
+    return m->abc == ABC_KHMER ? nfa_symbol_khmer(c) : m->abc == ABC_MYANMAR ? nfa_symbol_myanmar(c) : nfa_symbol(c);
+}
+
 static void nfa_atom(nfa* m, frag* out) {
     const char c = *m->p;
     if (c == '(') {
@@ -3153,10 +3262,10 @@ static void nfa_atom(nfa* m, frag* out) {
     }
     uint32_t set = 0;
     if (c == '[') {
-        for (++m->p; *m->p && *m->p != ']'; ++m->p) set |= m->khmer ? nfa_symbol_khmer(*m->p) : nfa_symbol(*m->p);
+        for (++m->p; *m->p && *m->p != ']'; ++m->p) set |= nfa_sym(m, *m->p);
         if (*m->p) ++m->p;
     } else {
-        set = m->khmer ? nfa_symbol_khmer(c) : nfa_symbol(c);
+        set = nfa_sym(m, c);
         ++m->p;
     }
     const uint16_t st = nfa_state(m, 0, set);
@@ -3231,7 +3340,13 @@ static void nfa_alt(nfa* m, frag* f) {
 #define K_TAIL "(" K_X K_MATRA K_X "(H[CRV])?y*)"
 #define K_BROKEN "(t?(H" K_CN ")*(H|" K_TAIL "))"
 
-static void nfa_build(nfa* m, bool khmer) {
+/* Myanmar (wie HarfBuzz): Kinzi, Medials, Vokalgruppen, Ton und Zeichen nach der Silbe. */
+#define M_MEDIAL "(y?s?r?((wh?l?|hl?|l)s?)?)"
+#define M_MAIN "((Lv?)*a*b*A*(Ds?)?)"
+#define M_POST "(Ph?l?s*a*A*(Ds?)?)"
+#define M_TAIL "((H[CRI]v?)*(H|(s*" M_MEDIAL M_MAIN M_POST "*((TA*D?s?)|[SQ])*[jn]?)))"
+
+static void nfa_build(nfa* m, uint8_t abc) {
     static const char* const indic[6] = {
         "[ec]?" I_CN I_COMPLEX,                       /* Konsonantensilbe */
         "(RH|e)?V" I_N "?(j|" I_COMPLEX ")",          /* Vokalsilbe */
@@ -3243,14 +3358,17 @@ static void nfa_build(nfa* m, bool khmer) {
     static const uint8_t indic_types[6] = { SYL_CONSONANT, SYL_VOWEL, SYL_STANDALONE, SYL_SYMBOL, SYL_BROKEN, SYL_OTHER };
     static const char* const kh[3] = { "(" K_CN "|[po])" K_BROKEN, K_BROKEN, "." };
     static const uint8_t kh_types[3] = { SYL_CONSONANT, SYL_BROKEN, SYL_OTHER };
-    const char* const* patterns = khmer ? kh : indic;
+    static const char* const my[4] = { "((RsH|c)?[CRIGo]v?" M_TAIL ")", "[jn]", "((RsH)?v?" M_TAIL ")", "." };
+    static const uint8_t my_types[4] = { SYL_CONSONANT, SYL_OTHER, SYL_BROKEN, SYL_OTHER };
+    const char* const* patterns = abc == ABC_KHMER ? kh : abc == ABC_MYANMAR ? my : indic;
+    const uint8_t* types = abc == ABC_KHMER ? kh_types : abc == ABC_MYANMAR ? my_types : indic_types;
     m->n = 0;
     m->bad = false;
-    m->khmer = khmer;
-    m->npat = khmer ? 3u : 6u;
+    m->abc = abc;
+    m->npat = abc == ABC_KHMER ? 3u : abc == ABC_MYANMAR ? 4u : 6u;
     for (uint32_t k = 0; k < m->npat; ++k) {
         frag f;
-        m->types[k] = khmer ? kh_types[k] : indic_types[k];
+        m->types[k] = types[k];
         m->p = patterns[k];
         nfa_alt(m, &f);
         const uint16_t acc = nfa_state(m, 2, 0);
@@ -3279,9 +3397,9 @@ static void nfa_add(const nfa* m, uint8_t* on, uint16_t* list, uint32_t* n, uint
 }
 
 /* Silben finden: längster Treffer, bei Gleichstand die frühere Regel. */
-static void indic_syllables(gaux* aux, uint32_t count, bool khmer) {
+static void indic_syllables(gaux* aux, uint32_t count, uint8_t abc) {
     nfa m;
-    nfa_build(&m, khmer);
+    nfa_build(&m, abc);
     uint8_t on[NFA_MAX];
     uint16_t cur[NFA_MAX], next[NFA_MAX], stack[NFA_MAX];
     uint32_t serial = 0;
@@ -3317,6 +3435,9 @@ static void indic_syllables(gaux* aux, uint32_t count, bool khmer) {
         for (uint32_t k = i; k < i + best && k < count; ++k) {
             aux[k].syl = serial;
             aux[k].stype = m.bad ? (uint8_t)SYL_OTHER : m.types[best_pat];
+            /* Myanmar: ein einzelnes SMPst ist keine gebrochene Silbe (wie HarfBuzz) */
+            if (abc == ABC_MYANMAR && best == 1u && aux[k].stype == SYL_BROKEN && aux[k].cat == MC_SMPST)
+                aux[k].stype = SYL_OTHER;
         }
         i += best;
     }
@@ -3566,7 +3687,7 @@ static void indic_initial(shaper* s, const indic_plan* P) {
             if (!splice(s, j, 0, &dc, 1)) break;
             a.cat = IC_DOTTEDCIRCLE;
             a.pos = IP_END;
-            a.props = 0;
+            a.props = GP_NOCLASS;
             A = s->aux;
             A[j] = a;
             if (s->cl) s->cl[j] = cl;
@@ -3745,6 +3866,25 @@ static void indic_final(shaper* s, const indic_plan* P) {
     }
 }
 
+/* Dotted Circle vor jede gebrochene Silbe (ohne Repha), Kategorie dc. */
+static void insert_dotted_circles(shaper* s, uint8_t dc_cat) {
+    const uint32_t dc = tt_glyph_index(s->f, 0x25CCu);
+    if (!dc) return;
+    uint32_t last = 0;
+    for (uint32_t i = 0; i < s->n && !s->overflow; ++i) {
+        if (s->aux[i].stype != SYL_BROKEN || s->aux[i].syl == last) continue;
+        last = s->aux[i].syl;
+        gaux a = s->aux[i];
+        const uint32_t cl = s->cl ? s->cl[i] : 0;
+        if (!splice(s, i, 0, &dc, 1)) break;
+        a.cat = dc_cat;
+        a.props = GP_NOCLASS;
+        a.ign = IGN_NONE;
+        s->aux[i] = a;
+        if (s->cl) s->cl[i] = cl;
+    }
+}
+
 /* Khmer, eine Silbe wie HarfBuzz: alles nach der Basis bekommt blwf, abvf
  * und pstf; Coeng + Ro wandert vor die Basis (pref, danach cfar), ein
  * linkes Vokalzeichen an den Anfang. */
@@ -3773,27 +3913,86 @@ static void khmer_syllable(shaper* s, uint32_t start, uint32_t end) {
 
 /* Khmer vor allen Lookups: Dotted Circle vor gebrochene Silben, dann je Silbe umordnen. */
 static void khmer_reorder(shaper* s) {
+    insert_dotted_circles(s, KC_DC);
     gaux* A = s->aux;
-    const uint32_t dc = tt_glyph_index(s->f, 0x25CCu);
-    if (dc) {
-        uint32_t last = 0;
-        for (uint32_t i = 0; i < s->n && !s->overflow; ++i) {
-            if (A[i].stype != SYL_BROKEN || A[i].syl == last) continue;
-            last = A[i].syl;
-            gaux a = A[i];
-            const uint32_t cl = s->cl ? s->cl[i] : 0;
-            if (!splice(s, i, 0, &dc, 1)) break;
-            a.cat = KC_DC;
-            a.props = 0;
-            A = s->aux;
-            A[i] = a;
-            if (s->cl) s->cl[i] = cl;
-        }
-    }
     for (uint32_t i = 0; i < s->n;) {
         uint32_t e = i + 1u;
         while (e < s->n && A[e].syl == A[i].syl) ++e;
         if (A[i].stype == SYL_CONSONANT || A[i].stype == SYL_BROKEN) khmer_syllable(s, i, e);
+        i = e;
+    }
+}
+
+static bool myanmar_consonant(const gaux* a) {
+    if (a->props & GP_LIGATED) return false;
+    return a->cat == MC_C || a->cat == MC_CS || a->cat == MC_RA || a->cat == MC_IV || a->cat == MC_GB ||
+           a->cat == MC_DC;
+}
+
+/* Myanmar, eine Silbe wie HarfBuzz: Kinzi (Ra + Asat + Virama) hinter die
+ * Basis, Positionen je Kategorie, stabil sortieren (Cluster zusammenlegen),
+ * dann die Folge linker Vokalzeichen umdrehen. */
+static void myanmar_syllable(shaper* s, uint32_t start, uint32_t end) {
+    gaux* A = s->aux;
+    uint32_t base = end, limit = start;
+    bool kinzi = false;
+    if (start + 3u <= end && A[start].cat == MC_RA && A[start + 1u].cat == MC_AS && A[start + 2u].cat == MC_H) {
+        limit += 3u;
+        base = start;
+        kinzi = true;
+    }
+    if (!kinzi) base = limit;
+    for (uint32_t i = limit; i < end; ++i)
+        if (myanmar_consonant(&A[i])) {
+            base = i;
+            break;
+        }
+    uint32_t i = start;
+    for (; i < start + (kinzi ? 3u : 0u); ++i) A[i].pos = IP_AFTER_MAIN;
+    for (; i < base; ++i) A[i].pos = IP_PRE_C;
+    if (i < end) A[i++].pos = IP_BASE_C;
+    uint8_t pos = IP_AFTER_MAIN;
+    for (; i < end; ++i) {
+        const uint8_t c = A[i].cat;
+        if (c == MC_MR) A[i].pos = IP_PRE_C;
+        else if (c == MC_VPRE) A[i].pos = IP_PRE_M;
+        else if (c == MC_VS) A[i].pos = A[i - 1u].pos;
+        else if (pos == IP_AFTER_MAIN && c == MC_VBLW) A[i].pos = pos = IP_BELOW_C;
+        else if (pos == IP_BELOW_C && c == MC_A) A[i].pos = IP_BEFORE_SUB;
+        else if (pos == IP_BELOW_C && c == MC_VBLW) A[i].pos = pos;
+        else if (pos == IP_BELOW_C) A[i].pos = pos = IP_AFTER_SUB;
+        else A[i].pos = pos;
+    }
+    for (uint32_t k = start + 1u; k < end; ++k) { /* stabil, wie hb_buffer_t::sort */
+        uint32_t j = k;
+        while (j > start && A[j - 1u].pos > A[k].pos) --j;
+        if (j == k) continue;
+        merge_clusters(s, j, k + 1u);
+        gmove(s, k, j);
+    }
+    uint32_t first = end, last = end;
+    for (uint32_t k = start; k < end; ++k)
+        if (A[k].pos == IP_PRE_M) {
+            if (first == end) first = k;
+            last = k;
+        }
+    if (first < last) {
+        greverse(s, first, last + 1u);
+        uint32_t a = first;
+        for (uint32_t j = first; j <= last; ++j)
+            if (A[j].cat == MC_VPRE) {
+                greverse(s, a, j + 1u);
+                a = j + 1u;
+            }
+    }
+}
+
+static void myanmar_reorder(shaper* s) {
+    insert_dotted_circles(s, MC_DC);
+    for (uint32_t i = 0; i < s->n;) {
+        uint32_t e = i + 1u;
+        while (e < s->n && s->aux[e].syl == s->aux[i].syl) ++e;
+        if (s->aux[i].stype == SYL_CONSONANT || s->aux[i].stype == SYL_BROKEN) myanmar_syllable(s, i, e);
         i = e;
     }
 }
@@ -3966,10 +4165,16 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     if (count > capacity) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity kleiner als count");
     const uint32_t script = d && d->script ? d->script : TAG('l', 'a', 't', 'n');
     const int ind = indic_script(script);
-    const int mode = ind >= 0                          ? MODE_INDIC
-                     : script == TAG('k', 'h', 'm', 'r') ? MODE_KHMER
-                     : joining_script(script)            ? MODE_JOIN
-                                                         : MODE_PLAIN;
+    /* Myanmar: eigener Shaper nur, wenn die Schrift 'mym2' hat (wie HarfBuzz) */
+    const bool myanmar = script == TAG('m', 'y', 'm', 'r') || script == TAG('m', 'y', 'm', '2');
+    const uint32_t my_tags[2] = { TAG('m', 'y', 'm', '2'), TAG('m', 'y', 'm', 'r') };
+    uint32_t my_chosen = 0;
+    if (myanmar && f->gsub) (void)find_langsys(f, my_tags, 2, d ? d->language : 0, &my_chosen);
+    const int mode = ind >= 0                                     ? MODE_INDIC
+                     : script == TAG('k', 'h', 'm', 'r')            ? MODE_KHMER
+                     : myanmar && my_chosen == TAG('m', 'y', 'm', '2') ? MODE_MYANMAR
+                     : joining_script(script)                       ? MODE_JOIN
+                                                                    : MODE_PLAIN;
     bool plain = true; /* nur Zeichen unter U+00C0: Normalisierung ändert nichts */
     for (uint32_t k = 0; k < count && plain; ++k) plain = cps[k] < 0xC0u;
     if (plain) {
@@ -4009,7 +4214,7 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             }
             if (r) tmp[n] = 0x25CCu, map[n++] = ucd_is_mark(cps[i]) ? grapheme : i; /* Cluster des Folgezeichens */
         }
-        norm_buf o = { glyphs, clusters, 0, capacity, false, mode == MODE_INDIC, mode == MODE_KHMER, map,
+        norm_buf o = { glyphs, clusters, 0, capacity, false, mode == MODE_INDIC, mode == MODE_KHMER, mode == MODE_MYANMAR, map,
                        mode == MODE_JOIN ? (uint8_t*)(tmp + words) : NULL };
         normalize(f, tmp, n, &o);
         g_alloc->free(g_alloc->user, tmp, bytes);
@@ -4039,13 +4244,15 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
                 aux[k].pos = (uint8_t)(v >> 8);
             }
             if (mode == MODE_KHMER) aux[k].cat = khmer_cat(u);
+            if (mode == MODE_MYANMAR) aux[k].cat = myanmar_cat(u);
         }
         /* CGJ bleibt nur versteckt, wo er eine Umordnung der Marks verhindert (wie HarfBuzz). */
         for (uint32_t k = 1; k + 1u < count; ++k)
             if (glyphs[k] == 0x034Fu && (!norm_ccc(glyphs[k + 1u]) || norm_ccc(glyphs[k - 1u]) <= norm_ccc(glyphs[k + 1u])))
                 aux[k].ign = IGN_PLAIN;
         if (mode == MODE_JOIN) joining_forms(glyphs, count, aux);
-        if (mode == MODE_INDIC || mode == MODE_KHMER) indic_syllables(aux, count, mode == MODE_KHMER);
+        if (mode == MODE_INDIC || mode == MODE_KHMER || mode == MODE_MYANMAR)
+            indic_syllables(aux, count, mode == MODE_KHMER ? ABC_KHMER : mode == MODE_MYANMAR ? ABC_MYANMAR : ABC_INDIC);
     }
     for (uint32_t k = 0; k < count; ++k) glyphs[k] = tt_glyph_index(f, glyphs[k]);
     shaper s;
@@ -4067,6 +4274,7 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             uint32_t tags[2] = { script, 0 };
             uint32_t ntags = 1;
             if (mode == MODE_INDIC) tags[0] = k_indic[ind].tag_new, tags[1] = k_indic[ind].tag_old, ntags = 2;
+            if (myanmar) tags[0] = my_tags[0], tags[1] = my_tags[1], ntags = 2;
             ls = find_langsys(f, tags, ntags, d ? d->language : 0, &chosen);
             nl = collect_lookups(f, ls, d, mode, list);
         }
@@ -4087,11 +4295,13 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         uint32_t k = 0;
         for (uint32_t stage = 0; stage < 256u && !s.overflow; ++stage) {
             if (mode == MODE_KHMER && stage == 1u) khmer_reorder(&s);
+            if (mode == MODE_MYANMAR && stage == 2u) myanmar_reorder(&s);
             if (mode == MODE_INDIC && stage == 2u) indic_initial(&s, &P);
             if (mode == MODE_INDIC && stage == INDIC_STAGE_FINAL) indic_final(&s, &P);
             if (fallback && stage == 10u) arabic_fallback(&s);
             for (; k < nl && list[k].stage == stage && !s.overflow; ++k) apply_lookup_all(&s, &list[k]);
             if (k >= nl && (mode != MODE_INDIC || stage >= INDIC_STAGE_FINAL) && (mode != MODE_KHMER || stage >= 1u) &&
+                (mode != MODE_MYANMAR || stage >= 2u) &&
                 (!fallback || stage >= 10u))
                 break;
         }

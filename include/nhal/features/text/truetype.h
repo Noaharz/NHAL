@@ -72,12 +72,20 @@
  * für blwf, abvf, pstf, Dotted Circle für gebrochene Silben; Stufen: locl,
  * ccmp und die Grund-Features je Silbe, dann pres, abvs, blws, psts und der
  * Rest (clig statt liga).
+ * Myanmar (script 'mymr', Schrift mit 'mym2'): wie der Myanmar-Shaper von
+ * HarfBuzz – Silben, Kinzi (Ra + Asat + Virama) hinter die Basis, Medial Ra
+ * und linke Vokalzeichen davor, Positionen der Vokale und Medials, Dotted
+ * Circle für gebrochene Silben; Stufen: locl und ccmp je Silbe, rphf, pref,
+ * blwf, pstf einzeln je Silbe, dann pres, abvs, blws, psts und der Rest.
+ * Schriften nur mit 'mymr' laufen wie bei HarfBuzz ohne eigenen Shaper.
+ * Eingefügte Dotted Circles haben bis zur ersten Ersetzung keine
+ * Glyphenklasse (wie HarfBuzz).
  * Unsichtbare Zeichen beim Abgleich wie HarfBuzz: Kontext überspringt ZWJ
  * immer, ZWNJ und die Eingabe je nach Feature (Shaper-Features behandeln
  * Joiner selbst); andere unsichtbare Zeichen werden übersprungen, wenn sie
  * nicht selbst passen; CGJ nur, wo er keine Umordnung von Marks verhindert.
  * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
- * üblich), Myanmar und USE (übrige südostasiatische Schriften), 'morx'. Ohne Glyphenklassen
+ * üblich), USE (übrige südostasiatische Schriften), 'morx'. Ohne Glyphenklassen
  * in GDEF gelten wie bei HarfBuzz Zeichen der Kategorie Mn als Marks.
  * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
  * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,
