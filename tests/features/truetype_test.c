@@ -391,13 +391,47 @@ static size_t put_gsub_join(size_t at) {
     return p - at;
 }
 
+/* Ligatur aus zwei Glyphen: (first, second) → lig. */
+static size_t put_lig2(size_t st, uint32_t first, uint32_t second, uint32_t lig) {
+    w16(st, 1), w16(st + 2, 8), w16(st + 4, 1), w16(st + 6, 14);
+    coverage1(st + 8, first);
+    w16(st + 14, 1), w16(st + 16, 4);
+    w16(st + 18, lig), w16(st + 20, 2), w16(st + 22, second);
+    return st + 24;
+}
+
+/* GSUB für Devanagari (Glyphen wie in build): Skript 'dev2' mit
+ * rphf: (Ra 2, Virama 5) → Reph 9 und half: (Ka 1, Virama 5) → halbes Ka 10. */
+static size_t put_gsub_indic(size_t at) {
+    const size_t sl = at + 10, fl = sl + 22, ll = fl + 26;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(sl, 1), memcpy(&g_font[sl + 2], "dev2", 4), w16(sl + 6, 8);
+    w16(sl + 8, 4), w16(sl + 10, 0);
+    w16(sl + 12, 0), w16(sl + 14, 0xFFFF), w16(sl + 16, 2), w16(sl + 18, 0), w16(sl + 20, 1);
+    static const char* tags[2] = { "half", "rphf" };
+    w16(fl, 2);
+    for (uint32_t k = 0; k < 2; ++k) {
+        memcpy(&g_font[fl + 2 + 6 * k], tags[k], 4);
+        w16(fl + 6 + 6 * k, 14 + 6 * k);
+        w16(fl + 14 + 6 * k + 2, 1), w16(fl + 14 + 6 * k + 4, k);
+    }
+    w16(ll, 2);
+    size_t p = ll + 6;
+    w16(ll + 2, (uint32_t)(p - ll));
+    p = put_lig2(lookup_head(p, 4, 0), 1, 5, 10);
+    w16(ll + 4, (uint32_t)(p - ll));
+    p = put_lig2(lookup_head(p, 4, 0), 2, 5, 9);
+    return p - at;
+}
+
 static size_t put_gdef(size_t at) {
     w16(at, 1), w16(at + 4, 12);
     w16(at + 12, 1), w16(at + 14, 1), w16(at + 16, 3), w16(at + 18, 1), w16(at + 20, 3), w16(at + 22, 1);
     return 24;
 }
 
-enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128 };
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128,
+       FONT_INDIC = 256 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -449,13 +483,22 @@ static size_t build(int kind) {
     /* FONT_JOIN: Alef (U+0627) → 2, Beh (U+0628) → 1, Tatweel (U+0640) → 3 */
     static const uint16_t ends_join[4] = { 0x627, 0x628, 0x640, 0xFFFF },
                           deltas_join[4] = { (uint16_t)(2 - 0x627), (uint16_t)(1 - 0x628), (uint16_t)(3 - 0x640), 1 };
-    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : ends_std;
-    const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join : deltas_std;
-    w16(s, 4), w16(s + 2, 48), w16(s + 6, 8);
-    for (int i = 0; i < 4; ++i) {
-        w16(s + 14 + 2 * i, ends[i]);
-        w16(s + 24 + 2 * i, ends[i]);
-        w16(s + 32 + 2 * i, deltas[i]);
+    /* FONT_INDIC: Ka 1, Ra 2, Ssa 3, Matra i 4, Virama 5, Dotted Circle 6, A 7, Candra e 8 */
+    static const uint16_t ends_indic[9] = { 0x905, 0x915, 0x930, 0x937, 0x93F, 0x945, 0x94D, 0x25CC, 0xFFFF },
+                          deltas_indic[9] = { (uint16_t)(7 - 0x905), (uint16_t)(1 - 0x915), (uint16_t)(2 - 0x930),
+                                              (uint16_t)(3 - 0x937), (uint16_t)(4 - 0x93F), (uint16_t)(8 - 0x945),
+                                              (uint16_t)(5 - 0x94D), (uint16_t)(6 - 0x25CC), 1 };
+    const bool indic = (kind & FONT_INDIC) != 0;
+    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : indic ? ends_indic : ends_std;
+    const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join
+                             : indic                ? deltas_indic
+                                                    : deltas_std;
+    const int nseg = indic ? 9 : 4;
+    w16(s, 4), w16(s + 2, 16 + 8 * (uint32_t)nseg), w16(s + 6, 2 * (uint32_t)nseg);
+    for (int i = 0; i < nseg; ++i) {
+        w16(s + 14 + 2 * (size_t)i, ends[i]);
+        w16(s + 16 + 2 * (size_t)(nseg + i), ends[i]);
+        w16(s + 16 + 2 * (size_t)(2 * nseg + i), deltas[i]);
     }
     if (with_cmap12) {
         const size_t c = p + 68;
@@ -465,7 +508,7 @@ static size_t build(int kind) {
             for (int k = 0; k < 3; ++k) w32(c + 16 + 12 * (size_t)i + 4 * (size_t)k, groups[i][k]);
         tc->len = 68 + 64;
     } else {
-        tc->len = 12 + 48;
+        tc->len = 12 + 16 + 8 * (size_t)nseg;
     }
     p += (tc->len + 3) & ~(size_t)3;
     size_t loca[5];
@@ -516,6 +559,11 @@ static size_t build(int kind) {
         x->tag = "GSUB", x->at = p, x->len = put_gsub_join(p);
         p += (x->len + 3) & ~(size_t)3;
     }
+    if (indic) {
+        table* x = &t[nt++];
+        x->tag = "GSUB", x->at = p, x->len = put_gsub_indic(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
     if (kind & FONT_GSUB) {
         table* x = &t[nt++];
         x->tag = "GSUB", x->at = p, x->len = put_gsub(p);
@@ -546,16 +594,17 @@ static size_t build(int kind) {
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
+    const int nglyphs = indic ? 16 : 4; /* indisch: Glyphen 4 … 15 leer */
     if (!cff) { /* loca (lang) */
         table* tl = &t[nt++];
-        tl->tag = "loca", tl->at = p, tl->len = 20;
-        for (int i = 0; i < 5; ++i) w32(p + 4 * (size_t)i, (uint32_t)loca[i]);
-        p += 20;
+        tl->tag = "loca", tl->at = p, tl->len = 4 * ((size_t)nglyphs + 1);
+        for (int i = 0; i <= nglyphs; ++i) w32(p + 4 * (size_t)i, (uint32_t)loca[i < 4 ? i : 4]);
+        p += tl->len;
     }
     /* maxp 0.5 */
     table* tm = &t[nt++];
     tm->tag = "maxp", tm->at = p, tm->len = 6;
-    w32(p, 0x00005000u), w16(p + 4, 4);
+    w32(p, 0x00005000u), w16(p + 4, (uint32_t)nglyphs);
     p += 8;
     /* Verzeichnis */
     if (cff) memcpy(g_font, "OTTO", 4);
@@ -812,7 +861,7 @@ static void gsub(void) {
     CHECK(shaped(f, "AC", "liga", g2, c0, 1));          /* Ligatur, Cluster 0 */
     CHECK(shaped(f, "AAC", "liga", g12, c012, 2));      /* erst ab der zweiten A */
     CHECK(shaped(f, "AOC", "liga", g123, c012, 3));     /* Mark dazwischen: ohne Flag keine Ligatur */
-    CHECK(shaped(f, "AOC", "dlig", g32, c012, 2));      /* mit Flag: Mark übersprungen, bleibt stehen */
+    CHECK(shaped(f, "AOC", "dlig", g32, c0, 2));        /* mit Flag: Mark übersprungen, bleibt stehen, gleicher Cluster */
     CHECK(shaped(f, "CO", "calt", g12, c012, 2));       /* Kontext: C vor O → A */
     CHECK(shaped(f, "CC", "calt", g33, c012, 2));
     CHECK(shaped(f, "O", "ccmp", g11, c0, 2));          /* Mehrfach: beide aus Zeichen 0 */
@@ -870,7 +919,7 @@ static void joining(void) {
     static const uint32_t g10[1] = { 10 }, g13_11[2] = { 13, 11 }, g13_12_11[3] = { 13, 12, 11 }, g13_21[2] = { 13, 21 },
                           g20_10[2] = { 20, 10 }, g13[1] = { 13 }, g10_10[2] = { 10, 10 }, g13_3[2] = { 13, 3 },
                           g13_0_11[3] = { 13, 0, 11 }, g10_0_10[3] = { 10, 0, 10 }, g1_1[2] = { 1, 1 },
-                          c0[3] = { 0, 0, 0 }, c01[2] = { 0, 1 }, c012[3] = { 0, 1, 2 }, c02[2] = { 0, 2 };
+                          c0[3] = { 0, 0, 0 }, c01[2] = { 0, 1 }, c012[3] = { 0, 1, 2 }, c02[2] = { 0, 2 }, c002[3] = { 0, 0, 2 };
     CHECK(shaped_in(f, arab, b1, 1, g10, c0, 1));               /* allein: isol */
     CHECK(shaped_in(f, arab, b2, 2, g13_11, c01, 2));           /* init, fina */
     CHECK(shaped_in(f, arab, b3, 3, g13_12_11, c012, 3));       /* init, medi, fina */
@@ -879,11 +928,39 @@ static void joining(void) {
     CHECK(shaped_in(f, arab, bzwj, 2, g13, c0, 1));             /* ZWJ verbindet und fällt weg */
     CHECK(shaped_in(f, arab, bzwnjb, 3, g10_10, c02, 2));       /* ZWNJ trennt */
     CHECK(shaped_in(f, arab, btat, 2, g13_3, c01, 2));          /* Tatweel verbindet (keine fina-Glyphe) */
-    CHECK(shaped_in(f, arab, bfathab, 3, g13_0_11, c012, 3));   /* Vokalzeichen ist durchsichtig */
+    CHECK(shaped_in(f, arab, bfathab, 3, g13_0_11, c002, 3));   /* Vokalzeichen ist durchsichtig, gehört zum Beh */
     CHECK(shaped_in(f, arab, bspb, 3, g10_0_10, c012, 3));      /* Leerzeichen trennt */
     CHECK(shaped_in(f, 0, b2, 2, g1_1, c01, 2));                /* ohne Skript 'arab': keine Formen */
     T->destroy(f);
     printf("truetype_test: Verbindungsformen – isol, init, medi, fina, Alef, ZWJ, ZWNJ, Tatweel, Vokalzeichen\n");
+}
+
+/* Indisch (Devanagari, neues Schema 'dev2'): Silben, linke Matra, Reph,
+ * Halbform, ZWNJ, gebrochene Silben und Vokalfolgen mit Dotted Circle. */
+static void indic(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_INDIC);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const uint32_t deva = NHAL_TTF_TAG('d', 'e', 'v', 'a');
+    static const uint32_t ka_i[2] = { 0x915, 0x93F }, rk[3] = { 0x930, 0x94D, 0x915 }, kss[3] = { 0x915, 0x94D, 0x937 },
+                          kzss[4] = { 0x915, 0x94D, 0x200C, 0x937 }, i[1] = { 0x93F }, ae[2] = { 0x905, 0x945 },
+                          ka_i_ka[3] = { 0x915, 0x93F, 0x915 }, ra_ka_i[4] = { 0x930, 0x94D, 0x915, 0x93F };
+    static const uint32_t g4_1[2] = { 4, 1 }, g1_9[2] = { 1, 9 }, g10_3[2] = { 10, 3 }, g1_5_3[3] = { 1, 5, 3 },
+                          g4_6[2] = { 4, 6 }, g7_6_8[3] = { 7, 6, 8 }, g4_1_1[3] = { 4, 1, 1 },
+                          g4_1_9[3] = { 4, 1, 9 }, c00[3] = { 0, 0, 0 }, c02[2] = { 0, 2 }, c003[3] = { 0, 0, 3 },
+                          c002[3] = { 0, 0, 2 }, c0000[3] = { 0, 0, 0 };
+    CHECK(shaped_in(f, deva, ka_i, 2, g4_1, c00, 2));       /* Matra i steht links */
+    CHECK(shaped_in(f, deva, rk, 3, g1_9, c00, 2));       /* Ra + Virama wird Reph hinter der Basis */
+    CHECK(shaped_in(f, deva, kss, 3, g10_3, c02, 2));     /* Halbform */
+    CHECK(shaped_in(f, deva, kzss, 4, g1_5_3, c003, 3));  /* ZWNJ verhindert die Halbform und fällt weg */
+    CHECK(shaped_in(f, deva, i, 1, g4_6, c00, 2));        /* gebrochen: Dotted Circle, Matra davor */
+    CHECK(shaped_in(f, deva, ae, 2, g7_6_8, c00, 3));     /* A + Candra e: Dotted Circle dazwischen */
+    CHECK(shaped_in(f, deva, ka_i_ka, 3, g4_1_1, c002, 3));   /* zwei Silben */
+    CHECK(shaped_in(f, deva, ra_ka_i, 4, g4_1_9, c0000, 3));  /* Matra links, Reph rechts */
+    T->destroy(f);
+    printf("truetype_test: Indisch – Silben, linke Matra, Reph, Halbform, ZWNJ, Dotted Circle\n");
 }
 
 /* Normalisierung vor GSUB: A → 1, Akut U+0301 → 2, Á → 3; U+0323 (Punkt
@@ -936,9 +1013,9 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[7] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR, FONT_JOIN };
+    static const int kinds[8] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR, FONT_JOIN, FONT_INDIC };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 7]);
+        g_size = build(kinds[round % 8]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -968,6 +1045,9 @@ static void broken(void) {
         static const uint32_t arab_text[6] = { 0x628, 0x627, 0x200D, 0x628, 0x64E, 0xC1 }; /* Formen, ZWJ, Mark */
         const nhal_ttf_shape_desc arab = { sizeof arab, NHAL_TTF_TAG('a', 'r', 'a', 'b'), 0, NULL, 0 };
         if (T->struct_size >= sizeof *T) (void)T->shape(f, arab_text, 6, &arab, sg, sc, 32, &sn);
+        static const uint32_t deva_text[9] = { 0x930, 0x94D, 0x915, 0x93F, 0x93F, 0x905, 0x945, 0x200C, 0x94D };
+        const nhal_ttf_shape_desc deva = { sizeof deva, NHAL_TTF_TAG('d', 'e', 'v', 'a'), 0, NULL, 0 };
+        if (T->struct_size >= sizeof *T) (void)T->shape(f, deva_text, 9, &deva, sg, sc, 32, &sn);
         T->destroy(f);
         f = NULL;
     }
@@ -1081,6 +1161,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) gsub();
     if (T->struct_size >= sizeof *T) normalization();
     if (T->struct_size >= sizeof *T) joining();
+    if (T->struct_size >= sizeof *T) indic();
     broken();
     real_font();
     nhal_shutdown(ctx);

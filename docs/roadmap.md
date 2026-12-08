@@ -84,9 +84,14 @@
    Windows-Schriften auf der GDEF-Sperrliste von HarfBuzz. ✅ Formen für
    Verbindungsschriften (Arabisch, Syrisch, N'Ko, Mongolisch, Mandäisch,
    Adlam …: Joining_Type aus ICU, Zustandsmaschine und Feature-Stufen wie
-   HarfBuzz; bei 22 Schriften und 42 Texten Glyph für Glyph gleich). Offen:
-   Umordnung für Indisch und Südostasiatisch (Silben, Reph, Vokal-Umordnung),
-   Ersatzformen ohne GSUB, MCM-Umordnung.
+   HarfBuzz; bei 22 Schriften und 42 Texten Glyph für Glyph gleich). ✅
+   Indische Schriften (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
+   Telugu, Kannada, Malayalam; Silben, Basis, Reph, linke Matras, Masken und
+   Feature-Stufen wie HarfBuzz, altes und neues Schema, Dotted Circle,
+   Vokal-Einschränkungen) und Graphem-Cluster wie HarfBuzz; bei 39 Schriften
+   und 123 Texten Glyph für Glyph und Cluster für Cluster gleich. Offen:
+   Südostasiatisch (Khmer, Myanmar, USE), Ersatzformen ohne GSUB,
+   MCM-Umordnung.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

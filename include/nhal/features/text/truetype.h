@@ -50,11 +50,25 @@
  * rlig, rclt/calt, dann der Rest (clig, liga, mset). Die Formen-Features
  * gelten immer, auch wenn desc.features eine eigene Liste nennt. Ausgabe
  * bleibt in logischer Reihenfolge; Bidi und Spiegelung (Klammern) macht der
- * Aufrufer. Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in
- * Nastaliq-Schriften üblich), Ersatzformen für Schriften ohne GSUB-Formen,
- * Umordnung von Marks wie U+0654 (MCM) und Indisch/Südostasiatisch, 'morx'. clusters[k] ist der Index des Zeichens, aus dem Glyphe k
- * entstand (bei Ligaturen, Zusammensetzungen und umgeordneten Marks das
- * kleinste). Positionen kommen weiter aus glyph_info() und kerning().
+ * Aufrufer.
+ * Indische Schriften (script 'deva', 'beng', 'guru', 'gujr', 'orya', 'taml',
+ * 'telu', 'knda', 'mlym' oder die '2'-Tags): wie der Indic-Shaper von
+ * HarfBuzz – Silben nach Kategorie (Indic_Syllabic_Category und
+ * Indic_Positional_Category aus ICU), Basis-Konsonant, Reph, linke Matras,
+ * Halb- und untere Formen (Masken für rphf, pref, blwf, abvf, half, pstf,
+ * init), Features in Stufen (nukt … cjct einzeln, dann init, pres, abvs,
+ * blws, psts, haln und der Rest), Dotted Circle (U+25CC, wenn die Schrift
+ * ihn hat) für gebrochene Silben und für Vokalfolgen, die wie ein anderer
+ * Vokal aussehen. Das neue Schema ('dev2' …) hat Vorrang, sonst gilt das
+ * alte ('deva' …) mit seinen Abweichungen.
+ * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
+ * üblich), Ersatzformen für Schriften ohne GSUB-Formen, Umordnung von Marks
+ * wie U+0654 (MCM), Südostasiatisch (Khmer, Myanmar, USE), 'morx'.
+ * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
+ * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,
+ * ZWJ + Piktogramm und Tags zum Cluster des Zeichens davor, und Ligaturen
+ * sowie Umordnungen legen Cluster zusammen (das kleinste gilt, die Folge
+ * bleibt monoton). Positionen kommen weiter aus glyph_info() und kerning().
  *
  * Variationen (neu, hinten an der Tabelle): axes() nennt die Achsen aus
  * 'fvar' (z. B. 'wght' 100–900), set_variation() wählt Werte in Nutzer-
@@ -118,7 +132,7 @@ typedef struct nhal_ttf_bake_result {
 
 typedef struct nhal_ttf_shape_desc {
     uint32_t struct_size;
-    uint32_t script;          /* NHAL_TTF_TAG('l','a','t','n'); 0 = 'latn'; 'arab' usw. wählt Formen */
+    uint32_t script;          /* NHAL_TTF_TAG('l','a','t','n'); 0 = 'latn'; 'arab', 'deva' usw. wählen den Shaper */
     uint32_t language;        /* 0 = Standard-Sprachsystem der Schrift */
     const uint32_t* features; /* NULL = Standard (siehe oben); sonst genau diese */
     uint32_t feature_count;
