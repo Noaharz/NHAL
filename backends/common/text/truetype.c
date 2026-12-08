@@ -3241,7 +3241,7 @@ static uint64_t nfa_symbol_use(char c) {
 static uint64_t nfa_symbol_myanmar(char c) {
     static const char sym[] = "CIDHnjSAGoRcabLPshrwyTvlQ";
     for (uint32_t k = 0; sym[k]; ++k)
-        if (sym[k] == c) return ICF(k + 1u);
+        if (sym[k] == c) return (uint64_t)1u << (k + 1u);
     return ~(uint64_t)0; /* '.' */
 }
 

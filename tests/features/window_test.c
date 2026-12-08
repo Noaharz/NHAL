@@ -1,8 +1,9 @@
 /*
  * window.basic: Warteschlange (push_event, Strings, Überlauf), Fenster
  * (Größe, nativer Griff, Titel), Tasten über den Weg der Plattform
- * (inject_key mit Text), rohe Plattform-Ereignisse gegen die Tastentabelle
- * und RESIZE nach set_size.
+ * (inject_key mit Text), rohe Plattform-Ereignisse gegen die Tastentabelle,
+ * RESIZE nach set_size und unter X11 ein Datei-Drop über XDND (der Test
+ * spielt das Quellprogramm über eine zweite Verbindung).
  *
  * Ohne Fensteroberfläche (node) laufen nur die Prüfungen der Warteschlange.
  */
@@ -29,6 +30,7 @@
 #endif
 #endif
 #if defined(__linux__)
+#include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #endif
 
@@ -55,6 +57,7 @@ static void collect(void) {
         g_seen_text[g_nseen][0] = '\0';
         if (e.type == NHAL_EVENT_TEXT_INPUT || e.type == NHAL_EVENT_TEXT_EDITING)
             strncpy(g_seen_text[g_nseen], e.text.text, sizeof g_seen_text[0] - 1);
+        if (e.type == NHAL_EVENT_FILE_DROP) strncpy(g_seen_text[g_nseen], e.drop.path, sizeof g_seen_text[0] - 1);
         ++g_nseen;
     }
 }
@@ -189,6 +192,121 @@ static void raw_key(uint32_t native_or_index, const char* code) {
 #endif
 }
 
+/* ── Datei-Drop über XDND (X11): der Test ist das Quellprogramm ─────────── */
+
+#if defined(__linux__)
+static Display* g_src;
+static Window g_srcwin, g_target;
+static int g_dnd_state; /* 0 = wartet auf Status, 1 = Drop geschickt, 2 = fertig */
+static bool g_dnd_accepted, g_dnd_finished_ok;
+static const char g_uris[] = "# Liste\r\nfile:///tmp/nhal%20a.txt\r\nfile://localhost/tmp/b\r\nhttps://example.org/x\r\n";
+
+static Atom src_atom(const char* name) { return XInternAtom(g_src, name, False); }
+
+static void xdnd_send(const char* type, long l1, long l2, long l3, long l4) {
+    XClientMessageEvent m;
+    memset(&m, 0, sizeof m);
+    m.type = ClientMessage;
+    m.display = g_src;
+    m.window = g_target;
+    m.message_type = src_atom(type);
+    m.format = 32;
+    m.data.l[0] = (long)g_srcwin;
+    m.data.l[1] = l1;
+    m.data.l[2] = l2;
+    m.data.l[3] = l3;
+    m.data.l[4] = l4;
+    XSendEvent(g_src, g_target, False, NoEventMask, (XEvent*)&m);
+    XFlush(g_src);
+}
+
+static bool xdnd_start(void) {
+    nhal_window_native n;
+    if (W->native(g_win, &n).code != NHAL_OK || n.kind != NHAL_WINDOW_NATIVE_XLIB) return false;
+    g_target = (Window)((const nhal_window_xlib*)n.handle)->window;
+    g_src = XOpenDisplay(NULL);
+    if (!g_src) return false;
+    const Window root = DefaultRootWindow(g_src);
+    g_srcwin = XCreateSimpleWindow(g_src, root, 0, 0, 1, 1, 0, 0, 0);
+    XSetSelectionOwner(g_src, src_atom("XdndSelection"), g_srcwin, CurrentTime);
+    Atom type;
+    int format;
+    unsigned long count = 0, after = 0;
+    unsigned char* data = NULL;
+    const bool aware = XGetWindowProperty(g_src, g_target, src_atom("XdndAware"), 0, 1, False, XA_ATOM, &type, &format,
+                                          &count, &after, &data) == Success &&
+                       data && count == 1 && ((const long*)data)[0] >= 5;
+    if (data) XFree(data);
+    CHECK(aware);
+    int rx = 0, ry = 0;
+    Window child;
+    XTranslateCoordinates(g_src, g_target, root, 10, 20, &rx, &ry, &child);
+    xdnd_send("XdndEnter", 5L << 24, (long)src_atom("text/uri-list"), 0, 0);
+    xdnd_send("XdndPosition", 0, ((long)rx << 16) | (long)ry, CurrentTime, (long)src_atom("XdndActionCopy"));
+    return true;
+}
+
+static void xdnd_pump(void) {
+    while (XPending(g_src)) {
+        XEvent ev;
+        XNextEvent(g_src, &ev);
+        if (ev.type == ClientMessage && ev.xclient.message_type == src_atom("XdndStatus") && g_dnd_state == 0) {
+            g_dnd_accepted = (ev.xclient.data.l[1] & 1) && (Atom)ev.xclient.data.l[4] == src_atom("XdndActionCopy");
+            xdnd_send("XdndDrop", 0, CurrentTime, 0, 0);
+            g_dnd_state = 1;
+        } else if (ev.type == ClientMessage && ev.xclient.message_type == src_atom("XdndFinished")) {
+            g_dnd_finished_ok = (ev.xclient.data.l[1] & 1) != 0;
+            g_dnd_state = 2;
+        } else if (ev.type == SelectionRequest) {
+            const XSelectionRequestEvent* r = &ev.xselectionrequest;
+            XSelectionEvent a;
+            memset(&a, 0, sizeof a);
+            a.type = SelectionNotify;
+            a.display = g_src;
+            a.requestor = r->requestor;
+            a.selection = r->selection;
+            a.target = r->target;
+            a.time = r->time;
+            a.property = None;
+            if (r->target == src_atom("text/uri-list")) {
+                XChangeProperty(g_src, r->requestor, r->property, r->target, 8, PropModeReplace,
+                                (const unsigned char*)g_uris, (int)(sizeof g_uris - 1));
+                a.property = r->property;
+            }
+            XSendEvent(g_src, r->requestor, False, NoEventMask, (XEvent*)&a);
+            XFlush(g_src);
+        }
+    }
+}
+
+static void step_xdnd(void) {
+    xdnd_pump();
+    collect();
+    int first = -1, second = -1;
+    for (int i = 0; i < g_nseen; ++i) {
+        if (g_seen[i].type != NHAL_EVENT_FILE_DROP) continue;
+        if (first < 0) first = i;
+        else if (second < 0) second = i;
+    }
+    if ((g_dnd_state < 2 || second < 0) && ++g_frames < 300) return;
+    CHECK(g_dnd_accepted && g_dnd_finished_ok);
+    CHECK(first >= 0 && second > first);
+    if (first >= 0 && second > first) {
+        const nhal_drop_event* a = &g_seen[first].drop;
+        const nhal_drop_event* b = &g_seen[second].drop;
+        CHECK(g_seen[first].window == g_win);
+        CHECK(strcmp(g_seen_text[first], "/tmp/nhal a.txt") == 0 && strcmp(g_seen_text[second], "/tmp/b") == 0);
+        CHECK(a->index == 0 && b->index == 1 && a->count == 2 && b->count == 2);
+        CHECK(a->x == 10.0f && a->y == 20.0f);
+    }
+    printf("window_test: Datei-Drop über XDND (zwei Pfade, Kommentar und fremdes Schema übersprungen)\n");
+    XDestroyWindow(g_src, g_srcwin);
+    XCloseDisplay(g_src);
+    g_src = NULL;
+    finish();
+}
+#endif
+
 /* ── Schritte ──────────────────────────────────────────────────────────── */
 
 static void step_setup(void) {
@@ -283,6 +401,14 @@ static void step_wait_resize(void) {
             CHECK_OK(W->size(g_win, &sz));
             CHECK(sz.width == 400 && sz.height == 300);
             printf("window_test: RESIZE auf 400×300 angekommen\n");
+#if defined(__linux__)
+            if (g_raw && xdnd_start()) {
+                g_nseen = 0;
+                g_frames = 0;
+                g_step = 3;
+                return;
+            }
+#endif
             finish();
             return;
         }
@@ -299,6 +425,9 @@ static void frame(void) {
     switch (g_step) {
     case 0: step_setup(); break;
     case 1: step_check_keys(); break;
+#if defined(__linux__)
+    case 3: step_xdnd(); break;
+#endif
     default: step_wait_resize(); break;
     }
 }

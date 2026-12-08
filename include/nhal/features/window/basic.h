@@ -31,9 +31,9 @@
  *     Grafiktabletts schon.
  *   - Linux: Wayland (xdg-shell), wenn WAYLAND_DISPLAY gesetzt ist, sonst X11;
  *     NHAL_WINDOW_BACKEND=wayland|x11 erzwingt eines. native() meldet
- *     WAYLAND bzw. XLIB. Wayland: Datei-Drops (nur lokale Dateien aus
- *     text/uri-list) und Touch; X11: noch keine. Stift gibt es unter Linux
- *     noch nicht.
+ *     WAYLAND bzw. XLIB. Datei-Drops (nur lokale Dateien aus text/uri-list)
+ *     unter Wayland und X11 (XDND), Touch unter Wayland. Stift gibt es unter
+ *     Linux noch nicht.
  *     Wiederholte Tasten kommen als KEY_DOWN mit repeat. X11: scale immer 1,
  *     inject_key über XSendEvent. Wayland: HiDPI über die Ausgaben,
  *     inject_key durch dieselbe xkb-Übersetzung (ein Client kann sich unter

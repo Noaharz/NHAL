@@ -8,7 +8,10 @@
  * KeyPress ohne KeyRelease dazwischen.
  * inject_key schickt ein KeyPress/KeyRelease mit XSendEvent an das Fenster;
  * es läuft also durch den X-Server und dieselbe Übersetzung.
- * Noch nicht: Datei-Drops (XDND), Touch und Stift (XInput2), HiDPI (scale 1).
+ * Datei-Drops über XDND (Version 5, text/uri-list, nur lokale Dateien);
+ * Übertragungen in Stücken (INCR) gibt es nicht, die Liste darf also nicht
+ * größer sein, als der X-Server in einer Eigenschaft erlaubt.
+ * Noch nicht: Touch und Stift (XInput2), HiDPI (scale 1).
  * Threads: alle Aufrufe aus einem Thread.
  */
 #define _GNU_SOURCE
@@ -16,6 +19,7 @@
 #include "linux/window/backends.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
+#include "common/window/uri_list.h"
 
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
@@ -47,6 +51,13 @@ static struct {
     Display* dpy;
     XIM xim;
     Atom wm_delete, wm_protocols, net_wm_name, utf8, motif_hints;
+    Atom xdnd_aware, xdnd_enter, xdnd_position, xdnd_status, xdnd_leave, xdnd_drop, xdnd_finished, xdnd_selection,
+        xdnd_copy, xdnd_type_list, uri_list, drop_prop;
+    Window dnd_source;
+    long dnd_version;
+    bool dnd_uris;
+    uint32_t dnd_window;
+    float dnd_x, dnd_y;
     Cursor blank;
     x_window win[MAX_WINDOWS];
     uint32_t next_id;
@@ -173,6 +184,18 @@ static nhal_status ensure_display(void) {
     X.net_wm_name = XInternAtom(X.dpy, "_NET_WM_NAME", False);
     X.utf8 = XInternAtom(X.dpy, "UTF8_STRING", False);
     X.motif_hints = XInternAtom(X.dpy, "_MOTIF_WM_HINTS", False);
+    X.xdnd_aware = XInternAtom(X.dpy, "XdndAware", False);
+    X.xdnd_enter = XInternAtom(X.dpy, "XdndEnter", False);
+    X.xdnd_position = XInternAtom(X.dpy, "XdndPosition", False);
+    X.xdnd_status = XInternAtom(X.dpy, "XdndStatus", False);
+    X.xdnd_leave = XInternAtom(X.dpy, "XdndLeave", False);
+    X.xdnd_drop = XInternAtom(X.dpy, "XdndDrop", False);
+    X.xdnd_finished = XInternAtom(X.dpy, "XdndFinished", False);
+    X.xdnd_selection = XInternAtom(X.dpy, "XdndSelection", False);
+    X.xdnd_copy = XInternAtom(X.dpy, "XdndActionCopy", False);
+    X.xdnd_type_list = XInternAtom(X.dpy, "XdndTypeList", False);
+    X.uri_list = XInternAtom(X.dpy, "text/uri-list", False);
+    X.drop_prop = XInternAtom(X.dpy, "NHAL_DROP", False);
     X.xim = XOpenIM(X.dpy, NULL, NULL, NULL); /* ohne Eingabemethode: XLookupString */
     static const char empty[8] = { 0 };
     const Pixmap pm = XCreateBitmapFromData(X.dpy, DefaultRootWindow(X.dpy), empty, 8, 8);
@@ -225,6 +248,8 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
                            InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &a);
     if (!w->xid) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "XCreateWindow fehlgeschlagen");
     XSetWMProtocols(X.dpy, w->xid, &X.wm_delete, 1);
+    const Atom xdnd_version = 5;
+    XChangeProperty(X.dpy, w->xid, X.xdnd_aware, XA_ATOM, 32, PropModeReplace, (const unsigned char*)&xdnd_version, 1);
     set_title(w, d ? d->title : NULL);
     fixed_size(w, (flags & NHAL_WINDOW_RESIZABLE) != 0);
     if (flags & NHAL_WINDOW_BORDERLESS) {
@@ -249,6 +274,7 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
 static void win_destroy(uint32_t id) {
     x_window* w = find(id);
     if (!w) return;
+    if (X.dnd_window == w->id) X.dnd_window = 0;
     if (w->xic) XDestroyIC(w->xic);
     XDestroyWindow(X.dpy, w->xid);
     XFlush(X.dpy);
@@ -392,6 +418,113 @@ static void mouse_event(x_window* w, nhal_event_type type, float x, float y, int
     nhal_evq_push(&X.q, &e);
 }
 
+/* ── Datei-Drops (XDND) ────────────────────────────────────────────────── */
+
+static void xdnd_reply(Window target, Atom type, long l1, long l2, long l3, long l4, Window self) {
+    XClientMessageEvent m;
+    memset(&m, 0, sizeof m);
+    m.type = ClientMessage;
+    m.display = X.dpy;
+    m.window = target;
+    m.message_type = type;
+    m.format = 32;
+    m.data.l[0] = (long)self;
+    m.data.l[1] = l1;
+    m.data.l[2] = l2;
+    m.data.l[3] = l3;
+    m.data.l[4] = l4;
+    XSendEvent(X.dpy, target, False, NoEventMask, (XEvent*)&m);
+    XFlush(X.dpy);
+}
+
+static bool source_offers_uris(const XClientMessageEvent* c) {
+    if (!(c->data.l[1] & 1)) { /* bis zu drei Typen in der Nachricht */
+        for (int i = 2; i < 5; ++i) {
+            if ((Atom)c->data.l[i] == X.uri_list) return true;
+        }
+        return false;
+    }
+    Atom type;
+    int format;
+    unsigned long n = 0, after = 0;
+    unsigned char* data = NULL;
+    bool found = false;
+    if (XGetWindowProperty(X.dpy, (Window)c->data.l[0], X.xdnd_type_list, 0, 1024, False, XA_ATOM, &type, &format, &n,
+                           &after, &data) == Success && data && format == 32) {
+        for (unsigned long i = 0; i < n && !found; ++i) found = ((Atom*)data)[i] == X.uri_list;
+    }
+    if (data) XFree(data);
+    return found;
+}
+
+static void xdnd_message(x_window* w, const XClientMessageEvent* c) {
+    const Window source = (Window)c->data.l[0];
+    if (c->message_type == X.xdnd_enter) {
+        X.dnd_source = source;
+        X.dnd_version = (long)((unsigned long)c->data.l[1] >> 24);
+        X.dnd_uris = source_offers_uris(c);
+        X.dnd_window = w->id;
+    } else if (c->message_type == X.xdnd_position) {
+        if (source != X.dnd_source) return;
+        const int rx = (int)(((unsigned long)c->data.l[2] >> 16) & 0xFFFFu), ry = (int)((unsigned long)c->data.l[2] & 0xFFFFu);
+        int x = 0, y = 0;
+        Window child;
+        XTranslateCoordinates(X.dpy, DefaultRootWindow(X.dpy), w->xid, rx, ry, &x, &y, &child);
+        X.dnd_x = (float)x;
+        X.dnd_y = (float)y;
+        X.dnd_window = w->id;
+        xdnd_reply(source, X.xdnd_status, X.dnd_uris ? 1L : 0L, 0, 0, X.dnd_uris ? (long)X.xdnd_copy : 0L, w->xid);
+    } else if (c->message_type == X.xdnd_leave) {
+        if (source == X.dnd_source) X.dnd_source = 0;
+    } else if (c->message_type == X.xdnd_drop) {
+        if (source != X.dnd_source) return;
+        if (X.dnd_uris) {
+            /* Antwort kommt als SelectionNotify, dann XdndFinished */
+            XConvertSelection(X.dpy, X.xdnd_selection, X.uri_list, X.drop_prop, w->xid,
+                              X.dnd_version >= 1 ? (Time)c->data.l[2] : CurrentTime);
+            XFlush(X.dpy);
+        } else {
+            if (X.dnd_version >= 2) xdnd_reply(source, X.xdnd_finished, 0, 0, 0, 0, w->xid);
+            X.dnd_source = 0;
+        }
+    }
+}
+
+static void xdnd_selection(x_window* w, const XSelectionEvent* sel) {
+    if (sel->property != X.drop_prop || !X.dnd_source) return;
+    Atom type;
+    int format;
+    unsigned long n = 0, after = 0;
+    unsigned char* data = NULL;
+    bool ok = false;
+    if (XGetWindowProperty(X.dpy, w->xid, X.drop_prop, 0, 1L << 18, True, AnyPropertyType, &type, &format, &n, &after,
+                           &data) == Success && data && format == 8) {
+        static char path[NHAL_EVQ_STR]; /* längere Pfade passen nicht in die Warteschlange */
+        const char* list = (const char*)data;
+        uint32_t count = 0, index = 0;
+        const char* c = list;
+        while (nhal_uri_list_next(&c, list + n, path, sizeof path)) ++count;
+        c = list;
+        while (nhal_uri_list_next(&c, list + n, path, sizeof path)) {
+            nhal_input_event e;
+            memset(&e, 0, sizeof e);
+            e.type = NHAL_EVENT_FILE_DROP;
+            e.window = X.dnd_window ? X.dnd_window : w->id;
+            e.time = now_seconds();
+            e.drop.path = path;
+            e.drop.x = X.dnd_x;
+            e.drop.y = X.dnd_y;
+            e.drop.index = index++;
+            e.drop.count = count;
+            nhal_evq_push(&X.q, &e); /* die Warteschlange kopiert den Pfad */
+        }
+        ok = count > 0;
+    }
+    if (data) XFree(data);
+    if (X.dnd_version >= 2) xdnd_reply(X.dnd_source, X.xdnd_finished, ok ? 1L : 0L, ok ? (long)X.xdnd_copy : 0L, 0, 0, w->xid);
+    X.dnd_source = 0;
+}
+
 static void handle(XEvent* ev) {
     if (XFilterEvent(ev, None)) return; /* Eingabemethode hat es verbraucht */
     x_window* w = find_x(ev->xany.window);
@@ -465,7 +598,9 @@ static void handle(XEvent* ev) {
         nhal_evq_push(&X.q, &e);
         break;
     }
+    case SelectionNotify: xdnd_selection(w, &ev->xselection); break;
     case ClientMessage:
+        xdnd_message(w, &ev->xclient);
         if (ev->xclient.message_type == X.wm_protocols && (Atom)ev->xclient.data.l[0] == X.wm_delete) {
             nhal_input_event e;
             memset(&e, 0, sizeof e);
