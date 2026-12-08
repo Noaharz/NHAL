@@ -53,6 +53,19 @@ def fnv1a32(text: str) -> int:
     return h
 
 
+def _older(sdata: dict, version: int, where: str, errors: list[str]) -> int:
+    """Wert von 'older': Zahl älterer Versionen, die das Backend noch anbietet
+    (in nhal_older_<feature>[k] die Tabelle von Version version - 1 - k)."""
+    value = sdata.get("older", 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        errors.append(f"{where}: 'older' muss eine Zahl ab 0 sein")
+        return 0
+    if value >= version:
+        errors.append(f"{where}: 'older' = {value}, aber es gibt nur {version - 1} ältere Version(en)")
+        return 0
+    return value
+
+
 @dataclass
 class Support:
     policy: str
@@ -61,6 +74,7 @@ class Support:
     js_libraries: list[str] = field(default_factory=list)  # nur Web: --js-library
     note: str = ""
     base: str = "${NHAL_ROOT}"  # Wurzel der Quellen; ein Overlay setzt seinen absoluten Pfad
+    older: int = 0  # ältere Versionen, die das Backend zusätzlich anbietet (nhal_older_<feature>)
 
 
 @dataclass
@@ -214,8 +228,11 @@ def load_catalog(root: Path) -> Catalog:
                 link=_str_list(sdata.get("link"), where + " link", errors),
                 js_libraries=_str_list(sdata.get("js_libraries"), where + " js_libraries", errors),
                 note=str(sdata.get("note", "")),
+                older=_older(sdata, version, where, errors),
             )
             implemented = policy in ("native", "emulated")
+            if sup.older and not implemented:
+                errors.append(f"{where}: 'older' gibt es nur bei native oder emulated")
             if status != "draft" and implemented and not sup.sources:
                 errors.append(f"{where}: '{policy}' braucht 'sources'")
             if not implemented and (sup.sources or sup.link or sup.js_libraries):
@@ -339,6 +356,7 @@ def apply_overlay(cat: Catalog, overlay: Path) -> None:
                 link=_str_list(sdata.get("link"), where + " link", errors),
                 note=str(sdata.get("note", current.note)),
                 base=base,
+                older=_older(sdata, feature.version, where, errors),
             )
     if errors:
         raise CatalogError(errors)
@@ -651,6 +669,8 @@ def render_registry_c(cat: Catalog, sel: Selection) -> str:
     ]
     for f in sel.order:
         out.append(f"extern const nhal_feature_impl nhal_impl_{f.symbol};")
+        if f.platforms[sel.platform.id].older:
+            out.append(f"extern const void* const nhal_older_{f.symbol}[];")
     out.append("")
     for f in sel.order:
         if f.requires:
@@ -661,12 +681,13 @@ def render_registry_c(cat: Catalog, sel: Selection) -> str:
         sup = f.platforms[sel.platform.id]
         level = "NHAL_SUPPORT_NATIVE" if sup.policy == "native" else "NHAL_SUPPORT_EMULATED"
         deps = f"deps_{f.symbol}, {len(f.requires)}u" if f.requires else "NULL, 0u"
+        older = f"nhal_older_{f.symbol}, {sup.older}u" if sup.older else "NULL, 0u"
         out.append(
             f"    {{ NHAL_FEATURE_{f.macro}, {_c_str(f.id)}, {f.version}u, {level}, "
-            f"&nhal_impl_{f.symbol}, {deps} }},"
+            f"&nhal_impl_{f.symbol}, {deps}, {older} }},"
         )
     if not sel.order:
-        out.append("    { NHAL_FEATURE_NONE, \"\", 0u, NHAL_SUPPORT_NONE, NULL, NULL, 0u } /* Platzhalter */")
+        out.append("    { NHAL_FEATURE_NONE, \"\", 0u, NHAL_SUPPORT_NONE, NULL, NULL, 0u, NULL, 0u } /* Platzhalter */")
     out += ["};", f"const size_t nhal_registry_count = {len(sel.order)}u;", ""]
 
     out.append("const nhal_catalog_entry nhal_catalog[] = {")

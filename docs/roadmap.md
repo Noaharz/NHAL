@@ -154,7 +154,7 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
 
 ## Offene Designfragen
 
-- **Wayland, zweite Stufe:** ✅ eigenes Backend (xdg-shell, xkbcommon,
+- ✅ **Wayland, zweite Stufe:** eigenes Backend (xdg-shell, xkbcommon,
   xdg-decoration, HiDPI), ✅ Datei-Drops (wl_data_device, text/uri-list) und
   Touch (wl_touch), ✅ Eingabemethoden über text-input-v3 (fertiger Text und
   Komposition), ✅ Stift über tablet-v2 (Druck, Neigung, Radierer, Tasten;
@@ -166,5 +166,7 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
   Direkt deklarierte Funktionen ohne Zeiger bräuchten feste Symbolnamen in
   allen Backends.
-- **Mehrere Versionen gleichzeitig:** Ein Backend bietet `_v1` und `_v2` an,
-  damit Apps schrittweise umsteigen können.
+- ✅ **Mehrere Versionen gleichzeitig:** Ein Backend bietet neben der aktuellen
+  Tabelle ältere an (Katalog `older = N`, Symbol `nhal_older_<feature>`),
+  `nhal_init` akzeptiert sie im Manifest und `nhal_get` liefert jede davon;
+  `nhal_feature_impl` bleibt unverändert (siehe docs/catalog.md).

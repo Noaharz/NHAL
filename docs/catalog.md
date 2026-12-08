@@ -15,6 +15,7 @@ policy = "native"              # native | emulated | planned | reject | external
 sources = ["backends/posix/time/monotonic.c"]
 link = []                      # Bibliotheken/Frameworks, z. B. ["-framework Metal"]
 js_libraries = []              # nur web: JS-Bibliotheken (--js-library), Pfade wie sources
+older = 0                      # ältere Versionen, die das Backend zusätzlich anbietet
 note = "CLOCK_UPTIME_RAW, pausiert im Ruhezustand"
 
 [platforms.xernel]
@@ -30,6 +31,7 @@ note = "Xernel-Backend folgt"
 - Ein nicht-Entwurf hängt nicht von einem Entwurf ab.
 - `native`/`emulated` haben `sources` (außer bei Entwürfen), und die Dateien existieren.
 - `planned`/`reject`/`external` haben keine `sources`/`link`/`js_libraries`.
+- `older` ist eine Zahl von 0 bis `version - 1`, nur bei `native`/`emulated`.
 - `js_libraries` gibt es nur für `web`. Dorthin gehört JS-Code, der für `EM_JS` zu
   groß ist (C-Compiler begrenzen String-Literale, `-Wpedantic` auf 4095 Zeichen).
 - Ein nicht-Entwurf hat seinen Header `include/nhal/features/<gruppe>/<name>.h`.
@@ -121,3 +123,20 @@ kommt in den Include-Pfad der Backends. Geprüft wird:
 2. `catalog/<gruppe>/<name>.toml` mit `status = "draft"` anlegen.
 3. Header und Implementierungen schreiben, dann den Status auf `experimental` setzen.
 4. `python3 tools/nhalgen/nhalgen.py matrix` ausführen, damit die Matrix aktuell ist.
+
+## Neue Version eines Features (mehrere Versionen gleichzeitig)
+
+Ändert sich die Funktionstabelle inkompatibel, steigt `version`. Damit Apps
+schrittweise umsteigen können, darf ein Backend die alten Tabellen weiter
+anbieten:
+
+1. Den alten Typ (`nhal_<feature>_v1`) und seinen Getter im Header behalten,
+   den neuen (`_v2`) dazuschreiben; `version = 2` im Katalog.
+2. Im Backend die neue Tabelle in `nhal_impl_<feature>` eintragen und die alten
+   in `const void* const nhal_older_<feature>[N]` – Eintrag `k` ist Version
+   `version - 1 - k`, `NULL` heißt: nicht mehr angeboten.
+3. Im Katalog bei dieser Plattform `older = N` setzen.
+
+Eine App darf dann `v1` und `v2` im Manifest anfordern und mit `nhal_get` beide
+Tabellen holen; `init` und `shutdown` laufen einmal für alle Versionen.
+Backends ohne `older` bleiben, wie sie sind (siehe `tests/core/versions_test.c`).

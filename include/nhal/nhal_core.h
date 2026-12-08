@@ -78,7 +78,8 @@ typedef enum nhal_need {
 
 typedef struct nhal_request {
     nhal_feature_id feature;
-    uint32_t version; /* Version der Funktionstabelle, muss exakt passen */
+    uint32_t version; /* Version der Funktionstabelle: die aktuelle oder eine
+                         ältere, die das Backend noch anbietet */
     nhal_need need;
 } nhal_request;
 
@@ -110,7 +111,9 @@ void nhal_shutdown(nhal_context* ctx);
 
 /* Funktionstabelle eines aktiven Features, sonst NULL. Einmal holen, dann
  * behalten. Die Feature-Header bieten typisierte Varianten
- * (z. B. nhal_get_time_monotonic_v1). */
+ * (z. B. nhal_get_time_monotonic_v1). Bietet das Backend neben der
+ * aktuellen auch ältere Versionen an, liefert nhal_get jede davon; Teile
+ * einer App können so noch v1 nutzen, während andere schon v2 nehmen. */
 const void* nhal_get(const nhal_context* ctx, nhal_feature_id feature, uint32_t version);
 
 /* ── Fähigkeiten ────────────────────────────────────────────────────────── */

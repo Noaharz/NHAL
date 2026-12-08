@@ -142,6 +142,38 @@ class NhalgenTest(unittest.TestCase):
         self.assertIn("#define NHAL_STATIC_B_TOP ((const nhal_b_top_v1*)nhal_impl_b_top.table)", static)
         self.assertIn("backends/desk/a_base.c", sources)
 
+    def _versioned(self, older):
+        self.cat.write("backends/x/v.c", "/* leer */\n")
+        self.cat.write("include/nhal/features/a/ver.h", "/* leer */\n")
+        self.cat.write("catalog/a/ver.toml", f"""
+            id = "a.ver"
+            version = 3
+            status = "stable"
+            summary = "Test"
+            requires = []
+
+            [platforms.desk]
+            policy = "native"
+            sources = ["backends/x/v.c"]
+            older = {older}
+            """)
+
+    def test_older_versions_reach_registry(self):
+        self._versioned(2)
+        cat = self.cat.load()
+        sel = nhalgen.resolve(cat, "desk", ["a.ver"], [])
+        out = self.cat.root / "out"
+        nhalgen.generate(cat, sel, out)
+        registry = (out / "src/nhal_registry.c").read_text(encoding="utf-8")
+        self.assertIn("extern const void* const nhal_older_a_ver[];", registry)
+        self.assertIn("&nhal_impl_a_ver, NULL, 0u, nhal_older_a_ver, 2u }", registry)
+
+    def test_older_versions_checked(self):
+        for bad in ("3", "-1", "true", '"1"'):
+            self._versioned(bad)
+            with self.assertRaises(nhalgen.CatalogError):
+                self.cat.load()
+
     def _js_feature(self, pid):
         self.cat.write("catalog/platforms.toml", PLATFORMS + '\n[web]\nname = "Web"\n')
         self.cat.write("backends/x/a.c", "/* leer */\n")

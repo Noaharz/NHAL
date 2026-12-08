@@ -46,6 +46,13 @@ typedef struct nhal_registry_entry {
     const nhal_feature_impl* impl;
     const uint16_t* deps; /* Indizes in nhal_registry, stehen immer davor */
     uint16_t dep_count;
+    /* Ältere Versionen, die das Backend zusätzlich anbietet (Katalog:
+     * older = N): older[k] ist die Funktionstabelle von Version
+     * version - 1 - k, NULL = nicht mehr angeboten. Das Backend definiert
+     * dafür const void* const nhal_older_<gruppe>_<name>[N]. Alle Versionen
+     * teilen sich init und shutdown. */
+    const void* const* older;
+    uint16_t older_count;
 } nhal_registry_entry;
 
 typedef struct nhal_catalog_entry {

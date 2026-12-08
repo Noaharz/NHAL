@@ -42,6 +42,16 @@ static size_t registry_index(nhal_feature_id id) {
     return NPOS;
 }
 
+/* Tabelle für eine Version: die aktuelle oder eine ältere aus e->older. */
+static const void* table_for(const nhal_registry_entry* e, uint32_t version) {
+    const nhal_feature_impl* m = e->impl;
+    if (!m || !m->table || m->version != e->version) return NULL;
+    if (version == e->version) return m->table;
+    if (version == 0u || version > e->version) return NULL;
+    const uint32_t k = e->version - 1u - version;
+    return e->older && k < e->older_count ? e->older[k] : NULL;
+}
+
 static const nhal_catalog_entry* catalog_entry(nhal_feature_id id) {
     for (size_t i = 0; i < nhal_catalog_count; ++i) {
         if (nhal_catalog[i].id == id) return &nhal_catalog[i];
@@ -152,9 +162,9 @@ nhal_status nhal_init(const nhal_init_info* info, nhal_context** out) {
             }
             continue;
         }
-        if (nhal_registry[i].version != req->version) {
+        if (nhal_registry[i].version != req->version && !table_for(&nhal_registry[i], req->version)) {
             nhal_status s = make_status(NHAL_ERR_UNSUPPORTED, req->feature,
-                                        "Build enthält eine andere Version dieses Features");
+                                        "Build enthält diese Version des Features nicht");
             if (required) return fail(ctx, s);
             ctx->slots[i].status = s;
             continue;
@@ -217,8 +227,8 @@ void nhal_shutdown(nhal_context* ctx) {
 const void* nhal_get(const nhal_context* ctx, nhal_feature_id feature, uint32_t version) {
     if (!ctx) return NULL;
     const size_t i = registry_index(feature);
-    if (i == NPOS || !ctx->slots[i].active || nhal_registry[i].version != version) return NULL;
-    return nhal_registry[i].impl->table;
+    if (i == NPOS || !ctx->slots[i].active) return NULL;
+    return table_for(&nhal_registry[i], version);
 }
 
 static void fill_info(const nhal_context* ctx, size_t i, nhal_feature_info* info) {
