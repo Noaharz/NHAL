@@ -2498,6 +2498,15 @@ static uint32_t ucd_joining(uint32_t u) {
     return UCD_JT_U;
 }
 
+/* Schriften, die von rechts nach links laufen (wie hb_script_get_horizontal_direction). */
+static bool rtl_script(uint32_t script) {
+    static const char k[] = "arabhebrsyrcthaanko sampmandmaniphlpadlmrohgsogdsogochrselymouygyezimendkhar"
+                            "armiphnxavstprtiphlisarbnarbnbatpalmhatrlydiorkhhungcprtlydi";
+    for (size_t i = 0; i + 4u <= sizeof k - 1u; i += 4u)
+        if (script == TAG(k[i], k[i + 1u], k[i + 2u], k[i + 3u])) return true;
+    return false;
+}
+
 static bool joining_script(uint32_t script) {
     static const uint32_t k[] = { TAG('a', 'r', 'a', 'b'), TAG('s', 'y', 'r', 'c'), TAG('m', 'o', 'n', 'g'),
                                   TAG('n', 'k', 'o', ' '), TAG('p', 'h', 'a', 'g'), TAG('m', 'a', 'n', 'd'),
@@ -2648,7 +2657,51 @@ typedef struct norm_buf {
     bool overflow;
     bool indic; /* indische Schriften: immer zerlegen, Ausnahmen wie HarfBuzz */
     const uint32_t* clmap; /* Cluster je Eingabezeichen (NULL = Index) */
+    uint8_t* cc; /* Verbindungsschriften: Klasse je Zeichen (MCM umnummeriert), sonst NULL */
 } norm_buf;
+
+/* Marks, die die Form des Buchstabens ändern (Modifier Combining Marks):
+ * HarfBuzz stellt sie im arabischen Shaper an den Anfang der Mark-Folge. */
+static bool is_mcm(uint32_t u) {
+    static const uint16_t k[14] = { 0x0654, 0x0655, 0x0658, 0x06DC, 0x06E3, 0x06E7, 0x06E8,
+                                    0x08CA, 0x08CB, 0x08CD, 0x08CE, 0x08CF, 0x08D3, 0x08F3 };
+    for (uint32_t i = 0; i < 14u; ++i)
+        if (u == k[i]) return true;
+    return false;
+}
+
+/* MCM mit Klasse 220 bzw. 230 nach vorn (Folge [start, end) ist sortiert);
+ * neue Klasse 22 bzw. 26 wie HarfBuzz, damit das Zusammensetzen passt. */
+static void reorder_mcm(norm_buf* o, uint32_t start, uint32_t end) {
+    uint32_t i = start;
+    for (uint32_t cc = 220; cc <= 230u; cc += 10u) {
+        while (i < end && o->cc[i] < cc) ++i;
+        if (i == end) break;
+        if (o->cc[i] > cc) continue;
+        uint32_t j = i;
+        while (j < end && o->cc[j] == cc && is_mcm(o->u[j])) ++j;
+        if (i == j) continue;
+        if (o->cl) { /* Cluster zusammenlegen */
+            uint32_t m = o->cl[start];
+            for (uint32_t k = start; k < j; ++k) m = o->cl[k] < m ? o->cl[k] : m;
+            for (uint32_t k = start; k < j; ++k) o->cl[k] = m;
+        }
+        uint32_t tu[32], tc[32];
+        const uint32_t len = j - i;
+        memcpy(tu, o->u + i, len * sizeof *tu);
+        if (o->cl) memcpy(tc, o->cl + i, len * sizeof *tc);
+        memmove(o->u + start + len, o->u + start, (i - start) * sizeof *o->u);
+        memmove(o->cc + start + len, o->cc + start, i - start);
+        if (o->cl) memmove(o->cl + start + len, o->cl + start, (i - start) * sizeof *o->cl);
+        memcpy(o->u + start, tu, len * sizeof *tu);
+        if (o->cl) memcpy(o->cl + start, tc, len * sizeof *tc);
+        for (uint32_t k = start; k < start + len; ++k) o->cc[k] = cc == 220u ? 22u : 26u;
+        start += len; /* die nächste Klasse kommt dahinter */
+        i = j;
+    }
+}
+
+static uint32_t norm_cc(const norm_buf* o, uint32_t k) { return o->cc ? o->cc[k] : norm_ccc(o->u[k]); }
 
 static bool norm_decomp(const norm_buf* o, uint32_t ab, uint32_t* a, uint32_t* b) {
     if (o->indic && (ab == 0x0931u || ab == 0x09DCu || ab == 0x09DDu || ab == 0x0B94u)) return false;
@@ -2719,6 +2772,8 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
         i = end;
     }
     if (o->overflow) return;
+    if (o->cc)
+        for (uint32_t i = 0; i < o->n; ++i) o->cc[i] = (uint8_t)norm_ccc(o->u[i]);
     /* Marks nach Kombinationsklasse ordnen (stabil, höchstens 32 am Stück). */
     for (uint32_t i = 0; i < o->n; ++i) {
         if (!norm_ccc(o->u[i])) continue;
@@ -2732,11 +2787,13 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
                 for (; j > i && norm_ccc(o->u[j - 1u]) > c; --j) {
                     o->u[j] = o->u[j - 1u];
                     if (o->cl) o->cl[j] = o->cl[j - 1u];
+                    if (o->cc) o->cc[j] = o->cc[j - 1u];
                 }
                 if (j != k) {
                     moved = true;
                     o->u[j] = u;
                     if (o->cl) o->cl[j] = cl;
+                    if (o->cc) o->cc[j] = (uint8_t)c;
                 }
             }
             if (moved && o->cl) { /* umgestellte Marks teilen sich den kleinsten Cluster */
@@ -2744,6 +2801,7 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
                 for (uint32_t k = i; k < end; ++k) m = o->cl[k] < m ? o->cl[k] : m;
                 for (uint32_t k = i; k < end; ++k) o->cl[k] = m;
             }
+            if (o->cc) reorder_mcm(o, i, end);
         }
         i = end;
     }
@@ -2754,7 +2812,7 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
         const uint32_t u = o->u[i];
         uint32_t c;
         if (ucd_is_mark(u) &&
-            (starter == out - 1u || norm_ccc(o->u[out - 1u]) < norm_ccc(u)) && norm_comp(o, o->u[starter], u, &c) &&
+            (starter == out - 1u || norm_cc(o, out - 1u) < norm_cc(o, i)) && norm_comp(o, o->u[starter], u, &c) &&
             has_glyph(f, c)) {
             o->u[starter] = c;
             if (o->cl) {
@@ -2766,8 +2824,9 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
         }
         o->u[out] = u;
         if (o->cl) o->cl[out] = o->cl[i];
+        if (o->cc) o->cc[out] = o->cc[i];
         ++out;
-        if (!norm_ccc(u)) starter = out - 1u;
+        if (!norm_cc(o, out - 1u)) starter = out - 1u;
     }
     o->n = out;
 }
@@ -3600,7 +3659,8 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             const uint32_t r = vowel_rule(cps, count, i);
             if (r) extra += 1u, i += r - 2u;
         }
-        const size_t bytes = ((size_t)count + extra) * 2u * sizeof(uint32_t);
+        const size_t words = ((size_t)count + extra) * 2u;
+        const size_t bytes = words * sizeof(uint32_t) + (mode == MODE_JOIN ? capacity : 0u);
         uint32_t* tmp = (uint32_t*)g_alloc->alloc(g_alloc->user, bytes, _Alignof(uint32_t));
         if (!tmp) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "kein Speicher für shape");
         uint32_t* map = tmp + count + extra;
@@ -3621,7 +3681,8 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             }
             if (r) tmp[n] = 0x25CCu, map[n++] = ucd_is_mark(cps[i]) ? grapheme : i; /* Cluster des Folgezeichens */
         }
-        norm_buf o = { glyphs, clusters, 0, capacity, false, mode == MODE_INDIC, map };
+        norm_buf o = { glyphs, clusters, 0, capacity, false, mode == MODE_INDIC, map,
+                       mode == MODE_JOIN ? (uint8_t*)(tmp + words) : NULL };
         normalize(f, tmp, n, &o);
         g_alloc->free(g_alloc->user, tmp, bytes);
         if (o.overflow) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity reicht für die Zerlegung nicht");
@@ -3690,14 +3751,42 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         }
     }
     if (aux) {
+        /* Unsichtbare entfernen; ihr Cluster geht wie bei HarfBuzz an den
+         * Nachbarn (gerechnet in Laufrichtung, bei RTL also umgedreht). */
+        const bool rtl = rtl_script(script);
+        if (rtl) greverse(&s, 0, s.n);
         uint32_t out = 0;
         for (uint32_t k = 0; k < s.n; ++k) {
-            if ((aux[k].props & GP_IGNORABLE) && !(aux[k].props & GP_SUBST)) continue;
+            if ((aux[k].props & GP_IGNORABLE) && !(aux[k].props & GP_SUBST)) {
+                if (!clusters) continue;
+                const uint32_t c = clusters[k];
+                if ((k + 1u < s.n && clusters[k + 1u] == c) || (out && clusters[out - 1u] == c)) continue;
+                if (out) { /* nach hinten zusammenlegen */
+                    const uint32_t old = clusters[out - 1u];
+                    if (c < old)
+                        for (uint32_t i = out; i && clusters[i - 1u] == old; --i) clusters[i - 1u] = c;
+                } else if (k + 1u < s.n) { /* nach vorn zusammenlegen */
+                    const uint32_t m = c < clusters[k + 1u] ? c : clusters[k + 1u];
+                    uint32_t e = k + 2u;
+                    if (m != clusters[e - 1u])
+                        while (e < s.n && clusters[e - 1u] == clusters[e]) ++e;
+                    for (uint32_t i = k + 1u; i < e; ++i) clusters[i] = m;
+                }
+                continue;
+            }
             glyphs[out] = glyphs[k];
             if (clusters) clusters[out] = clusters[k];
             ++out;
         }
         s.n = out;
+        for (uint32_t a = 0, b = out; rtl && a + 1u < b; ++a, --b) {
+            const uint32_t g = glyphs[a];
+            glyphs[a] = glyphs[b - 1u], glyphs[b - 1u] = g;
+            if (clusters) {
+                const uint32_t c = clusters[a];
+                clusters[a] = clusters[b - 1u], clusters[b - 1u] = c;
+            }
+        }
         g_alloc->free(g_alloc->user, aux, aux_bytes);
     }
     *glyph_count = s.n;

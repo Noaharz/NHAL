@@ -46,8 +46,10 @@
  * fin2, fin3, medi, med2, init) kommen aus der Verbindungsart (Joining_Type)
  * wie bei HarfBuzz – Vokalzeichen sind durchsichtig, ZWJ und Tatweel
  * verbinden, ZWNJ trennt – und jedes Form-Feature wirkt nur auf Glyphen
- * dieser Form. Reihenfolge der Features dann: ccmp/locl, die Formen einzeln,
- * rlig, rclt/calt, dann der Rest (clig, liga, mset). Die Formen-Features
+ * dieser Form; Marks, die den Buchstaben verändern (MCM wie Hamza U+0654),
+ * kommen wie bei HarfBuzz an den Anfang ihrer Mark-Folge. Reihenfolge der
+ * Features dann: ccmp/locl, die Formen einzeln, rlig, rclt/calt, dann der
+ * Rest (clig, liga, mset). Die Formen-Features
  * gelten immer, auch wenn desc.features eine eigene Liste nennt. Ausgabe
  * bleibt in logischer Reihenfolge; Bidi und Spiegelung (Klammern) macht der
  * Aufrufer.
@@ -62,13 +64,14 @@
  * Vokal aussehen. Das neue Schema ('dev2' …) hat Vorrang, sonst gilt das
  * alte ('deva' …) mit seinen Abweichungen.
  * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
- * üblich), Ersatzformen für Schriften ohne GSUB-Formen, Umordnung von Marks
- * wie U+0654 (MCM), Südostasiatisch (Khmer, Myanmar, USE), 'morx'.
+ * üblich), Ersatzformen für Schriften ohne GSUB-Formen, Südostasiatisch
+ * (Khmer, Myanmar, USE), 'morx'.
  * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
  * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,
  * ZWJ + Piktogramm und Tags zum Cluster des Zeichens davor, und Ligaturen
  * sowie Umordnungen legen Cluster zusammen (das kleinste gilt, die Folge
- * bleibt monoton). Positionen kommen weiter aus glyph_info() und kerning().
+ * bleibt monoton); der Cluster eines entfernten unsichtbaren Zeichens geht
+ * an den Nachbarn in Schreibrichtung. Positionen kommen weiter aus glyph_info() und kerning().
  *
  * Variationen (neu, hinten an der Tabelle): axes() nennt die Achsen aus
  * 'fvar' (z. B. 'wght' 100–900), set_variation() wählt Werte in Nutzer-

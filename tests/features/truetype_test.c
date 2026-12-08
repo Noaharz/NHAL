@@ -480,9 +480,11 @@ static size_t build(int kind) {
     /* FONT_NORM: A → 1, Á (U+00C1) → 3, kombinierender Akut U+0301 → 2 */
     static const uint16_t ends_norm[4] = { 65, 0xC1, 0x301, 0xFFFF },
                           deltas_norm[4] = { (uint16_t)(1 - 65), (uint16_t)(3 - 0xC1), (uint16_t)(2 - 0x301), 1 };
-    /* FONT_JOIN: Alef (U+0627) → 2, Beh (U+0628) → 1, Tatweel (U+0640) → 3 */
-    static const uint16_t ends_join[4] = { 0x627, 0x628, 0x640, 0xFFFF },
-                          deltas_join[4] = { (uint16_t)(2 - 0x627), (uint16_t)(1 - 0x628), (uint16_t)(3 - 0x640), 1 };
+    /* FONT_JOIN: Alef (U+0627) → 2, Beh (U+0628) → 1, Tatweel (U+0640) → 3, Kasra (U+0650) → 4,
+     * Hamza oben (U+0654) → 5 */
+    static const uint16_t ends_join[6] = { 0x627, 0x628, 0x640, 0x650, 0x654, 0xFFFF },
+                          deltas_join[6] = { (uint16_t)(2 - 0x627), (uint16_t)(1 - 0x628), (uint16_t)(3 - 0x640),
+                                             (uint16_t)(4 - 0x650), (uint16_t)(5 - 0x654), 1 };
     /* FONT_INDIC: Ka 1, Ra 2, Ssa 3, Matra i 4, Virama 5, Dotted Circle 6, A 7, Candra e 8 */
     static const uint16_t ends_indic[9] = { 0x905, 0x915, 0x930, 0x937, 0x93F, 0x945, 0x94D, 0x25CC, 0xFFFF },
                           deltas_indic[9] = { (uint16_t)(7 - 0x905), (uint16_t)(1 - 0x915), (uint16_t)(2 - 0x930),
@@ -493,7 +495,7 @@ static size_t build(int kind) {
     const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join
                              : indic                ? deltas_indic
                                                     : deltas_std;
-    const int nseg = indic ? 9 : 4;
+    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : 4;
     w16(s, 4), w16(s + 2, 16 + 8 * (uint32_t)nseg), w16(s + 6, 2 * (uint32_t)nseg);
     for (int i = 0; i < nseg; ++i) {
         w16(s + 14 + 2 * (size_t)i, ends[i]);
@@ -594,7 +596,7 @@ static size_t build(int kind) {
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
-    const int nglyphs = indic ? 16 : 4; /* indisch: Glyphen 4 … 15 leer */
+    const int nglyphs = indic || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
     if (!cff) { /* loca (lang) */
         table* tl = &t[nt++];
         tl->tag = "loca", tl->at = p, tl->len = 4 * ((size_t)nglyphs + 1);
@@ -926,13 +928,17 @@ static void joining(void) {
     CHECK(shaped_in(f, arab, ba, 2, g13_21, c01, 2));           /* Alef verbindet nach rechts */
     CHECK(shaped_in(f, arab, ab, 2, g20_10, c01, 2));           /* aber nicht nach links */
     CHECK(shaped_in(f, arab, bzwj, 2, g13, c0, 1));             /* ZWJ verbindet und fällt weg */
-    CHECK(shaped_in(f, arab, bzwnjb, 3, g10_10, c02, 2));       /* ZWNJ trennt */
+    CHECK(shaped_in(f, arab, bzwnjb, 3, g10_10, c01, 2));       /* ZWNJ trennt, sein Cluster geht an den Beh danach */
     CHECK(shaped_in(f, arab, btat, 2, g13_3, c01, 2));          /* Tatweel verbindet (keine fina-Glyphe) */
     CHECK(shaped_in(f, arab, bfathab, 3, g13_0_11, c002, 3));   /* Vokalzeichen ist durchsichtig, gehört zum Beh */
     CHECK(shaped_in(f, arab, bspb, 3, g10_0_10, c012, 3));      /* Leerzeichen trennt */
     CHECK(shaped_in(f, 0, b2, 2, g1_1, c01, 2));                /* ohne Skript 'arab': keine Formen */
+    /* MCM: Hamza oben (Klasse 230) kommt vor die Kasra (Klasse 32) */
+    static const uint32_t bkh[3] = { 0x628, 0x650, 0x654 }, g10_5_4[3] = { 10, 5, 4 }, g1_4_5[3] = { 1, 4, 5 };
+    CHECK(shaped_in(f, arab, bkh, 3, g10_5_4, c0, 3));
+    CHECK(shaped_in(f, 0, bkh, 3, g1_4_5, c0, 3)); /* ohne 'arab': nach Klasse geordnet */
     T->destroy(f);
-    printf("truetype_test: Verbindungsformen – isol, init, medi, fina, Alef, ZWJ, ZWNJ, Tatweel, Vokalzeichen\n");
+    printf("truetype_test: Verbindungsformen – isol, init, medi, fina, Alef, ZWJ, ZWNJ, Tatweel, Vokalzeichen, MCM\n");
 }
 
 /* Indisch (Devanagari, neues Schema 'dev2'): Silben, linke Matra, Reph,

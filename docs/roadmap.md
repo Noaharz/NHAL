@@ -90,8 +90,10 @@
    Feature-Stufen wie HarfBuzz, altes und neues Schema, Dotted Circle,
    Vokal-Einschränkungen) und Graphem-Cluster wie HarfBuzz; bei 39 Schriften
    und 123 Texten Glyph für Glyph und Cluster für Cluster gleich. Offen:
-   Südostasiatisch (Khmer, Myanmar, USE), Ersatzformen ohne GSUB,
-   MCM-Umordnung.
+   Südostasiatisch (Khmer, Myanmar, USE), Ersatzformen ohne GSUB. ✅
+   MCM-Umordnung (Hamza & Co. an den Anfang der Mark-Folge) und Cluster
+   beim Entfernen unsichtbarer Zeichen wie HarfBuzz; Arabisch & Co. bei 22
+   Schriften Glyph für Glyph und Cluster für Cluster gleich.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
