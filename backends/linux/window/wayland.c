@@ -25,7 +25,12 @@
  *     Compositor); sie kommt aus poll_events/wait_events.
  *   - HiDPI: Mit HIGH_DPI gilt der größte Skalierungsfaktor der Ausgaben, auf
  *     denen das Fenster liegt (ganzzahlig); Pixel = Punkte × scale.
- * Noch nicht: Datei-Drops, Touch, Stift, Eingabemethoden (text-input).
+ *   - Datei-Drops über wl_data_device (text/uri-list, nur lokale Dateien);
+ *     NHAL liest die Liste beim Ablegen und wartet dafür höchstens eine
+ *     Sekunde auf das Quellprogramm.
+ *   - Touch über wl_touch: id ist die Finger-Nummer des Compositors,
+ *     pressure immer 1.
+ * Noch nicht: Stift, Eingabemethoden (text-input).
  * Threads: alle Aufrufe aus einem Thread.
  */
 #define _GNU_SOURCE
@@ -33,9 +38,11 @@
 #include "linux/window/backends.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
+#include "common/window/uri_list.h"
 
 #include <linux/input-event-codes.h>
 #include <poll.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +55,8 @@
 
 #define MAX_WINDOWS 16u
 #define MAX_OUTPUTS 8u
+#define MAX_TOUCHES 16u
+#define MAX_DROP_BYTES (1u << 20)
 
 /* ── xdg-shell / xdg-decoration (Version 1) ───────────────────────────── */
 
@@ -190,6 +199,21 @@ static struct {
     struct wl_shm* shm;
     struct wl_pointer* pointer;
     struct wl_keyboard* kbd;
+    struct wl_touch* touch;
+    struct {
+        int32_t id;
+        uint32_t window; /* 0 = frei */
+        float x, y;
+    } fingers[MAX_TOUCHES];
+    struct wl_data_device_manager* ddm;
+    struct wl_data_device* ddev;
+    struct wl_data_offer* new_offer; /* zuletzt angekündigt, mit new_uris */
+    bool new_uris;
+    struct wl_data_offer* dnd_offer;
+    bool dnd_uris;
+    uint32_t dnd_window;
+    float dnd_x, dnd_y;
+    struct wl_data_offer* sel_offer;
     struct {
         struct wl_output* o;
         uint32_t name;
@@ -603,6 +627,182 @@ static const struct wl_keyboard_listener keyboard_listener = { .keymap = kbd_key
                                                                .key = kbd_key, .modifiers = kbd_modifiers,
                                                                .repeat_info = kbd_repeat };
 
+/* ── Touch ─────────────────────────────────────────────────────────────── */
+
+static void touch_event(uint32_t window, int32_t id, nhal_pointer_phase phase, float x, float y) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_TOUCH;
+    e.window = window;
+    e.time = now_seconds();
+    e.touch = (nhal_touch_event){ (uint64_t)(uint32_t)id, phase, x, y, 1.0f };
+    nhal_evq_push(&L.q, &e);
+}
+static int finger(int32_t id) {
+    for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
+        if (L.fingers[i].window && L.fingers[i].id == id) return (int)i;
+    }
+    return -1;
+}
+static void touch_down(void* d, struct wl_touch* t, uint32_t serial, uint32_t time, struct wl_surface* s, int32_t id,
+                       wl_fixed_t x, wl_fixed_t y) {
+    (void)d, (void)t, (void)serial, (void)time;
+    const w_window* w = find_surface(s);
+    if (!w || finger(id) >= 0) return;
+    for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
+        if (L.fingers[i].window) continue;
+        L.fingers[i].id = id;
+        L.fingers[i].window = w->id;
+        L.fingers[i].x = (float)wl_fixed_to_double(x);
+        L.fingers[i].y = (float)wl_fixed_to_double(y);
+        touch_event(w->id, id, NHAL_POINTER_DOWN, L.fingers[i].x, L.fingers[i].y);
+        return;
+    }
+}
+static void touch_up(void* d, struct wl_touch* t, uint32_t serial, uint32_t time, int32_t id) {
+    (void)d, (void)t, (void)serial, (void)time;
+    const int i = finger(id);
+    if (i < 0) return;
+    touch_event(L.fingers[i].window, id, NHAL_POINTER_UP, L.fingers[i].x, L.fingers[i].y);
+    L.fingers[i].window = 0;
+}
+static void touch_motion(void* d, struct wl_touch* t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    (void)d, (void)t, (void)time;
+    const int i = finger(id);
+    if (i < 0) return;
+    L.fingers[i].x = (float)wl_fixed_to_double(x);
+    L.fingers[i].y = (float)wl_fixed_to_double(y);
+    touch_event(L.fingers[i].window, id, NHAL_POINTER_MOVE, L.fingers[i].x, L.fingers[i].y);
+}
+static void touch_frame(void* d, struct wl_touch* t) { (void)d, (void)t; }
+static void touch_cancel(void* d, struct wl_touch* t) {
+    (void)d, (void)t;
+    for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
+        if (!L.fingers[i].window) continue;
+        touch_event(L.fingers[i].window, L.fingers[i].id, NHAL_POINTER_CANCEL, L.fingers[i].x, L.fingers[i].y);
+        L.fingers[i].window = 0;
+    }
+}
+static const struct wl_touch_listener touch_listener = { .down = touch_down, .up = touch_up, .motion = touch_motion,
+                                                         .frame = touch_frame, .cancel = touch_cancel };
+
+/* ── Datei-Drops ───────────────────────────────────────────────────────── */
+
+static void offer_mime(void* d, struct wl_data_offer* o, const char* mime) {
+    (void)d;
+    if (o == L.new_offer && !strcmp(mime, "text/uri-list")) L.new_uris = true;
+}
+static void offer_source_actions(void* d, struct wl_data_offer* o, uint32_t a) { (void)d, (void)o, (void)a; }
+static void offer_action(void* d, struct wl_data_offer* o, uint32_t a) { (void)d, (void)o, (void)a; }
+static const struct wl_data_offer_listener offer_listener = { .offer = offer_mime, .source_actions = offer_source_actions,
+                                                              .action = offer_action };
+
+static void dnd_reset(void) {
+    if (L.dnd_offer) wl_data_offer_destroy(L.dnd_offer);
+    L.dnd_offer = NULL;
+    L.dnd_uris = false;
+    L.dnd_window = 0;
+}
+static void dd_data_offer(void* d, struct wl_data_device* dd, struct wl_data_offer* o) {
+    (void)d, (void)dd;
+    L.new_offer = o;
+    L.new_uris = false;
+    wl_data_offer_add_listener(o, &offer_listener, NULL);
+}
+static void dd_enter(void* d, struct wl_data_device* dd, uint32_t serial, struct wl_surface* s, wl_fixed_t x, wl_fixed_t y,
+                     struct wl_data_offer* o) {
+    (void)d, (void)dd;
+    dnd_reset();
+    const w_window* w = find_surface(s);
+    L.dnd_offer = o;
+    L.dnd_uris = o && o == L.new_offer && L.new_uris && w;
+    L.dnd_window = w ? w->id : 0;
+    L.dnd_x = (float)wl_fixed_to_double(x);
+    L.dnd_y = (float)wl_fixed_to_double(y);
+    if (!o) return;
+    wl_data_offer_accept(o, serial, L.dnd_uris ? "text/uri-list" : NULL);
+    if (wl_data_offer_get_version(o) >= 3u) {
+        const uint32_t copy = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+        wl_data_offer_set_actions(o, L.dnd_uris ? copy : 0u, L.dnd_uris ? copy : 0u);
+    }
+}
+static void dd_leave(void* d, struct wl_data_device* dd) {
+    (void)d, (void)dd;
+    dnd_reset();
+}
+static void dd_motion(void* d, struct wl_data_device* dd, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)d, (void)dd, (void)time;
+    L.dnd_x = (float)wl_fixed_to_double(x);
+    L.dnd_y = (float)wl_fixed_to_double(y);
+}
+
+/* Liest die URI-Liste aus der Pipe; höchstens eine Sekunde ohne neue Daten. */
+static char* read_offer(struct wl_data_offer* o, size_t* len) {
+    int fds[2];
+    if (pipe(fds) != 0) return NULL;
+    wl_data_offer_receive(o, "text/uri-list", fds[1]);
+    close(fds[1]);
+    wl_display_flush(L.dpy);
+    char* buf = NULL;
+    size_t n = 0, cap = 0;
+    for (;;) {
+        struct pollfd p = { fds[0], POLLIN, 0 };
+        if (poll(&p, 1, 1000) <= 0) break;
+        if (n + 4096u > cap) {
+            if (cap >= MAX_DROP_BYTES) break;
+            char* nb = (char*)realloc(buf, cap ? cap * 2u : 4096u);
+            if (!nb) break;
+            buf = nb;
+            cap = cap ? cap * 2u : 4096u;
+        }
+        const ssize_t r = read(fds[0], buf + n, cap - n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    close(fds[0]);
+    *len = n;
+    return buf;
+}
+static void dd_drop(void* d, struct wl_data_device* dd) {
+    (void)d, (void)dd;
+    if (L.dnd_offer && L.dnd_uris && find(L.dnd_window)) {
+        size_t len = 0;
+        char* list = read_offer(L.dnd_offer, &len);
+        if (wl_data_offer_get_version(L.dnd_offer) >= 3u) wl_data_offer_finish(L.dnd_offer);
+        if (list) {
+            static char path[NHAL_EVQ_STR]; /* längere Pfade passen nicht in die Warteschlange */
+            uint32_t count = 0, index = 0;
+            const char* c = list;
+            while (nhal_uri_list_next(&c, list + len, path, sizeof path)) ++count;
+            c = list;
+            while (nhal_uri_list_next(&c, list + len, path, sizeof path)) {
+                nhal_input_event e;
+                memset(&e, 0, sizeof e);
+                e.type = NHAL_EVENT_FILE_DROP;
+                e.window = L.dnd_window;
+                e.time = now_seconds();
+                e.drop.path = path;
+                e.drop.x = L.dnd_x;
+                e.drop.y = L.dnd_y;
+                e.drop.index = index++;
+                e.drop.count = count;
+                nhal_evq_push(&L.q, &e); /* die Warteschlange kopiert den Pfad */
+            }
+            free(list);
+        }
+    }
+    dnd_reset();
+}
+static void dd_selection(void* d, struct wl_data_device* dd, struct wl_data_offer* o) {
+    (void)d, (void)dd;
+    if (L.sel_offer && L.sel_offer != o) wl_data_offer_destroy(L.sel_offer);
+    L.sel_offer = o; /* Zwischenablage: noch nicht genutzt */
+}
+static const struct wl_data_device_listener data_device_listener = { .data_offer = dd_data_offer, .enter = dd_enter,
+                                                                     .leave = dd_leave, .motion = dd_motion,
+                                                                     .drop = dd_drop, .selection = dd_selection };
+
 static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
     (void)d;
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !L.pointer) {
@@ -612,6 +812,10 @@ static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !L.kbd) {
         L.kbd = wl_seat_get_keyboard(s);
         wl_keyboard_add_listener(L.kbd, &keyboard_listener, NULL);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !L.touch) {
+        L.touch = wl_seat_get_touch(s);
+        wl_touch_add_listener(L.touch, &touch_listener, NULL);
     }
 }
 static void seat_name(void* d, struct wl_seat* s, const char* name) { (void)d, (void)s, (void)name; }
@@ -635,6 +839,9 @@ static void reg_global(void* d, struct wl_registry* r, uint32_t name, const char
     } else if (!strcmp(iface, wl_seat_interface.name) && !L.seat) {
         L.seat = (struct wl_seat*)wl_registry_bind(r, name, &wl_seat_interface, min_u(version, 4));
         wl_seat_add_listener(L.seat, &seat_listener, NULL);
+    } else if (!strcmp(iface, wl_data_device_manager_interface.name) && !L.ddm) {
+        L.ddm = (struct wl_data_device_manager*)wl_registry_bind(r, name, &wl_data_device_manager_interface,
+                                                                 min_u(version, 3));
     } else if (!strcmp(iface, wl_output_interface.name)) {
         for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
             if (L.out[i].o) continue;
@@ -669,6 +876,10 @@ static nhal_status ensure_display(void) {
     L.reg = wl_display_get_registry(L.dpy);
     wl_registry_add_listener(L.reg, &registry_listener, NULL);
     wl_display_roundtrip(L.dpy); /* Globals */
+    if (L.ddm && L.seat) {
+        L.ddev = wl_data_device_manager_get_data_device(L.ddm, L.seat);
+        wl_data_device_add_listener(L.ddev, &data_device_listener, NULL);
+    }
     wl_display_roundtrip(L.dpy); /* Fähigkeiten des Seats, Skalierung der Ausgaben, Tastaturbelegung */
     if (!L.comp || !L.wm) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Compositor ohne wl_compositor oder xdg_wm_base");
     L.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -724,6 +935,10 @@ static void win_destroy(uint32_t id) {
     if (!w) return;
     if (L.pointer_win == w) L.pointer_win = NULL;
     if (L.kbd_win == w) L.kbd_win = NULL;
+    if (L.dnd_window == w->id) L.dnd_window = 0;
+    for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
+        if (L.fingers[i].window == w->id) L.fingers[i].window = 0;
+    }
     if (w->top) drop_role(w);
     wl_surface_destroy(w->surface);
     wl_display_flush(L.dpy);
@@ -901,6 +1116,11 @@ static void feature_shutdown(void) {
         if (L.theme) wl_cursor_theme_destroy(L.theme);
         if (L.pointer) wl_pointer_destroy(L.pointer);
         if (L.kbd) wl_keyboard_destroy(L.kbd);
+        if (L.touch) wl_touch_destroy(L.touch);
+        dnd_reset();
+        if (L.sel_offer) wl_data_offer_destroy(L.sel_offer);
+        if (L.ddev) wl_data_device_destroy(L.ddev);
+        if (L.ddm) wl_data_device_manager_destroy(L.ddm);
         if (L.seat) wl_seat_destroy(L.seat);
         if (L.shm) wl_shm_destroy(L.shm);
         for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {

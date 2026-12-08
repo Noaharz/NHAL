@@ -155,8 +155,9 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
 ## Offene Designfragen
 
 - **Wayland, zweite Stufe:** ✅ eigenes Backend (xdg-shell, xkbcommon,
-  xdg-decoration, HiDPI). Offen: Eingabemethoden über text-input, Datei-Drops,
-  Touch und Stift, Rahmen auf GNOME (libdecor).
+  xdg-decoration, HiDPI), ✅ Datei-Drops (wl_data_device, text/uri-list) und
+  Touch (wl_touch). Offen: Eingabemethoden über text-input, Stift
+  (tablet-v2), Rahmen auf GNOME (libdecor), Datei-Drops unter X11 (XDND).
 - **Statische Bindung, zweite Stufe:** `NHAL_STATIC_<FEATURE>` spart die
   Suche, ruft aber weiter über die Tabelle (mit LTO löst der Compiler das auf).
   Direkt deklarierte Funktionen ohne Zeiger bräuchten feste Symbolnamen in

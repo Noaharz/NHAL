@@ -128,6 +128,9 @@ if(NOT NHAL_PLATFORM_FREESTANDING)
     endif()
     if("window.basic" IN_LIST NHAL_SELECTED_FEATURES)
         nhal_c_test(window features/window_test.c)
+        # Parser für Datei-Drops unter Linux (gemeinsamer Backend-Header, überall prüfbar)
+        nhal_c_test(uri_list common/uri_list_test.c)
+        target_include_directories(uri_list PRIVATE "${NHAL_ROOT}/backends")
     endif()
     # Zusammenspiel: Fenster → Oberfläche → Eingabe → Aktionen (examples/game_input im Selbsttest).
     if("window.basic" IN_LIST NHAL_SELECTED_FEATURES AND "gfx.device" IN_LIST NHAL_SELECTED_FEATURES AND
