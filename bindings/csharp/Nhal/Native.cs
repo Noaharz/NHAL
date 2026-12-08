@@ -295,3 +295,40 @@ public unsafe struct SysShellV1
     public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, Status> UserDataDir;
     public delegate* unmanaged[Cdecl]<byte*, Status> Open;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct UdpDatagram
+{
+    public byte Received;  // C bool
+    public byte Truncated; // C bool
+    public nuint Size;
+    public NetAddress From;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetSocketUdpV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, NetAddress*, Status> ParseAddress;
+    public delegate* unmanaged[Cdecl]<NetAddress*, byte*, nuint, nuint> FormatAddress;
+    public delegate* unmanaged[Cdecl]<NetAddress*, nint*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, NetAddress*, Status> LocalAddress;
+    public delegate* unmanaged[Cdecl]<nint, NetAddress*, void*, nuint, Status> SendTo;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, UdpDatagram*, Status> RecvFrom;
+    public delegate* unmanaged[Cdecl]<nint, uint, byte*, Status> Wait; // byte* = C bool*
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct FsAsyncWriteV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, ulong, void*, nuint, uint, nint, nint, ulong*, Status> Submit;
+    public delegate* unmanaged[Cdecl]<nuint, nuint> Poll;
+    public delegate* unmanaged[Cdecl]<void> Drain;
+    public delegate* unmanaged[Cdecl]<nuint> Pending;
+    public delegate* unmanaged[Cdecl]<ulong, ulong, Status> Wait;
+    public delegate* unmanaged[Cdecl]<ulong, nuint*, Status> Result;
+    public delegate* unmanaged[Cdecl]<uint> IoThreads;
+    public delegate* unmanaged[Cdecl]<ulong, Status> Cancel;
+}

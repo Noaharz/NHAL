@@ -1246,3 +1246,141 @@ impl Context {
         self.table::<SysShell>().map(|t| Shell { table: t })
     }
 }
+
+/* ── net.socket_udp ─────────────────────────────────────────────────────── */
+
+pub struct NetUdp;
+impl Feature for NetUdp {
+    const NAME: &'static str = "net.socket_udp";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_socket_udp_v1;
+}
+
+/// UDP aus net.socket_udp; nicht blockierend, `Code::Busy` = gerade nichts da.
+#[derive(Clone, Copy)]
+pub struct Udp<'a> {
+    table: &'a sys::nhal_net_socket_udp_v1,
+}
+
+/// Empfangenes Datagramm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Datagram {
+    pub data: Vec<u8>,
+    pub truncated: bool,
+    pub from: Address,
+}
+
+impl<'a> Udp<'a> {
+    pub fn parse(&self, text: &str) -> Result<Address, Error> {
+        let t = c_path(text)?;
+        let mut a = empty_address();
+        check(unsafe { (self.table.parse_address)(t.as_ptr(), &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+    pub fn format(&self, address: &Address) -> String {
+        let raw = address.to_raw();
+        let mut buf = [0 as c_char; sys::NHAL_NET_ADDRESS_TEXT_MAX];
+        unsafe { (self.table.format_address)(&raw, buf.as_mut_ptr(), buf.len()) };
+        text(buf.as_ptr())
+    }
+    /// Socket an `bind`; Port 0 = vom System gewählt.
+    pub fn open(&self, bind: &Address) -> Result<UdpSocket<'a>, Error> {
+        let raw = bind.to_raw();
+        let mut s = std::ptr::null_mut();
+        check(unsafe { (self.table.open)(&raw, &mut s) })?;
+        Ok(UdpSocket { table: self.table, raw: s })
+    }
+}
+
+/// Offener UDP-Socket; `Drop` schließt ihn.
+pub struct UdpSocket<'a> {
+    table: &'a sys::nhal_net_socket_udp_v1,
+    raw: *mut sys::nhal_udp_socket,
+}
+
+impl UdpSocket<'_> {
+    pub fn local_address(&mut self) -> Result<Address, Error> {
+        let mut a = empty_address();
+        check(unsafe { (self.table.local_address)(self.raw, &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+    pub fn send_to(&mut self, to: &Address, data: &[u8]) -> Result<(), Error> {
+        let raw = to.to_raw();
+        check(unsafe { (self.table.send_to)(self.raw, &raw, data.as_ptr().cast(), data.len()) })
+    }
+    /// Nächstes Datagramm (höchstens `capacity` Bytes); `None` = gerade keins da.
+    pub fn recv_from(&mut self, capacity: usize) -> Result<Option<Datagram>, Error> {
+        let mut buf = vec![0u8; capacity];
+        let mut d = sys::nhal_udp_datagram { received: false, truncated: false, size: 0, from: empty_address() };
+        check(unsafe { (self.table.recv_from)(self.raw, buf.as_mut_ptr().cast(), buf.len(), &mut d) })?;
+        if !d.received {
+            return Ok(None);
+        }
+        buf.truncate(d.size.min(capacity));
+        Ok(Some(Datagram { data: buf, truncated: d.truncated, from: Address::from_raw(&d.from) }))
+    }
+    /// Wartet bis zu `timeout_ms` (0 = nur nachsehen); true = Daten da.
+    pub fn wait(&mut self, timeout_ms: u32) -> Result<bool, Error> {
+        let mut r = false;
+        check(unsafe { (self.table.wait)(self.raw, timeout_ms, &mut r) })?;
+        Ok(r)
+    }
+}
+
+impl Drop for UdpSocket<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── fs.async_write ─────────────────────────────────────────────────────── */
+
+pub struct FsAsyncWrite;
+impl Feature for FsAsyncWrite {
+    const NAME: &'static str = "fs.async_write";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_fs_async_write_v1;
+}
+
+/// Asynchrones Schreiben aus fs.async_write; hier blockierend verpackt (einreichen, warten, abholen).
+#[derive(Clone, Copy)]
+pub struct Writer<'a> {
+    table: &'a sys::nhal_fs_async_write_v1,
+}
+
+impl Writer<'_> {
+    /// Schreibt `data` ab `offset`; `create` legt die Datei an, `truncate` kürzt sie vorher.
+    pub fn write(&self, path: &str, offset: u64, data: &[u8], create: bool, truncate: bool) -> Result<usize, Error> {
+        let p = c_path(path)?;
+        let flags = (if create { sys::NHAL_WRITE_CREATE } else { 0 }) | (if truncate { sys::NHAL_WRITE_TRUNCATE } else { 0 });
+        let mut req: sys::nhal_fs_request = 0;
+        check(unsafe {
+            (self.table.submit)(p.as_ptr(), offset, data.as_ptr().cast(), data.len(), flags, None, std::ptr::null_mut(), &mut req)
+        })?;
+        let mut n = 0usize;
+        loop {
+            let s = unsafe { (self.table.result)(req, &mut n) };
+            if s.code != sys::NHAL_ERR_BUSY {
+                check(s)?;
+                break;
+            }
+            unsafe { (self.table.wait)(req, sys::NHAL_FS_WAIT_FOREVER) };
+        }
+        Ok(n)
+    }
+    /// Zahl der Schreib-Threads.
+    pub fn io_threads(&self) -> u32 {
+        unsafe { (self.table.io_threads)() }
+    }
+}
+
+impl Context {
+    /// UDP aus net.socket_udp, falls aktiv.
+    pub fn udp(&self) -> Option<Udp<'_>> {
+        self.table::<NetUdp>().map(|t| Udp { table: t })
+    }
+    /// Asynchrones Schreiben aus fs.async_write (blockierend verpackt), falls aktiv.
+    pub fn writer(&self) -> Option<Writer<'_>> {
+        self.table::<FsAsyncWrite>().map(|t| Writer { table: t })
+    }
+}

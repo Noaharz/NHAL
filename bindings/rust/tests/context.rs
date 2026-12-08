@@ -1,7 +1,8 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, Code, Context, Family, FsAsyncRead, FsFile, FsNworld, NetResolve, NetTcp, NetTls, OpenFlags, Request, SeekFrom,
+    tag, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
 
@@ -31,6 +32,8 @@ fn context_features_and_errors() {
         Request::optional::<NetResolve>(),
         Request::optional::<NetTcp>(),
         Request::optional::<SysShell>(),
+        Request::optional::<NetUdp>(),
+        Request::optional::<FsAsyncWrite>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -223,6 +226,34 @@ fn context_features_and_errors() {
         assert_eq!(got, b"hallo nhal");
         assert_eq!(conn.peer_address().unwrap(), client.local_address().unwrap());
         println!("net.resolve, net.socket_tcp: localhost, Text, Server, Verbindung, senden, Ende");
+    }
+    if let (Some(res), Some(udp)) = (ctx.resolver(), ctx.udp()) {
+        let local = res.resolve("localhost", 0, Some(Family::V4)).unwrap()[0];
+        let mut a = udp.open(&local).unwrap();
+        let mut b = udp.open(&local).unwrap();
+        let (aa, ba) = (a.local_address().unwrap(), b.local_address().unwrap());
+        assert!(aa.port != 0 && ba.port != 0 && aa.port != ba.port);
+        assert_eq!(udp.parse(&udp.format(&ba)).unwrap(), ba);
+        assert_eq!(b.recv_from(64).unwrap(), None); /* noch nichts da: kein Fehler */
+        a.send_to(&ba, b"ping").unwrap();
+        a.send_to(&ba, b"zu lang fuer vier").unwrap();
+        assert!(b.wait(5000).unwrap());
+        let d = b.recv_from(64).unwrap().unwrap();
+        assert_eq!((d.data.as_slice(), d.truncated, d.from), (&b"ping"[..], false, aa));
+        assert!(b.wait(5000).unwrap());
+        let d = b.recv_from(4).unwrap().unwrap();
+        assert_eq!((d.data.as_slice(), d.truncated), (&b"zu l"[..], true));
+        println!("net.socket_udp: zwei Sockets, senden, warten, empfangen, abgeschnitten");
+    }
+    if let (Some(wr), Some(fs)) = (ctx.writer(), ctx.files()) {
+        let path = std::env::temp_dir().join(format!("nhal-rust-{}.w", std::process::id()));
+        let path = path.to_str().unwrap().to_string();
+        assert_eq!(wr.write(&path, 0, b"0123456789", true, true).unwrap(), 10);
+        assert_eq!(wr.write(&path, 4, b"xy", false, false).unwrap(), 2);
+        assert_eq!(fs.read_all(&path).unwrap(), b"0123xy6789");
+        assert_eq!(wr.write(&format!("{path}.ordner/fehlt"), 0, b"a", true, false).err().unwrap().code, Code::NotFound);
+        fs.remove(&path).unwrap();
+        println!("fs.async_write: anlegen, kürzen, an Stelle schreiben ({} I/O-Thread)", wr.io_threads());
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

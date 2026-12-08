@@ -1,5 +1,5 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
-// compute.tensor_basic, net.tls, net.resolve, net.socket_tcp und text.truetype.
+// fs.async_write, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -205,6 +205,26 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("net.socket_tcp", 1);
             return t == 0 ? null : new Tcp(this, (N.NetSocketTcpV1*)t);
+        }
+    }
+
+    /// <summary>UDP aus net.socket_udp; null, wenn nicht aktiv.</summary>
+    public Udp? Udp
+    {
+        get
+        {
+            var t = Table("net.socket_udp", 1);
+            return t == 0 ? null : new Udp(this, (N.NetSocketUdpV1*)t);
+        }
+    }
+
+    /// <summary>Asynchrones Schreiben aus fs.async_write (blockierend verpackt); null, wenn nicht aktiv.</summary>
+    public Writer? Writer
+    {
+        get
+        {
+            var t = Table("fs.async_write", 1);
+            return t == 0 ? null : new Writer(this, (N.FsAsyncWriteV1*)t);
         }
     }
 
@@ -1050,4 +1070,127 @@ public sealed unsafe class Shell
         _ctx.EnsureAlive();
         fixed (byte* p = Encoding.UTF8.GetBytes(urlOrPath + "\0")) NhalException.Check(_t->Open(p));
     }
+}
+
+/* ── net.socket_udp ───────────────────────────────────────────────────── */
+
+/// <summary>Empfangenes Datagramm.</summary>
+public sealed record Datagram(byte[] Data, bool Truncated, Address From);
+
+/// <summary>UDP; nicht blockierend, Code.Busy = Sendepuffer voll.</summary>
+public sealed unsafe class Udp
+{
+    readonly Context _ctx;
+    readonly N.NetSocketUdpV1* _t;
+    internal Udp(Context ctx, N.NetSocketUdpV1* t) { _ctx = ctx; _t = t; }
+
+    public Address Parse(string text)
+    {
+        _ctx.EnsureAlive();
+        N.NetAddress a;
+        fixed (byte* p = Encoding.UTF8.GetBytes(text + "\0")) NhalException.Check(_t->ParseAddress(p, &a));
+        return Address.FromRaw(&a);
+    }
+
+    public string Format(Address address)
+    {
+        _ctx.EnsureAlive();
+        var raw = address.ToRaw();
+        var buf = stackalloc byte[48];
+        _t->FormatAddress(&raw, buf, 48);
+        return Marshal.PtrToStringUTF8((nint)buf) ?? "";
+    }
+
+    /// <summary>Socket an bind; Port 0 = vom System gewählt.</summary>
+    public UdpSocket Open(Address bind)
+    {
+        _ctx.EnsureAlive();
+        var raw = bind.ToRaw();
+        nint s = 0;
+        NhalException.Check(_t->Open(&raw, &s));
+        return new UdpSocket(_t, s);
+    }
+}
+
+/// <summary>Offener UDP-Socket.</summary>
+public sealed unsafe class UdpSocket : IDisposable
+{
+    readonly N.NetSocketUdpV1* _t;
+    nint _s;
+    internal UdpSocket(N.NetSocketUdpV1* t, nint s) { _t = t; _s = s; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(UdpSocket));
+
+    public Address LocalAddress
+    {
+        get
+        {
+            N.NetAddress a;
+            NhalException.Check(_t->LocalAddress(Handle, &a));
+            return Address.FromRaw(&a);
+        }
+    }
+
+    public void SendTo(Address to, ReadOnlySpan<byte> data)
+    {
+        var raw = to.ToRaw();
+        fixed (byte* p = data) NhalException.Check(_t->SendTo(Handle, &raw, p, (nuint)data.Length));
+    }
+
+    /// <summary>Nächstes Datagramm (höchstens capacity Bytes); null = gerade keins da.</summary>
+    public Datagram? RecvFrom(int capacity)
+    {
+        var buf = new byte[capacity];
+        N.UdpDatagram d;
+        fixed (byte* p = buf) NhalException.Check(_t->RecvFrom(Handle, p, (nuint)capacity, &d));
+        if (d.Received == 0) return null;
+        return new Datagram(buf[..(int)Math.Min((ulong)d.Size, (ulong)capacity)], d.Truncated != 0, Address.FromRaw(&d.From));
+    }
+
+    /// <summary>Wartet bis zu timeoutMs (0 = nur nachsehen); true = Daten da.</summary>
+    public bool Wait(uint timeoutMs)
+    {
+        byte r = 0;
+        NhalException.Check(_t->Wait(Handle, timeoutMs, &r));
+        return r != 0;
+    }
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s);
+        _s = 0;
+    }
+}
+
+/* ── fs.async_write ───────────────────────────────────────────────────── */
+
+/// <summary>Asynchrones Schreiben; hier blockierend verpackt (einreichen, warten, abholen).</summary>
+public sealed unsafe class Writer
+{
+    readonly Context _ctx;
+    readonly N.FsAsyncWriteV1* _t;
+    internal Writer(Context ctx, N.FsAsyncWriteV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Schreibt data ab offset; create legt die Datei an, truncate kürzt sie vorher.</summary>
+    public int Write(string path, ulong offset, ReadOnlySpan<byte> data, bool create = false, bool truncate = false)
+    {
+        _ctx.EnsureAlive();
+        uint flags = (create ? 1u : 0u) | (truncate ? 2u : 0u);
+        nuint n = 0;
+        fixed (byte* p = Encoding.UTF8.GetBytes(path + "\0")) fixed (byte* b = data)
+        {
+            ulong req = 0;
+            NhalException.Check(_t->Submit(p, offset, b, (nuint)data.Length, flags, 0, 0, &req));
+            for (;;)
+            {
+                var s = _t->Result(req, &n);
+                if (s.Code != (int)Code.Busy) { NhalException.Check(s); break; }
+                _t->Wait(req, ulong.MaxValue);
+            }
+        }
+        return (int)n;
+    }
+
+    /// <summary>Zahl der Schreib-Threads.</summary>
+    public uint IoThreads { get { _ctx.EnsureAlive(); return _t->IoThreads(); } }
 }

@@ -5,11 +5,13 @@ Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
 holen. Höchstens ein aktiver Kontext pro Prozess.
 
 Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `fs.file`
-(Dateien und Ordner), `fs.async_read` (blockierend verpackt), `fs.nworld`
+(Dateien und Ordner), `fs.async_read` und `fs.async_write` (blockierend
+verpackt), `fs.nworld`
 (Container lesen und schreiben), `compute.tensor_basic` (float32-Tensoren,
 auch die später angehängten Rechenarten – geprüft über `struct_size`),
 `net.tls` (TLS-Client), `net.resolve` (Namen auflösen), `net.socket_tcp`
-(TCP-Server und -Verbindungen, nicht blockierend mit `wait`), `sys.shell`
+(TCP-Server und -Verbindungen, nicht blockierend mit `wait`),
+`net.socket_udp` (Datagramme), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;
 `bake` nicht, das braucht `gfx.2d`). Weitere

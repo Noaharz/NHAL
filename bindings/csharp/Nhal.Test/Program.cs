@@ -23,7 +23,8 @@ catch (NhalException e) { Check(e.Feature == "time.monotonic" && e.Reason.Length
 using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("gibt.es.nicht", 1),
                              Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
-                             Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1)))
+                             Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
+                             Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -227,6 +228,36 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             Check(conn.PeerAddress == client.LocalAddress, "peer_address");
         }
         Console.WriteLine("csharp_test: net.resolve, net.socket_tcp – localhost, Text, Server, Verbindung, senden, Ende");
+    }
+    if (ctx.Resolver is { } r2 && ctx.Udp is { } udp)
+    {
+        var local = r2.Resolve("localhost", 0, Family.V4)[0];
+        using var ua = udp.Open(local);
+        using var ub = udp.Open(local);
+        var (aa, ba) = (ua.LocalAddress, ub.LocalAddress);
+        Check(aa.Port != 0 && ba.Port != 0 && aa.Port != ba.Port, "UDP-Ports vom System");
+        Check(udp.Parse(udp.Format(ba)) == ba, "UDP-Adresse als Text");
+        Check(ub.RecvFrom(64) is null, "noch nichts da: kein Fehler");
+        ua.SendTo(ba, "ping"u8);
+        ua.SendTo(ba, "zu lang fuer vier"u8);
+        Check(ub.Wait(5000), "UDP warten");
+        var d1 = ub.RecvFrom(64);
+        Check(d1 is not null && d1.Data.AsSpan().SequenceEqual("ping"u8) && !d1.Truncated && d1.From == aa, "UDP empfangen");
+        Check(ub.Wait(5000), "UDP warten 2");
+        var d2 = ub.RecvFrom(4);
+        Check(d2 is not null && d2.Data.AsSpan().SequenceEqual("zu l"u8) && d2.Truncated, "UDP abgeschnitten");
+        Console.WriteLine("csharp_test: net.socket_udp – zwei Sockets, senden, warten, empfangen, abgeschnitten");
+    }
+    if (ctx.Writer is { } aw && ctx.Files is { } files2)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"nhal-cs-{Environment.ProcessId}.w").Replace('\\', '/');
+        Check(aw.Write(path, 0, "0123456789"u8, create: true, truncate: true) == 10, "schreiben mit Anlegen");
+        Check(aw.Write(path, 4, "xy"u8) == 2, "an Stelle schreiben");
+        Check(files2.ReadAll(path).AsSpan().SequenceEqual("0123xy6789"u8), "Inhalt nach dem Schreiben");
+        try { aw.Write(path + ".ordner/fehlt", 0, "a"u8, create: true); Check(false, "fehlender Ordner"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlender Ordner liefert NotFound"); }
+        files2.Remove(path);
+        Console.WriteLine($"csharp_test: fs.async_write – anlegen, kürzen, an Stelle schreiben ({aw.IoThreads} I/O-Thread)");
     }
     if (ctx.Shell is { } sh)
     {

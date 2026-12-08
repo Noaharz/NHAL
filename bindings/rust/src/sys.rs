@@ -406,3 +406,47 @@ pub struct nhal_sys_shell_v1 {
     pub user_data_dir: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> nhal_status,
     pub open: unsafe extern "C" fn(*const c_char) -> nhal_status,
 }
+
+/* net.socket_udp v1 */
+pub enum nhal_udp_socket {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_udp_datagram {
+    pub received: bool,
+    pub truncated: bool,
+    pub size: usize,
+    pub from: nhal_net_address,
+}
+
+#[repr(C)]
+pub struct nhal_net_socket_udp_v1 {
+    pub struct_size: u32,
+    pub parse_address: unsafe extern "C" fn(*const c_char, *mut nhal_net_address) -> nhal_status,
+    pub format_address: unsafe extern "C" fn(*const nhal_net_address, *mut c_char, usize) -> usize,
+    pub open: unsafe extern "C" fn(*const nhal_net_address, *mut *mut nhal_udp_socket) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_udp_socket),
+    pub local_address: unsafe extern "C" fn(*mut nhal_udp_socket, *mut nhal_net_address) -> nhal_status,
+    pub send_to: unsafe extern "C" fn(*mut nhal_udp_socket, *const nhal_net_address, *const c_void, usize) -> nhal_status,
+    pub recv_from: unsafe extern "C" fn(*mut nhal_udp_socket, *mut c_void, usize, *mut nhal_udp_datagram) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_udp_socket, u32, *mut bool) -> nhal_status,
+}
+
+/* fs.async_write v1 */
+pub const NHAL_WRITE_CREATE: u32 = 1 << 0;
+pub const NHAL_WRITE_TRUNCATE: u32 = 1 << 1;
+pub type nhal_write_done_fn = Option<unsafe extern "C" fn(*mut c_void, nhal_status, usize)>;
+
+#[repr(C)]
+pub struct nhal_fs_async_write_v1 {
+    pub struct_size: u32,
+    pub submit: unsafe extern "C" fn(*const c_char, u64, *const c_void, usize, u32, nhal_write_done_fn, *mut c_void, *mut nhal_fs_request) -> nhal_status,
+    pub poll: unsafe extern "C" fn(usize) -> usize,
+    pub drain: unsafe extern "C" fn(),
+    pub pending: unsafe extern "C" fn() -> usize,
+    pub wait: unsafe extern "C" fn(nhal_fs_request, u64) -> nhal_status,
+    pub result: unsafe extern "C" fn(nhal_fs_request, *mut usize) -> nhal_status,
+    pub io_threads: unsafe extern "C" fn() -> u32,
+    /* hinten angehängt; vorhanden, wenn struct_size es abdeckt */
+    pub cancel: unsafe extern "C" fn(nhal_fs_request) -> nhal_status,
+}

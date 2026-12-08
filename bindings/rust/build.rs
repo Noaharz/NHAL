@@ -56,4 +56,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(dir).display());
     }
     println!("cargo:rerun-if-env-changed=NHAL_MANIFEST");
+    if let Ok(manifest) = env::var("NHAL_MANIFEST") {
+        println!("cargo:rerun-if-changed={manifest}"); /* geänderte Feature-Liste neu bauen */
+    }
 }
