@@ -4,8 +4,8 @@
  * Wird gewählt, wenn WAYLAND_DISPLAY gesetzt ist (oder NHAL_WINDOW_BACKEND=
  * wayland); sonst gilt das X11-Backend. Siehe backends/linux/window/basic.c.
  *
- * Die Protokolle xdg-shell, xdg-decoration und text-input-v3 (nur die
- * genutzten Teile, jeweils Version 1) stehen unten als Tabellen im Code; der Build braucht
+ * Die Protokolle xdg-shell, xdg-decoration, text-input-v3 und tablet-v2
+ * (nur die genutzten Teile, jeweils Version 1) stehen unten als Tabellen im Code; der Build braucht
  * dafür weder wayland-scanner noch Protokolldateien.
  *
  * Unterschiede, die NHAL beschreibt statt versteckt:
@@ -35,7 +35,9 @@
  *     und Markierung in Bytes); text_input(false) schaltet die Methode ab.
  *     Tasten, die die Methode nicht nimmt, kommen wie gewohnt mit Text aus
  *     xkbcommon.
- * Noch nicht: Stift.
+ *   - Stifte über tablet-v2: PEN mit Druck, Neigung, Radierer und Tasten;
+ *     wie auf dem Mac kommen dazu Mausereignisse (Spitze = linke Taste),
+ *     weil Wayland Stifte nicht zusätzlich als Zeiger meldet.
  * Threads: alle Aufrufe aus einem Thread.
  */
 #define _GNU_SOURCE
@@ -61,6 +63,7 @@
 #define MAX_WINDOWS 16u
 #define MAX_OUTPUTS 8u
 #define MAX_TOUCHES 16u
+#define MAX_TOOLS 8u
 #define MAX_DROP_BYTES (1u << 20)
 
 /* ── xdg-shell / xdg-decoration (Version 1) ───────────────────────────── */
@@ -188,6 +191,117 @@ static const struct wl_interface zwp_text_input_v3_interface = {
     "zwp_text_input_v3", 1, 8, ti_requests, 6, ti_events
 };
 
+/* tablet-v2: alle Ereignisse müssen beschrieben sein, auch von Objekten, die
+ * NHAL nicht auswertet (Tabletts, Pads), weil der Compositor sie anlegt. */
+static const struct wl_interface zwp_tablet_manager_v2_interface;
+static const struct wl_interface zwp_tablet_seat_v2_interface;
+static const struct wl_interface zwp_tablet_v2_interface;
+static const struct wl_interface zwp_tablet_tool_v2_interface;
+static const struct wl_interface zwp_tablet_pad_v2_interface;
+static const struct wl_interface zwp_tablet_pad_group_v2_interface;
+static const struct wl_interface zwp_tablet_pad_ring_v2_interface;
+static const struct wl_interface zwp_tablet_pad_strip_v2_interface;
+
+static const struct wl_interface* tablet_types[] = {
+    NULL, NULL, NULL, NULL,
+    &zwp_tablet_seat_v2_interface, &wl_seat_interface,          /* 4: get_tablet_seat */
+    &zwp_tablet_v2_interface,                                   /* 6: tablet_added */
+    &zwp_tablet_tool_v2_interface,                              /* 7: tool_added */
+    &zwp_tablet_pad_v2_interface,                               /* 8: pad_added */
+    NULL, &wl_surface_interface, NULL, NULL,                    /* 9: set_cursor */
+    NULL, &zwp_tablet_v2_interface, &wl_surface_interface,      /* 13: proximity_in, pad enter */
+    &zwp_tablet_pad_group_v2_interface,                         /* 16: group */
+    NULL, &wl_surface_interface,                                /* 17: pad leave */
+    &zwp_tablet_pad_ring_v2_interface,                          /* 19: ring */
+    &zwp_tablet_pad_strip_v2_interface,                         /* 20: strip */
+};
+static const struct wl_message tablet_destroy_first[] = { { "destroy", "", tablet_types + 0 } };
+
+static const struct wl_message tablet_manager_requests[] = {
+    { "get_tablet_seat", "no", tablet_types + 4 },
+    { "destroy", "", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_manager_v2_interface = {
+    "zwp_tablet_manager_v2", 1, 2, tablet_manager_requests, 0, NULL
+};
+static const struct wl_message tablet_seat_events[] = {
+    { "tablet_added", "n", tablet_types + 6 },
+    { "tool_added", "n", tablet_types + 7 },
+    { "pad_added", "n", tablet_types + 8 },
+};
+static const struct wl_interface zwp_tablet_seat_v2_interface = {
+    "zwp_tablet_seat_v2", 1, 1, tablet_destroy_first, 3, tablet_seat_events
+};
+static const struct wl_message tablet_events[] = {
+    { "name", "s", tablet_types + 0 }, { "id", "uu", tablet_types + 0 }, { "path", "s", tablet_types + 0 },
+    { "done", "", tablet_types + 0 },  { "removed", "", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_v2_interface = { "zwp_tablet_v2", 1, 1, tablet_destroy_first, 5, tablet_events };
+static const struct wl_message tool_requests[] = {
+    { "set_cursor", "u?oii", tablet_types + 9 },
+    { "destroy", "", tablet_types + 0 },
+};
+static const struct wl_message tool_events[] = {
+    { "type", "u", tablet_types + 0 },
+    { "hardware_serial", "uu", tablet_types + 0 },
+    { "hardware_id_wacom", "uu", tablet_types + 0 },
+    { "capability", "u", tablet_types + 0 },
+    { "done", "", tablet_types + 0 },
+    { "removed", "", tablet_types + 0 },
+    { "proximity_in", "uoo", tablet_types + 13 },
+    { "proximity_out", "", tablet_types + 0 },
+    { "down", "u", tablet_types + 0 },
+    { "up", "", tablet_types + 0 },
+    { "motion", "ff", tablet_types + 0 },
+    { "pressure", "u", tablet_types + 0 },
+    { "distance", "u", tablet_types + 0 },
+    { "tilt", "ff", tablet_types + 0 },
+    { "rotation", "f", tablet_types + 0 },
+    { "slider", "i", tablet_types + 0 },
+    { "wheel", "fi", tablet_types + 0 },
+    { "button", "uuu", tablet_types + 0 },
+    { "frame", "u", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_tool_v2_interface = {
+    "zwp_tablet_tool_v2", 1, 2, tool_requests, 19, tool_events
+};
+static const struct wl_message pad_requests[] = {
+    { "set_feedback", "usu", tablet_types + 0 },
+    { "destroy", "", tablet_types + 0 },
+};
+static const struct wl_message pad_events[] = {
+    { "group", "n", tablet_types + 16 },   { "path", "s", tablet_types + 0 },
+    { "buttons", "u", tablet_types + 0 },  { "done", "", tablet_types + 0 },
+    { "button", "uuu", tablet_types + 0 }, { "enter", "uoo", tablet_types + 13 },
+    { "leave", "uo", tablet_types + 17 },  { "removed", "", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_pad_v2_interface = { "zwp_tablet_pad_v2", 1, 2, pad_requests, 8, pad_events };
+static const struct wl_message group_events[] = {
+    { "buttons", "a", tablet_types + 0 }, { "ring", "n", tablet_types + 19 }, { "strip", "n", tablet_types + 20 },
+    { "modes", "u", tablet_types + 0 },   { "done", "", tablet_types + 0 },   { "mode_switch", "uuu", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_pad_group_v2_interface = {
+    "zwp_tablet_pad_group_v2", 1, 1, tablet_destroy_first, 6, group_events
+};
+static const struct wl_message ring_strip_requests[] = {
+    { "set_feedback", "su", tablet_types + 0 },
+    { "destroy", "", tablet_types + 0 },
+};
+static const struct wl_message ring_events[] = {
+    { "source", "u", tablet_types + 0 }, { "angle", "f", tablet_types + 0 },
+    { "stop", "", tablet_types + 0 },    { "frame", "u", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_pad_ring_v2_interface = {
+    "zwp_tablet_pad_ring_v2", 1, 2, ring_strip_requests, 4, ring_events
+};
+static const struct wl_message strip_events[] = {
+    { "source", "u", tablet_types + 0 }, { "position", "u", tablet_types + 0 },
+    { "stop", "", tablet_types + 0 },    { "frame", "u", tablet_types + 0 },
+};
+static const struct wl_interface zwp_tablet_pad_strip_v2_interface = {
+    "zwp_tablet_pad_strip_v2", 1, 2, ring_strip_requests, 4, strip_events
+};
+
 /* Aufrufe wie aus wayland-scanner. */
 static void req_destroy(void* proxy) {
     wl_proxy_marshal_flags((struct wl_proxy*)proxy, 0, NULL, wl_proxy_get_version((struct wl_proxy*)proxy),
@@ -205,6 +319,36 @@ struct xdg_toplevel_listener {
     void (*close)(void*, struct xdg_toplevel*);
 };
 struct deco_listener { void (*configure)(void*, struct zxdg_toplevel_decoration_v1*, uint32_t); };
+struct zwp_tablet_manager_v2;
+struct zwp_tablet_seat_v2;
+struct zwp_tablet_v2;
+struct zwp_tablet_tool_v2;
+struct tablet_seat_listener {
+    void (*tablet_added)(void*, struct zwp_tablet_seat_v2*, struct zwp_tablet_v2*);
+    void (*tool_added)(void*, struct zwp_tablet_seat_v2*, struct zwp_tablet_tool_v2*);
+    void (*pad_added)(void*, struct zwp_tablet_seat_v2*, struct wl_proxy*);
+};
+struct tool_listener {
+    void (*type)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+    void (*hardware_serial)(void*, struct zwp_tablet_tool_v2*, uint32_t, uint32_t);
+    void (*hardware_id_wacom)(void*, struct zwp_tablet_tool_v2*, uint32_t, uint32_t);
+    void (*capability)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+    void (*done)(void*, struct zwp_tablet_tool_v2*);
+    void (*removed)(void*, struct zwp_tablet_tool_v2*);
+    void (*proximity_in)(void*, struct zwp_tablet_tool_v2*, uint32_t, struct zwp_tablet_v2*, struct wl_surface*);
+    void (*proximity_out)(void*, struct zwp_tablet_tool_v2*);
+    void (*down)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+    void (*up)(void*, struct zwp_tablet_tool_v2*);
+    void (*motion)(void*, struct zwp_tablet_tool_v2*, wl_fixed_t, wl_fixed_t);
+    void (*pressure)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+    void (*distance)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+    void (*tilt)(void*, struct zwp_tablet_tool_v2*, wl_fixed_t, wl_fixed_t);
+    void (*rotation)(void*, struct zwp_tablet_tool_v2*, wl_fixed_t);
+    void (*slider)(void*, struct zwp_tablet_tool_v2*, int32_t);
+    void (*wheel)(void*, struct zwp_tablet_tool_v2*, wl_fixed_t, int32_t);
+    void (*button)(void*, struct zwp_tablet_tool_v2*, uint32_t, uint32_t, uint32_t);
+    void (*frame)(void*, struct zwp_tablet_tool_v2*, uint32_t);
+};
 struct zwp_text_input_manager_v3;
 struct zwp_text_input_v3;
 struct ti_listener {
@@ -262,6 +406,17 @@ static struct {
     uint32_t dnd_window;
     float dnd_x, dnd_y;
     struct wl_data_offer* sel_offer;
+    struct zwp_tablet_manager_v2* tab_mgr;
+    struct zwp_tablet_seat_v2* tab_seat;
+    struct {
+        struct zwp_tablet_tool_v2* proxy; /* NULL = frei */
+        uint64_t id;
+        bool eraser, contact, in;
+        bool down, up, moved;            /* seit dem letzten frame */
+        uint32_t window, buttons, serial;
+        float x, y, pressure, tilt_x, tilt_y;
+    } tools[MAX_TOOLS];
+    uint64_t next_tool_id;
     struct zwp_text_input_manager_v3* ti_mgr;
     struct zwp_text_input_v3* ti;
     uint32_t ti_window;   /* Fenster mit dem Fokus der Eingabemethode */
@@ -859,6 +1014,173 @@ static const struct wl_data_device_listener data_device_listener = { .data_offer
                                                                      .leave = dd_leave, .motion = dd_motion,
                                                                      .drop = dd_drop, .selection = dd_selection };
 
+/* ── Stift (tablet-v2) ─────────────────────────────────────────────────── */
+
+#define TOOL_ERASER 0x141u /* zwp_tablet_tool_v2.type */
+
+static int tool_index(struct zwp_tablet_tool_v2* t) {
+    for (uint32_t i = 0; i < MAX_TOOLS; ++i) {
+        if (L.tools[i].proxy == t) return (int)i;
+    }
+    return -1;
+}
+static void tool_type(void* d, struct zwp_tablet_tool_v2* t, uint32_t type) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i >= 0) L.tools[i].eraser = type == TOOL_ERASER;
+}
+static void tool_ignore_uu(void* d, struct zwp_tablet_tool_v2* t, uint32_t a, uint32_t b) { (void)d, (void)t, (void)a, (void)b; }
+static void tool_ignore_u(void* d, struct zwp_tablet_tool_v2* t, uint32_t a) { (void)d, (void)t, (void)a; }
+static void tool_ignore(void* d, struct zwp_tablet_tool_v2* t) { (void)d, (void)t; }
+static void tool_removed(void* d, struct zwp_tablet_tool_v2* t) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i >= 0) memset(&L.tools[i], 0, sizeof L.tools[i]);
+    wl_proxy_marshal_flags((struct wl_proxy*)t, 1, NULL, 1, WL_MARSHAL_FLAG_DESTROY); /* destroy */
+}
+static void tool_proximity_in(void* d, struct zwp_tablet_tool_v2* t, uint32_t serial, struct zwp_tablet_v2* tab,
+                              struct wl_surface* s) {
+    (void)d, (void)tab;
+    const int i = tool_index(t);
+    const w_window* w = find_surface(s);
+    if (i < 0 || !w) return;
+    L.tools[i].in = true;
+    L.tools[i].window = w->id;
+    L.tools[i].serial = serial;
+    /* Zeiger wie bei der Maus (ohne set_cursor zeigt der Compositor keinen) */
+    struct wl_cursor* c = L.theme ? wl_cursor_theme_get_cursor(L.theme, "left_ptr") : NULL;
+    if (c && c->image_count && L.cursor_surface && !w->cursor_hidden) {
+        struct wl_cursor_image* img = c->images[0];
+        struct wl_buffer* buf = wl_cursor_image_get_buffer(img);
+        if (buf) {
+            wl_proxy_marshal_flags((struct wl_proxy*)t, 0, NULL, 1, 0, serial, L.cursor_surface, (int32_t)img->hotspot_x,
+                                   (int32_t)img->hotspot_y);
+            wl_surface_attach(L.cursor_surface, buf, 0, 0);
+            wl_surface_damage(L.cursor_surface, 0, 0, (int32_t)img->width, (int32_t)img->height);
+            wl_surface_commit(L.cursor_surface);
+        }
+    } else {
+        wl_proxy_marshal_flags((struct wl_proxy*)t, 0, NULL, 1, 0, serial, NULL, 0, 0);
+    }
+}
+static void tool_proximity_out(void* d, struct zwp_tablet_tool_v2* t) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i < 0) return;
+    if (L.tools[i].contact) L.tools[i].up = true;
+    L.tools[i].in = false;
+}
+static void tool_down(void* d, struct zwp_tablet_tool_v2* t, uint32_t serial) {
+    (void)d, (void)serial;
+    const int i = tool_index(t);
+    if (i >= 0) L.tools[i].down = true;
+}
+static void tool_up(void* d, struct zwp_tablet_tool_v2* t) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i >= 0) L.tools[i].up = true;
+}
+static void tool_motion(void* d, struct zwp_tablet_tool_v2* t, wl_fixed_t x, wl_fixed_t y) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i < 0) return;
+    L.tools[i].x = (float)wl_fixed_to_double(x);
+    L.tools[i].y = (float)wl_fixed_to_double(y);
+    L.tools[i].moved = true;
+}
+static void tool_pressure(void* d, struct zwp_tablet_tool_v2* t, uint32_t p) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i < 0) return;
+    L.tools[i].pressure = (float)p / 65535.0f;
+    L.tools[i].moved = true;
+}
+static void tool_tilt(void* d, struct zwp_tablet_tool_v2* t, wl_fixed_t x, wl_fixed_t y) {
+    (void)d;
+    const int i = tool_index(t);
+    if (i < 0) return;
+    L.tools[i].tilt_x = (float)(wl_fixed_to_double(x) / 90.0); /* Grad → -1..1 */
+    L.tools[i].tilt_y = (float)(wl_fixed_to_double(y) / 90.0);
+    L.tools[i].moved = true;
+}
+static void tool_rotation(void* d, struct zwp_tablet_tool_v2* t, wl_fixed_t r) { (void)d, (void)t, (void)r; }
+static void tool_slider(void* d, struct zwp_tablet_tool_v2* t, int32_t v) { (void)d, (void)t, (void)v; }
+static void tool_wheel(void* d, struct zwp_tablet_tool_v2* t, wl_fixed_t deg, int32_t clicks) {
+    (void)d, (void)t, (void)deg, (void)clicks;
+}
+static void tool_button(void* d, struct zwp_tablet_tool_v2* t, uint32_t serial, uint32_t button, uint32_t state) {
+    (void)d, (void)serial;
+    const int i = tool_index(t);
+    if (i < 0) return;
+    const uint32_t bit = button == BTN_STYLUS ? 1u : button == BTN_STYLUS2 ? 2u : button == BTN_STYLUS3 ? 4u : 0u;
+    if (state) L.tools[i].buttons |= bit;
+    else L.tools[i].buttons &= ~bit;
+    L.tools[i].moved = true;
+}
+static void pen_event(uint32_t i, nhal_pointer_phase phase) {
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_PEN;
+    e.window = L.tools[i].window;
+    e.time = now_seconds();
+    e.pen.id = L.tools[i].id;
+    e.pen.phase = phase;
+    e.pen.x = L.tools[i].x;
+    e.pen.y = L.tools[i].y;
+    e.pen.pressure = L.tools[i].pressure;
+    e.pen.tilt_x = L.tools[i].tilt_x;
+    e.pen.tilt_y = L.tools[i].tilt_y;
+    e.pen.eraser = L.tools[i].eraser;
+    e.pen.contact = L.tools[i].contact;
+    e.pen.buttons = L.tools[i].buttons;
+    nhal_evq_push(&L.q, &e);
+}
+static void tool_frame(void* d, struct zwp_tablet_tool_v2* t, uint32_t time) {
+    (void)d, (void)time;
+    const int k = tool_index(t);
+    if (k < 0) return;
+    const uint32_t i = (uint32_t)k;
+    w_window* w = find(L.tools[i].window);
+    if (w) {
+        const float x = L.tools[i].x, y = L.tools[i].y;
+        if (L.tools[i].moved || L.tools[i].down) {
+            if (L.tools[i].down) L.tools[i].contact = true;
+            pen_event(i, L.tools[i].down ? NHAL_POINTER_DOWN : NHAL_POINTER_MOVE);
+            mouse_event(w, NHAL_EVENT_MOUSE_MOVE, x, y, -1);
+            if (L.tools[i].down) mouse_event(w, NHAL_EVENT_MOUSE_DOWN, x, y, NHAL_MOUSE_LEFT);
+        }
+        if (L.tools[i].up && L.tools[i].contact) {
+            L.tools[i].contact = false;
+            L.tools[i].pressure = 0.0f;
+            pen_event(i, NHAL_POINTER_UP);
+            mouse_event(w, NHAL_EVENT_MOUSE_UP, x, y, NHAL_MOUSE_LEFT);
+        }
+    }
+    if (!L.tools[i].in) L.tools[i].window = 0;
+    L.tools[i].down = L.tools[i].up = L.tools[i].moved = false;
+}
+static const struct tool_listener tool_listener_ = {
+    tool_type,   tool_ignore_uu, tool_ignore_uu, tool_ignore_u, tool_ignore,   tool_removed,   tool_proximity_in,
+    tool_proximity_out, tool_down, tool_up, tool_motion, tool_pressure, tool_ignore_u, tool_tilt,
+    tool_rotation, tool_slider, tool_wheel, tool_button, tool_frame,
+};
+static void tseat_tablet(void* d, struct zwp_tablet_seat_v2* s, struct zwp_tablet_v2* t) {
+    (void)d, (void)s, (void)t; /* Tablett selbst: nur Beschreibung, NHAL braucht sie nicht */
+}
+static void tseat_tool(void* d, struct zwp_tablet_seat_v2* s, struct zwp_tablet_tool_v2* t) {
+    (void)d, (void)s;
+    for (uint32_t i = 0; i < MAX_TOOLS; ++i) {
+        if (L.tools[i].proxy) continue;
+        memset(&L.tools[i], 0, sizeof L.tools[i]);
+        L.tools[i].proxy = t;
+        L.tools[i].id = ++L.next_tool_id;
+        wl_proxy_add_listener((struct wl_proxy*)t, (void (**)(void))&tool_listener_, NULL);
+        return;
+    }
+}
+static void tseat_pad(void* d, struct zwp_tablet_seat_v2* s, struct wl_proxy* pad) { (void)d, (void)s, (void)pad; }
+static const struct tablet_seat_listener tablet_seat_listener_ = { tseat_tablet, tseat_tool, tseat_pad };
+
 /* ── Eingabemethode (text-input-v3) ────────────────────────────────────── */
 
 static void ti_request(uint32_t opcode) {
@@ -981,6 +1303,8 @@ static void reg_global(void* d, struct wl_registry* r, uint32_t name, const char
     } else if (!strcmp(iface, wl_seat_interface.name) && !L.seat) {
         L.seat = (struct wl_seat*)wl_registry_bind(r, name, &wl_seat_interface, min_u(version, 4));
         wl_seat_add_listener(L.seat, &seat_listener, NULL);
+    } else if (!strcmp(iface, zwp_tablet_manager_v2_interface.name) && !L.tab_mgr) {
+        L.tab_mgr = (struct zwp_tablet_manager_v2*)wl_registry_bind(r, name, &zwp_tablet_manager_v2_interface, 1);
     } else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name) && !L.ti_mgr) {
         L.ti_mgr = (struct zwp_text_input_manager_v3*)wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
     } else if (!strcmp(iface, wl_data_device_manager_interface.name) && !L.ddm) {
@@ -1023,6 +1347,11 @@ static nhal_status ensure_display(void) {
     if (L.ddm && L.seat) {
         L.ddev = wl_data_device_manager_get_data_device(L.ddm, L.seat);
         wl_data_device_add_listener(L.ddev, &data_device_listener, NULL);
+    }
+    if (L.tab_mgr && L.seat) {
+        L.tab_seat = (struct zwp_tablet_seat_v2*)wl_proxy_marshal_flags((struct wl_proxy*)L.tab_mgr, 0,
+                                                                        &zwp_tablet_seat_v2_interface, 1, 0, NULL, L.seat);
+        wl_proxy_add_listener((struct wl_proxy*)L.tab_seat, (void (**)(void))&tablet_seat_listener_, NULL);
     }
     if (L.ti_mgr && L.seat) {
         L.ti = (struct zwp_text_input_v3*)wl_proxy_marshal_flags((struct wl_proxy*)L.ti_mgr, 1,
@@ -1086,6 +1415,9 @@ static void win_destroy(uint32_t id) {
     if (L.kbd_win == w) L.kbd_win = NULL;
     if (L.dnd_window == w->id) L.dnd_window = 0;
     if (L.ti_window == w->id) L.ti_window = 0;
+    for (uint32_t i = 0; i < MAX_TOOLS; ++i) {
+        if (L.tools[i].window == w->id) L.tools[i].window = 0;
+    }
     for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
         if (L.fingers[i].window == w->id) L.fingers[i].window = 0;
     }
@@ -1272,6 +1604,11 @@ static void feature_shutdown(void) {
         if (L.sel_offer) wl_data_offer_destroy(L.sel_offer);
         if (L.ddev) wl_data_device_destroy(L.ddev);
         if (L.ddm) wl_data_device_manager_destroy(L.ddm);
+        for (uint32_t i = 0; i < MAX_TOOLS; ++i) {
+            if (L.tools[i].proxy) wl_proxy_marshal_flags((struct wl_proxy*)L.tools[i].proxy, 1, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
+        }
+        if (L.tab_seat) req_destroy(L.tab_seat);
+        if (L.tab_mgr) wl_proxy_marshal_flags((struct wl_proxy*)L.tab_mgr, 1, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
         if (L.ti) req_destroy(L.ti);
         if (L.ti_mgr) req_destroy(L.ti_mgr);
         if (L.seat) wl_seat_destroy(L.seat);
