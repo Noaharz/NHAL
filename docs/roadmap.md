@@ -108,8 +108,16 @@
    Medial Ra und linke Vokalzeichen davor, Positionen und Feature-Stufen
    wie HarfBuzz 15, Dotted Circle ohne Glyphenklasse); bei 2 Schriften mit
    626 Texten und 22 278 Kategorienfolgen Glyph für Glyph und Cluster für
-   Cluster gleich (die macOS-Schriften mit `morx` ausgenommen). Offen: USE
-   (übrige südostasiatische Schriften).
+   Cluster gleich (die macOS-Schriften mit `morx` ausgenommen). ✅ USE
+   (Universal Shaping Engine für Balinesisch, Javanisch, Tibetisch,
+   Mongolisch, N'Ko, Adlam, Chakma und rund 90 weitere Schriften: Kategorien
+   aus Unicode, Silben, rphf/pref-Erkennung, Umordnung, Formen nach Silben
+   oder wie Arabisch, Dotted Circle wie HarfBuzz 15) und Richtungs-Features
+   (ltra/ltrm, rtla); bei 46 Noto-Schriften mit 21 600 Texten bis auf 65
+   gleich (Zeichen, deren Kategorie nur in Microsofts Zusatzliste steht,
+   und Vokal-Einschränkungen außerhalb der indischen Schriften), bei
+   rund 61 000 Kategorienfolgen Glyph für Glyph und Cluster für Cluster
+   gleich.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

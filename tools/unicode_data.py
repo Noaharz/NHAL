@@ -14,6 +14,12 @@ Hangul-Silben stehen nicht in der Tabelle (die zerlegt man rechnerisch).
   - Indische Kategorie und Position je Zeichen (aus Indic_Syllabic_Category
     und Indic_Positional_Category von ICU), abgebildet wie HarfBuzz
     (gen-indic-table.py): Kategorien, Matra-Positionen je Schrift, Ausnahmen.
+  - USE-Kategorie je Zeichen (Universal Shaping Engine) nach den Regeln von
+    HarfBuzz (gen-use-table.py) aus Indic_Syllabic_Category,
+    Indic_Positional_Category, Joining_Type, Allgemeiner Kategorie und
+    Default_Ignorable_Code_Point. Microsofts Zusatzdatei mit Werten, die sich
+    nicht ableiten lassen, ist nicht eingearbeitet; Marks ohne syllabische
+    Kategorie gelten stattdessen als Konsonanten-Modifikatoren.
 
 Aufruf: ICU_LIB=<pfad zu libicuuc> python3 tools/unicode_data.py [ausgabe.h]
 z. B. ICU_LIB="$(brew --prefix icu4c@78)/lib/libicuuc.dylib" (ICU 78 = Unicode 17)
@@ -162,6 +168,98 @@ def indic_table(prop, name):
     return out
 
 
+# USE: Kategorien (Reihenfolge = Nummer in C) und Positionen wie HarfBuzz
+USE_CATS = ["O", "B", "N", "GB", "CGJ", "SUB", "H", "HN", "ZWNJ", "WJ", "R", "VPre", "VMPre", "FAbv", "FBlw", "FPst",
+            "MAbv", "MBlw", "MPst", "MPre", "CMAbv", "CMBlw", "VAbv", "VBlw", "VPst", "VMAbv", "VMBlw", "VMPst",
+            "SMAbv", "SMBlw", "CS", "IS", "FMAbv", "FMBlw", "FMPst", "Sk", "G", "J", "SB", "SE", "HVM", "HM", "HR", "RK"]
+USE_POS = {
+    "F": {"Abv": ["Top"], "Blw": ["Bottom"], "Pst": ["Right"]},
+    "M": {"Abv": ["Top"], "Blw": ["Bottom", "Bottom_And_Left", "Bottom_And_Right"], "Pst": ["Right"],
+          "Pre": ["Left", "Top_And_Bottom_And_Left"]},
+    "CM": {"Abv": ["Top"], "Blw": ["Bottom", "Overstruck"]},
+    "V": {"Abv": ["Top", "Top_And_Bottom", "Top_And_Bottom_And_Right", "Top_And_Right"],
+          "Blw": ["Bottom", "Overstruck", "Bottom_And_Right"], "Pst": ["Right"],
+          "Pre": ["Left", "Top_And_Left", "Top_And_Left_And_Right", "Left_And_Right"]},
+    "VM": {"Abv": ["Top"], "Blw": ["Bottom", "Overstruck"], "Pst": ["Right"], "Pre": ["Left"]},
+    "SM": {"Abv": ["Top"], "Blw": ["Bottom"]},
+    "FM": {"Abv": ["Top"], "Blw": ["Bottom"], "Pst": ["Not_Applicable"]},
+}
+
+
+def use_value(prop, name):
+    ISC, IPC, JT, DI, SCRIPT = 0x1017, 0x1016, 0x1007, 5, 0x100A
+    def value(u):
+        gc = ud.category(chr(u))
+        if gc in ("Cn", "Cs", "Co"):
+            return None
+        if u == 0x25CC:  # Dotted Circle trägt eine Silbe wie eine Basis
+            return USE_CATS.index("B")
+        isc = name(ISC, prop(u, ISC), 1).decode()
+        ipc = name(IPC, prop(u, IPC), 1).decode()
+        di, jt = prop(u, DI) == 1, prop(u, JT)
+        if 0x1CE2 <= u <= 0x1CE8:
+            isc = "Cantillation_Mark"
+        if 0x0F18 <= u <= 0x0F19 or 0x0F3E <= u <= 0x0F3F:
+            isc = "Vowel_Dependent"
+        if u == 0x1CED:
+            isc = "Tone_Mark"
+        base = (isc in ("Number", "Consonant", "Consonant_Head_Letter", "Tone_Letter", "Vowel_Independent")
+                or (jt in (1, 2, 3, 4) and isc != "Joiner")
+                or (gc == "Lo" and isc in ("Avagraha", "Bindu", "Consonant_Final", "Consonant_Medial",
+                                           "Consonant_Subjoined", "Vowel", "Vowel_Dependent")))
+        base_other = isc == "Consonant_Placeholder"
+        cgj = isc == "Joiner" or (di and gc in ("Mc", "Me", "Mn"))
+        sym_mod = 0x1B6B <= u <= 0x1B73
+        wj = (di and u not in (0x115F, 0x1160, 0x3164, 0xFFA0, 0x1BCA0, 0x1BCA1, 0x1BCA2, 0x1BCA3)
+              and isc == "Other" and not cgj)
+        t = []
+        if base: t.append("B")
+        if isc == "Brahmi_Joining_Number": t.append("N")
+        if base_other: t.append("GB")
+        if cgj: t.append("CGJ")
+        if (isc == "Consonant_Final" and gc != "Lo") or isc == "Consonant_Succeeding_Repha": t.append("F")
+        if isc == "Syllable_Modifier": t.append("FM")
+        if (isc == "Consonant_Medial" and gc != "Lo") or isc == "Consonant_Initial_Postfixed": t.append("M")
+        if isc in ("Nukta", "Gemination_Mark", "Consonant_Killer"): t.append("CM")
+        if isc == "Consonant_Subjoined" and gc != "Lo": t.append("SUB")
+        if isc == "Consonant_With_Stacker": t.append("CS")
+        if isc == "Virama": t.append("HVM" if u == 0x0DCA else "H")
+        if isc == "Number_Joiner": t.append("HN")
+        if isc == "Hieroglyph": t.append("G")
+        if isc == "Hieroglyph_Joiner": t.append("J")
+        if isc == "Hieroglyph_Mirror": t.append("HR")
+        if isc == "Hieroglyph_Modifier": t.append("HM")
+        if isc in ("Hieroglyph_Mark_Begin", "Hieroglyph_Segment_Begin"): t.append("SB")
+        if isc in ("Hieroglyph_Mark_End", "Hieroglyph_Segment_End"): t.append("SE")
+        if isc == "Invisible_Stacker": t.append("Sk" if u == 0x1A60 else "IS")
+        if isc == "Non_Joiner": t.append("ZWNJ")
+        if isc == "Reordering_Killer": t.append("RK")
+        if isc in ("Consonant_Preceding_Repha", "Consonant_Prefixed"): t.append("R")
+        if sym_mod: t.append("SM")
+        if isc == "Pure_Killer" or (gc != "Lo" and isc in ("Vowel", "Vowel_Dependent")): t.append("V")
+        if isc in ("Tone_Mark", "Cantillation_Mark", "Register_Shifter", "Visarga") or (gc != "Lo" and isc == "Bindu"):
+            t.append("VM")
+        if wj: t.append("WJ")
+        if not t and gc in ("Mn", "Mc", "Me") and not di and prop(u, SCRIPT) > 1:  # nicht Common/Inherited
+            # eigene Regel: Marks ohne syllabische Kategorie hängen wie
+            # Konsonanten-Modifikatoren an der Basis (oben/unten nach ccc)
+            t.append("CM")
+            ipc = "Bottom" if ud.combining(chr(u)) in (202, 214, 218, 220, 222, 233) else "Top"
+        if len(t) != 1:  # O (auch alles Übrige)
+            assert not t, (hex(u), t)
+            return None
+        k = t[0]
+        if u in (0x11302, 0x11303, 0x114C1):
+            ipc = "Top"
+        if k in USE_POS:
+            v = [p for p, l in USE_POS[k].items() if ipc in l]
+            if len(v) != 1:
+                return None
+            k += v[0]
+        return USE_CATS.index(k)
+    return value
+
+
 def icu_joining():
     """Joining_Type je Zeichen: 0 U, 1 C, 2 D, 3 L, 4 R, 5 T, 6 R (Alaph), 7 R (Dalath/Rish)."""
     path = os.environ.get("ICU_LIB")
@@ -264,6 +362,7 @@ def main():
     path = sys.argv[1] if len(sys.argv) > 1 else "backends/common/text/unicode_data.h"
     joining = ranges(icu_joining())
     indic = indic_table(*icu_lib())
+    use = ranges(use_value(*icu_lib()))
     picto = ranges(icu_pictographic())
     ccc = ranges(lambda cp: ud.combining(chr(cp)))
     marks = ranges(lambda cp: ud.category(chr(cp)) in ("Mn", "Mc", "Me"))
@@ -303,6 +402,9 @@ def main():
         "enum { " + ", ".join("IP_" + p for p in INDIC_POS) + " };",
         "/* Bereich lo..hi: Kategorie (unteres Byte) und Position (oberes Byte); fehlt = X, END. */",
         "typedef struct ucd_indic { uint32_t lo, hi; uint16_t v; } ucd_indic;",
+        "",
+        "/* USE-Kategorien (wie HarfBuzz; Tabelle: Bereich, Kategorie oben; fehlt = O). */",
+        "enum { " + ", ".join("UC_" + c.upper() for c in USE_CATS) + " };",
         "",
         "static const ucd_ccc ucd_ccc_table[%d] = {" % len(ccc),
     ]
@@ -383,11 +485,20 @@ def main():
             row = []
     if row:
         lines.append("    " + " ".join(row))
+    lines += ["};", "", "static const ucd_ccc ucd_use_table[%d] = {" % len(use)]
+    row = []
+    for lo, hi, v in use:
+        row.append("{0x%X, 0x%X | %du << 24}," % (lo, hi, v))
+        if len(row) == 4:
+            lines.append("    " + " ".join(row))
+            row = []
+    if row:
+        lines.append("    " + " ".join(row))
     lines += ["};", "", "#endif", ""]
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-    print("%s: %d ccc-Bereiche, %d Mark-Bereiche, %d Piktogramm-Bereiche, %d Zerlegungen, %d Verbindungs-Bereiche, %d indische Bereiche"
-          % (path, len(ccc), len(marks), len(picto), len(decomp), len(joining), len(indic)))
+    print("%s: %d ccc-Bereiche, %d Mark-Bereiche, %d Piktogramm-Bereiche, %d Zerlegungen, %d Verbindungs-Bereiche, %d indische Bereiche, %d USE-Bereiche"
+          % (path, len(ccc), len(marks), len(picto), len(decomp), len(joining), len(indic), len(use)))
 
 
 if __name__ == "__main__":

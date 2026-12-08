@@ -80,12 +80,28 @@
  * Schriften nur mit 'mymr' laufen wie bei HarfBuzz ohne eigenen Shaper.
  * Eingefügte Dotted Circles haben bis zur ersten Ersetzung keine
  * Glyphenklasse (wie HarfBuzz).
+ * Übrige südostasiatische und weitere Schriften (Balinesisch, Javanisch,
+ * Sundanesisch, Tibetisch, Mongolisch, N'Ko, Adlam, Chakma, Sharada, Tai Tham
+ * und die anderen Schriften, die HarfBuzz mit der Universal Shaping Engine
+ * formt): wie USE von HarfBuzz – Kategorien aus Indic_Syllabic_Category,
+ * Indic_Positional_Category, Joining_Type und Unicode-Daten (ICU), Silben,
+ * Stufen locl … akhn, rphf (Repha), pref (wie ein linkes Vokalzeichen),
+ * rkrf … cjct je Silbe, Umordnung, Formen (isol, init, medi, fina nach
+ * Silben bzw. wie Arabisch bei verbindenden Schriften), dann abvs … psts
+ * und der Rest; Dotted Circle für gebrochene Silben. Führt die Schrift die
+ * Schrift nur unter 'DFLT' oder 'latn', gilt wie bei HarfBuzz kein Shaper.
+ * Microsofts Zusatzliste für Kategorien, die sich nicht aus Unicode ableiten
+ * lassen, fehlt: Marks ohne syllabische Kategorie gelten als
+ * Konsonanten-Modifikatoren, Buchstaben ohne Kategorie als Sonstiges; die
+ * Vokal-Einschränkungen (Dotted Circle zwischen Vokalfolgen) gibt es nur für
+ * die neun indischen Schriften.
+ * Richtungs-Features wie HarfBuzz: ltra und ltrm bei LTR, rtla bei RTL.
  * Unsichtbare Zeichen beim Abgleich wie HarfBuzz: Kontext überspringt ZWJ
  * immer, ZWNJ und die Eingabe je nach Feature (Shaper-Features behandeln
  * Joiner selbst); andere unsichtbare Zeichen werden übersprungen, wenn sie
  * nicht selbst passen; CGJ nur, wo er keine Umordnung von Marks verhindert.
  * Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften
- * üblich), USE (übrige südostasiatische Schriften), 'morx'. Ohne Glyphenklassen
+ * üblich), 'morx'. Ohne Glyphenklassen
  * in GDEF gelten wie bei HarfBuzz Zeichen der Kategorie Mn als Marks.
  * clusters[k] ist der Index des Zeichens, aus dem Glyphe k entstand; wie bei
  * HarfBuzz (Standard-Stufe) gehören Marks, Hauttöne, Regionalindikator-Paare,

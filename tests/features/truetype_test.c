@@ -464,6 +464,36 @@ static size_t put_gsub_myanmar(size_t at) {
     return p - at;
 }
 
+/* GSUB für USE: Skript 'bali' mit fina (Ka → 11), init (Ka → 10), pref ((Adeg 3, Ba 7) → 9),
+ * rphf ((Ra 2, Adeg 3) → 8). */
+static size_t put_gsub_use(size_t at) {
+    const size_t sl = at + 10, fl = sl + 26, ll = fl + 50;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(sl, 1), memcpy(&g_font[sl + 2], "bali", 4), w16(sl + 6, 8);
+    w16(sl + 8, 4), w16(sl + 10, 0);
+    w16(sl + 12, 0), w16(sl + 14, 0xFFFF), w16(sl + 16, 4);
+    for (uint32_t k = 0; k < 4; ++k) w16(sl + 18 + 2 * k, k);
+    static const char* tags[4] = { "fina", "init", "pref", "rphf" };
+    w16(fl, 4);
+    for (uint32_t k = 0; k < 4; ++k) {
+        memcpy(&g_font[fl + 2 + 6 * k], tags[k], 4);
+        w16(fl + 6 + 6 * k, 26 + 6 * k);
+        w16(fl + 26 + 6 * k + 2, 1), w16(fl + 26 + 6 * k + 4, k);
+    }
+    w16(ll, 4);
+    size_t p = ll + 10;
+    static const uint32_t ka[1] = { 1 }, ka_fina[1] = { 11 }, ka_init[1] = { 10 };
+    w16(ll + 2, (uint32_t)(p - ll));
+    p = single2(lookup_head(p, 1, 0), ka, ka_fina, 1);
+    w16(ll + 4, (uint32_t)(p - ll));
+    p = single2(lookup_head(p, 1, 0), ka, ka_init, 1);
+    w16(ll + 6, (uint32_t)(p - ll));
+    p = put_lig2(lookup_head(p, 4, 0), 3, 7, 9);
+    w16(ll + 8, (uint32_t)(p - ll));
+    p = put_lig2(lookup_head(p, 4, 0), 2, 3, 8);
+    return p - at;
+}
+
 static size_t put_gdef(size_t at) {
     w16(at, 1), w16(at + 4, 12);
     w16(at + 12, 1), w16(at + 14, 1), w16(at + 16, 3), w16(at + 18, 1), w16(at + 20, 3), w16(at + 22, 1);
@@ -472,7 +502,7 @@ static size_t put_gdef(size_t at) {
 
 enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128,
        FONT_INDIC = 256, FONT_ARABFB = 512, FONT_KHMER = 1024,
-       FONT_MYANMAR = 2048 };
+       FONT_MYANMAR = 2048, FONT_USE = 4096 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -553,20 +583,28 @@ static size_t build(int kind) {
                           deltas_my[9] = { (uint16_t)(1 - 0x1000), (uint16_t)(2 - 0x1002), (uint16_t)(3 - 0x1004),
                                            (uint16_t)(4 - 0x1031), (uint16_t)(5 - 0x1039), (uint16_t)(6 - 0x103A),
                                            (uint16_t)(7 - 0x103C), (uint16_t)(8 - 0x25CC), 1 };
+    /* FONT_USE (Balinesisch): Ka 1, Ra 2, Adeg (Virama) 3, Taling (links) 4, Dot Reph (U+0D4E, Repha) 5,
+     * Dotted Circle 6, Ba 7 */
+    static const uint16_t ends_use[8] = { 0x0D4E, 0x1B13, 0x1B29, 0x1B2D, 0x1B3E, 0x1B44, 0x25CC, 0xFFFF },
+                          deltas_use[8] = { (uint16_t)(5 - 0x0D4E), (uint16_t)(1 - 0x1B13), (uint16_t)(7 - 0x1B29),
+                                            (uint16_t)(2 - 0x1B2D), (uint16_t)(4 - 0x1B3E), (uint16_t)(3 - 0x1B44),
+                                            (uint16_t)(6 - 0x25CC), 1 };
     const bool indic = (kind & FONT_INDIC) != 0, arabfb = (kind & FONT_ARABFB) != 0, khmer = (kind & FONT_KHMER) != 0,
-               myanmar = (kind & FONT_MYANMAR) != 0;
+               myanmar = (kind & FONT_MYANMAR) != 0, use = (kind & FONT_USE) != 0;
     const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : indic ? ends_indic
                            : arabfb                                                        ? ends_fb
                            : khmer                                                         ? ends_kh
                            : myanmar                                                       ? ends_my
+                           : use                                                           ? ends_use
                                                                                            : ends_std;
     const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join
                              : indic                ? deltas_indic
                              : arabfb               ? deltas_fb
                              : khmer                ? deltas_kh
                              : myanmar              ? deltas_my
+                             : use                  ? deltas_use
                                                     : deltas_std;
-    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : arabfb ? 12 : khmer ? 10 : myanmar ? 9 : 4;
+    const int nseg = indic ? 9 : (kind & FONT_JOIN) ? 6 : arabfb ? 12 : khmer ? 10 : myanmar ? 9 : use ? 8 : 4;
     w16(s, 4), w16(s + 2, 16 + 8 * (uint32_t)nseg), w16(s + 6, 2 * (uint32_t)nseg);
     for (int i = 0; i < nseg; ++i) {
         w16(s + 14 + 2 * (size_t)i, ends[i]);
@@ -647,6 +685,11 @@ static size_t build(int kind) {
         x->tag = "GSUB", x->at = p, x->len = put_gsub_myanmar(p);
         p += (x->len + 3) & ~(size_t)3;
     }
+    if (use) {
+        table* x = &t[nt++];
+        x->tag = "GSUB", x->at = p, x->len = put_gsub_use(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
     if (kind & FONT_GSUB) {
         table* x = &t[nt++];
         x->tag = "GSUB", x->at = p, x->len = put_gsub(p);
@@ -677,7 +720,7 @@ static size_t build(int kind) {
     w16(p + 2, 1), w16(p + 6, 20), w16(p + 8, 1), w16(p + 10, 1), w16(p + 12, 6);
     w16(p + 18, 1), w16(p + 20, 2), w16(p + 22, (uint16_t)-100);
     p += 24;
-    const int nglyphs = indic || arabfb || khmer || myanmar || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
+    const int nglyphs = indic || arabfb || khmer || myanmar || use || (kind & FONT_JOIN) ? 16 : 4; /* Glyphen 4 … 15 leer */
     if (!cff) { /* loca (lang) */
         table* tl = &t[nt++];
         tl->tag = "loca", tl->at = p, tl->len = 4 * ((size_t)nglyphs + 1);
@@ -1107,6 +1150,31 @@ static void myanmar(void) {
     printf("truetype_test: Myanmar – linke Vokale, Medial Ra, Kinzi, Unterform, Dotted Circle\n");
 }
 
+/* USE wie HarfBuzz (Balinesisch): linkes Vokalzeichen an den Anfang, Repha
+ * (aus der cmap und per rphf) hinter die Basis, pref-Form wie ein linkes
+ * Vokalzeichen, Formen nach Silben (init/fina), Dotted Circle. */
+static void use_engine(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_USE);
+    CHECK(g_size < sizeof g_font);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const uint32_t bali = NHAL_TTF_TAG('b', 'a', 'l', 'i');
+    static const uint32_t ka_e[2] = { 0x1B13, 0x1B3E }, reph_ka[2] = { 0x0D4E, 0x1B13 },
+                          ra_ka[3] = { 0x1B2D, 0x1B44, 0x1B13 }, ka_ba[3] = { 0x1B13, 0x1B44, 0x1B29 },
+                          e[1] = { 0x1B3E }, ka_ka[2] = { 0x1B13, 0x1B13 };
+    static const uint32_t g4_1[2] = { 4, 1 }, g1_5[2] = { 1, 5 }, g1_8[2] = { 1, 8 }, g9_1[2] = { 9, 1 },
+                          g4_6[2] = { 4, 6 }, g10_11[2] = { 10, 11 }, c0[3] = { 0, 0, 0 }, c01[2] = { 0, 1 };
+    CHECK(shaped_in(f, bali, ka_e, 2, g4_1, c0, 2));      /* Taling steht links */
+    CHECK(shaped_in(f, bali, reph_ka, 2, g1_5, c0, 2));   /* Repha hinter die Basis */
+    CHECK(shaped_in(f, bali, ra_ka, 3, g1_8, c0, 2));     /* rphf-Form wird Repha */
+    CHECK(shaped_in(f, bali, ka_ba, 3, g9_1, c0, 2));     /* pref-Form an den Anfang */
+    CHECK(shaped_in(f, bali, e, 1, g4_6, c0, 2));         /* gebrochen: Dotted Circle */
+    CHECK(shaped_in(f, bali, ka_ka, 2, g10_11, c01, 2));  /* zwei Silben: init, fina */
+    T->destroy(f);
+    printf("truetype_test: USE – linke Vokale, Repha, rphf, pref, Formen nach Silben, Dotted Circle\n");
+}
+
 /* Arabisch ohne GSUB-Formen: Ersatzformen aus den Präsentationsformen der
  * cmap, Lam-Alef und Shadda + Fatha als Ligaturen (wie HarfBuzz). */
 static void arabic_fallback(void) {
@@ -1179,10 +1247,10 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[11] = { FONT_TT,  FONT_GPOS, FONT_CFF,    FONT_GSUB,  FONT_CFF2,   FONT_GVAR,
-                                   FONT_JOIN, FONT_INDIC, FONT_ARABFB, FONT_KHMER, FONT_MYANMAR };
+    static const int kinds[12] = { FONT_TT,    FONT_GPOS,  FONT_CFF,    FONT_GSUB,  FONT_CFF2,    FONT_GVAR,
+                                   FONT_JOIN,  FONT_INDIC, FONT_ARABFB, FONT_KHMER, FONT_MYANMAR, FONT_USE };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 11]);
+        g_size = build(kinds[round % 12]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -1221,6 +1289,9 @@ static void broken(void) {
         static const uint32_t mymr_text[9] = { 0x1031, 0x1004, 0x103A, 0x1039, 0x1000, 0x103C, 0x1031, 0x1039, 0x00B2 };
         const nhal_ttf_shape_desc mymr = { sizeof mymr, NHAL_TTF_TAG('m', 'y', 'm', 'r'), 0, NULL, 0 };
         if (T->struct_size >= sizeof *T) (void)T->shape(f, mymr_text, 9, &mymr, sg, sc, 32, &sn);
+        static const uint32_t bali_text[9] = { 0x1B3E, 0x1B2D, 0x1B44, 0x1B13, 0x0D4E, 0x1B13, 0x1B44, 0x1B29, 0x1A60 };
+        const nhal_ttf_shape_desc bali = { sizeof bali, NHAL_TTF_TAG('b', 'a', 'l', 'i'), 0, NULL, 0 };
+        if (T->struct_size >= sizeof *T) (void)T->shape(f, bali_text, 9, &bali, sg, sc, 32, &sn);
         T->destroy(f);
         f = NULL;
     }
@@ -1338,6 +1409,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) arabic_fallback();
     if (T->struct_size >= sizeof *T) khmer();
     if (T->struct_size >= sizeof *T) myanmar();
+    if (T->struct_size >= sizeof *T) use_engine();
     broken();
     real_font();
     nhal_shutdown(ctx);

@@ -1967,13 +1967,16 @@ enum {
     IND_PSTF = 1u << 13,
     IND_INIT = 1u << 14,
     KH_CFAR = IND_HALF, /* Khmer hat kein half, das Bit trägt cfar */
+    FORM_ALL = FORM_ISOL | FORM_FINA | FORM_FIN2 | FORM_FIN3 | FORM_MEDI | FORM_MED2 | FORM_INIT,
 };
 
 /* Zusatzdaten je Glyphe (nur bei unsichtbaren Zeichen, Verbindungs- und
  * indischen Schriften). */
 /* GP_NOCLASS: eingefügter Dotted Circle, ohne Glyphenklasse bis zur ersten
  * Ersetzung (wie HarfBuzz: wird nie als Basis übersprungen). */
-enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16, GP_MARK = 32, GP_NOCLASS = 64 };
+/* GP_COMPONENT: zweite oder spätere Glyphe einer Mehrfach-Ersetzung. */
+enum { GP_IGNORABLE = 1, GP_SUBST = 2, GP_LIGATED = 4, GP_MULTIPLIED = 8, GP_WORD = 16, GP_MARK = 32, GP_NOCLASS = 64,
+       GP_COMPONENT = 128 };
 typedef struct gaux {
     uint32_t syl;     /* Silbe (1 …; 0 = keine) */
     uint16_t mask;    /* Feature-Maske der Glyphe (Formen, indische Features) */
@@ -2099,7 +2102,11 @@ static bool splice(shaper* s, uint32_t at, uint32_t count, const uint32_t* repl,
     for (uint32_t j = 0; j < k; ++j) {
         s->g[at + j] = repl[j];
         if (s->cl) s->cl[at + j] = cl;
-        if (s->aux) s->aux[at + j] = a; /* neue Glyphen erben Maske, Silbe und Kategorie */
+        if (s->aux) { /* neue Glyphen erben Maske, Silbe und Kategorie */
+            s->aux[at + j] = a;
+            if (k > 1u && j) s->aux[at + j].props |= GP_COMPONENT;
+            else if (k > 1u) s->aux[at + j].props &= (uint8_t)~GP_COMPONENT;
+        }
     }
     s->n = s->n - count + k;
     return true;
@@ -2244,7 +2251,7 @@ static bool apply_subtable(shaper* s, uint32_t lookup, uint16_t type, uint32_t s
             if (!ok) continue;
             merge_clusters(s, *i, pos[comps - 1u] + 1u); /* auch übersprungene Marks dazwischen */
             s->g[*i] = rd16(f, lig);
-            if (s->aux) s->aux[*i].props = (uint8_t)((s->aux[*i].props | GP_SUBST | GP_LIGATED) & ~GP_MULTIPLIED);
+            if (s->aux) s->aux[*i].props = (uint8_t)((s->aux[*i].props | GP_SUBST | GP_LIGATED) & ~(GP_MULTIPLIED | GP_COMPONENT));
             for (uint32_t c = comps - 1u; c >= 1u; --c) remove_at(s, pos[c]); /* von hinten: Positionen bleiben gültig */
             ++*i;
             return true;
@@ -2343,7 +2350,8 @@ static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int d
 }
 
 /* Lookups der gewünschten Features im Sprachsystem, aufsteigend und ohne Doppelte. */
-enum { MODE_PLAIN, MODE_JOIN, MODE_INDIC, MODE_KHMER, MODE_MYANMAR };
+enum { MODE_PLAIN, MODE_JOIN, MODE_INDIC, MODE_KHMER, MODE_MYANMAR, MODE_USE };
+#define USE_STAGE_FINAL 6u
 
 /* Ein Lookup mit Stufe (Reihenfolge der Features), Maske und Silbenbindung. */
 typedef struct shape_lookup {
@@ -2372,6 +2380,11 @@ static uint8_t feature_manual(uint32_t tag, int mode, uint8_t stage, uint16_t ma
     if (mode == MODE_INDIC) return per_syl && stage >= 2u ? MANUAL_ZWJ | MANUAL_ZWNJ : 0;
     if (mode == MODE_KHMER) return is_shaper_feature(tag, mode) ? MANUAL_ZWJ | MANUAL_ZWNJ : 0;
     if (mode == MODE_MYANMAR) return is_shaper_feature(tag, mode) ? MANUAL_ZWJ : 0;
+    if (mode == MODE_USE)
+        return (per_syl && stage >= 2u) || tag == TAG('a', 'k', 'h', 'n') ||
+                       (stage == USE_STAGE_FINAL && is_shaper_feature(tag, mode))
+                   ? MANUAL_ZWJ
+                   : 0;
     return 0;
 }
 
@@ -2446,6 +2459,26 @@ static void feature_stage(uint32_t tag, int mode, uint8_t* stage, uint16_t* mask
             *stage = 1;
             *per_syl = 1;
         }
+    } else if (mode == MODE_USE) {
+        /* locl, ccmp, nukt, akhn je Silbe; rphf (Maske); pref; rkrf … cjct je
+         * Silbe; Umordnung; isol … fina (Masken); abvs … psts und der Rest. */
+        static const uint32_t pre[4] = { TAG('l', 'o', 'c', 'l'), TAG('c', 'c', 'm', 'p'), TAG('n', 'u', 'k', 't'),
+                                         TAG('a', 'k', 'h', 'n') };
+        static const uint32_t basic[7] = { TAG('r', 'k', 'r', 'f'), TAG('a', 'b', 'v', 'f'), TAG('b', 'l', 'w', 'f'),
+                                           TAG('h', 'a', 'l', 'f'), TAG('p', 's', 't', 'f'), TAG('v', 'a', 't', 'u'),
+                                           TAG('c', 'j', 'c', 't') };
+        static const uint32_t forms[4] = { TAG('i', 's', 'o', 'l'), TAG('i', 'n', 'i', 't'), TAG('m', 'e', 'd', 'i'),
+                                           TAG('f', 'i', 'n', 'a') };
+        static const uint16_t fbits[4] = { FORM_ISOL, FORM_INIT, FORM_MEDI, FORM_FINA };
+        *stage = USE_STAGE_FINAL;
+        for (uint32_t k = 0; k < 4u; ++k)
+            if (tag == pre[k]) *stage = 1, *per_syl = 1;
+        if (tag == TAG('r', 'p', 'h', 'f')) *stage = 2, *per_syl = 1, *mask = IND_RPHF;
+        if (tag == TAG('p', 'r', 'e', 'f')) *stage = 3, *per_syl = 1;
+        for (uint32_t k = 0; k < 7u; ++k)
+            if (tag == basic[k]) *stage = 4, *per_syl = 1;
+        for (uint32_t k = 0; k < 4u; ++k)
+            if (tag == forms[k]) *stage = 5, *mask = fbits[k];
     } else if (mode == MODE_MYANMAR) {
         /* locl/ccmp je Silbe, Umordnung, rphf, pref, blwf, pstf einzeln je
          * Silbe, dann pres … psts und der Rest. */
@@ -2471,6 +2504,12 @@ static bool is_shaper_feature(uint32_t tag, int mode) {
     uint16_t mask;
     feature_stage(tag, mode, &stage, &mask, &per_syl);
     if (mode == MODE_JOIN) return mask != MASK_GLOBAL;
+    if (mode == MODE_USE) {
+        if (stage >= 1u && stage < USE_STAGE_FINAL && tag != TAG('l', 'o', 'c', 'l') && tag != TAG('c', 'c', 'm', 'p'))
+            return true;
+        return tag == TAG('a', 'b', 'v', 's') || tag == TAG('b', 'l', 'w', 's') || tag == TAG('h', 'a', 'l', 'n') ||
+               tag == TAG('p', 'r', 'e', 's') || tag == TAG('p', 's', 't', 's');
+    }
     if (mode == MODE_KHMER || mode == MODE_MYANMAR) {
         if (mode == MODE_KHMER ? mask != MASK_GLOBAL : per_syl && stage >= 2u) return true;
         return tag == TAG('p', 'r', 'e', 's') || tag == TAG('a', 'b', 'v', 's') || tag == TAG('b', 'l', 'w', 's') ||
@@ -2513,6 +2552,14 @@ static uint32_t find_langsys(const nhal_ttf_font* f, const uint32_t* tags, uint3
     return ls;
 }
 
+static bool rtl_script(uint32_t script);
+
+/* Richtungs-Features wie HarfBuzz: ltra/ltrm bei LTR, rtla bei RTL (früh, vor
+ * allen Shaper-Features). */
+static bool direction_feature(uint32_t tag, bool rtl) {
+    return rtl ? tag == TAG('r', 't', 'l', 'a') : tag == TAG('l', 't', 'r', 'a') || tag == TAG('l', 't', 'r', 'm');
+}
+
 static uint32_t collect_lookups(const nhal_ttf_font* f, uint32_t ls, const nhal_ttf_shape_desc* d, int mode,
                                 shape_lookup* out) {
     const uint32_t fl = f->gsub + rd16(f, f->gsub + 6u);
@@ -2523,21 +2570,23 @@ static uint32_t collect_lookups(const nhal_ttf_font* f, uint32_t ls, const nhal_
     uint32_t nfeat = d && d->features ? d->feature_count : (uint32_t)(sizeof k_default / sizeof k_default[0]);
     if ((!d || !d->features) && mode != MODE_JOIN) nfeat -= 1u; /* mset nur bei Verbindungsschriften */
     if (!ls) return 0;
+    const bool rtl = rtl_script(d && d->script ? d->script : TAG('l', 'a', 't', 'n'));
     const uint16_t nfi = rd16(f, ls + 4u), req = rd16(f, ls + 2u), nfl = rd16(f, fl);
     uint32_t count = 0;
     for (uint32_t k = 0; k <= nfi; ++k) {
         const uint16_t fi = k < nfi ? rd16(f, ls + 6u + 2u * k) : req; /* zuletzt das Pflicht-Feature */
         if (fi >= nfl) continue;
         const uint32_t tag = rd32(f, fl + 2u + 6u * fi);
-        bool wanted = k == nfi || is_shaper_feature(tag, mode); /* Pflicht und Shaper-Features gelten immer */
+        const bool dir_feat = direction_feature(tag, rtl);
+        bool wanted = k == nfi || dir_feat || is_shaper_feature(tag, mode); /* Pflicht und Shaper-Features gelten immer */
         for (uint32_t w = 0; w < nfeat && !wanted; ++w) wanted = feats[w] == tag;
         if (mode == MODE_KHMER && k != nfi && feats == k_default && tag == TAG('l', 'i', 'g', 'a')) wanted = false; /* Khmer: clig statt liga */
         if (!wanted) continue;
         uint8_t stage, per_syl;
         uint16_t mask;
         feature_stage(tag, mode, &stage, &mask, &per_syl);
-        if (k == nfi) stage = 0, mask = MASK_GLOBAL, per_syl = 0;
-        const uint8_t manual = k == nfi ? 0 : feature_manual(tag, mode, stage, mask, per_syl);
+        if (k == nfi || dir_feat) stage = 0, mask = MASK_GLOBAL, per_syl = 0;
+        const uint8_t manual = k == nfi || dir_feat ? 0 : feature_manual(tag, mode, stage, mask, per_syl);
         const uint32_t ft = fl + rd16(f, fl + 6u + 6u * fi);
         const uint16_t nli = rd16(f, ft + 2u);
         for (uint32_t j = 0; j < nli; ++j) {
@@ -2565,12 +2614,14 @@ static uint32_t collect_lookups(const nhal_ttf_font* f, uint32_t ls, const nhal_
 
 /* Würde ein Lookup des Features genau diese Glyphenfolge ersetzen (ohne
  * Kontext)? Einfach, mehrfach, alternativ und Ligaturen; wie would_apply in HarfBuzz. */
-static bool lookup_would_apply(const nhal_ttf_font* f, uint32_t lookups, uint16_t li, const uint32_t* g, uint32_t len) {
+static bool lookup_would_apply(const nhal_ttf_font* f, uint32_t lookups, uint16_t li, const uint32_t* g, uint32_t len,
+                               uint32_t* budget) {
     if (li >= rd16(f, lookups) || !len) return false;
     const uint32_t lk = lookups + rd16(f, lookups + 2u + 2u * li);
     uint16_t type = rd16(f, lk);
     const uint16_t n = rd16(f, lk + 4u);
-    for (uint32_t k = 0; k < n; ++k) {
+    for (uint32_t k = 0; k < n && *budget; ++k) {
+        --*budget;
         uint32_t st = lk + rd16(f, lk + 6u + 2u * k);
         uint16_t t = type;
         if (t == 7u) {
@@ -2587,7 +2638,8 @@ static bool lookup_would_apply(const nhal_ttf_font* f, uint32_t lookups, uint16_
         if ((uint32_t)ci >= rd16(f, st + 4u)) continue;
         const uint32_t set = st + rd16(f, st + 6u + 2u * (uint32_t)ci);
         const uint16_t nl = rd16(f, set);
-        for (uint32_t l = 0; l < nl; ++l) {
+        for (uint32_t l = 0; l < nl && *budget; ++l) {
+            --*budget;
             const uint32_t lig = set + rd16(f, set + 2u + 2u * l);
             if (rd16(f, lig + 2u) != len) continue;
             bool ok = true;
@@ -2602,13 +2654,17 @@ static bool would_substitute(const nhal_ttf_font* f, uint32_t ls, uint32_t tag, 
     if (!ls) return false;
     const uint32_t fl = f->gsub + rd16(f, f->gsub + 6u), lookups = f->gsub + rd16(f, f->gsub + 8u);
     const uint16_t nfi = rd16(f, ls + 4u), nfl = rd16(f, fl);
-    for (uint32_t k = 0; k < nfi; ++k) {
+    uint32_t budget = 4096u; /* kaputte Schriften: Zähler bis 65535 auf jeder Ebene */
+    for (uint32_t k = 0; k < nfi && budget; ++k) {
+        --budget;
         const uint16_t fi = rd16(f, ls + 6u + 2u * k);
         if (fi >= nfl || rd32(f, fl + 2u + 6u * fi) != tag) continue;
         const uint32_t ft = fl + rd16(f, fl + 6u + 6u * fi);
         const uint16_t nli = rd16(f, ft + 2u);
-        for (uint32_t j = 0; j < nli; ++j)
-            if (lookup_would_apply(f, lookups, rd16(f, ft + 4u + 2u * j), g, len)) return true;
+        for (uint32_t j = 0; j < nli && budget; ++j) {
+            --budget;
+            if (lookup_would_apply(f, lookups, rd16(f, ft + 4u + 2u * j), g, len, &budget)) return true;
+        }
     }
     return false;
 }
@@ -2636,10 +2692,11 @@ static uint32_t ucd_joining(uint32_t u) {
     return UCD_JT_U;
 }
 
-/* Schriften, die von rechts nach links laufen (wie hb_script_get_horizontal_direction). */
+/* Schriften, die von rechts nach links laufen (wie hb_script_get_horizontal_direction;
+ * Altungarisch, Altitalisch, Runen und Tifinagh laufen dort von links nach rechts). */
 static bool rtl_script(uint32_t script) {
     static const char k[] = "arabhebrsyrcthaanko sampmandmaniphlpadlmrohgsogdsogochrselymouygyezimendkhar"
-                            "armiphnxavstprtiphlisarbnarbnbatpalmhatrlydiorkhhungcprtlydi";
+                            "armiphnxavstprtiphlisarbnarbnbatpalmhatrlydiorkhcprtmercmerogarasidt";
     for (size_t i = 0; i + 4u <= sizeof k - 1u; i += 4u)
         if (script == TAG(k[i], k[i + 1u], k[i + 2u], k[i + 3u])) return true;
     return false;
@@ -2705,8 +2762,11 @@ static uint32_t ucd_class(uint32_t u) {
 
 /* Kombinationsklasse mit den Umstellungen von HarfBuzz: Hebräisch in der
  * Reihenfolge des SBL-Handbuchs, Arabisch Shadda vor den Vokalen, Telugu-
- * Längenzeichen und Thai sara u/uu vor dem Virama, Tibetisch u vor i. */
+ * Längenzeichen und Thai sara u/uu vor dem Virama, Tibetisch u vor i;
+ * Tai-Tham-Sakot und Tibetisch Padma ans Ende, Tsa-Phru vor U+0F74. */
 static uint32_t norm_ccc(uint32_t u) {
+    if (u == 0x1A60u || u == 0x0FC6u) return 254u; /* Sakot und Padma hinter die anderen Marks */
+    if (u == 0x0F39u) return 127u;                  /* Tsa-Phru vor U+0F74 */
     static const uint8_t hebrew[17] = { 22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26 };
     static const uint8_t arabic[9] = { 28, 29, 30, 31, 32, 33, 27, 34, 35 };
     const uint32_t c = ucd_class(u);
@@ -2795,7 +2855,8 @@ typedef struct norm_buf {
     bool overflow;
     bool indic; /* indische Schriften: immer zerlegen, Ausnahmen wie HarfBuzz */
     bool khmer; /* Khmer: immer zerlegen, geteilte Vokalzeichen ohne Unicode-Zerlegung */
-    bool full;  /* immer zerlegen (Myanmar) */
+    bool full;  /* immer zerlegen (Myanmar, USE) */
+    bool use;   /* USE: nach einer Mark nicht zusammensetzen (geteilte Vokalzeichen) */
     const uint32_t* clmap; /* Cluster je Eingabezeichen (NULL = Index) */
     uint8_t* cc; /* Verbindungsschriften: Klasse je Zeichen (MCM umnummeriert), sonst NULL */
 } norm_buf;
@@ -2854,7 +2915,7 @@ static bool norm_decomp(const norm_buf* o, uint32_t ab, uint32_t* a, uint32_t* b
 }
 
 static bool norm_comp(const norm_buf* o, uint32_t a, uint32_t b, uint32_t* ab) {
-    if (o->khmer && ucd_is_mark(a)) return false;
+    if ((o->khmer || o->use) && ucd_is_mark(a)) return false;
     if (o->indic) {
         if (ucd_is_mark(a)) return false; /* geteilte Matras nicht wieder zusammensetzen */
         if (a == 0x09AFu && b == 0x09BCu) {
@@ -2981,7 +3042,9 @@ static void normalize(const nhal_ttf_font* f, const uint32_t* cps, uint32_t coun
 
 enum { REPH_IMPLICIT, REPH_EXPLICIT, REPH_LOG_REPHA };
 enum { IS_DEVA, IS_BENG, IS_GURU, IS_GUJR, IS_ORYA, IS_TAML, IS_TELU, IS_KNDA, IS_MLYM };
-enum { SYL_CONSONANT, SYL_VOWEL, SYL_STANDALONE, SYL_SYMBOL, SYL_BROKEN, SYL_OTHER };
+enum { SYL_CONSONANT, SYL_VOWEL, SYL_STANDALONE, SYL_SYMBOL, SYL_BROKEN, SYL_OTHER,
+       /* USE (gebrochen = SYL_BROKEN, keine Silbe = SYL_OTHER) */
+       SYL_U_VIRAMA, SYL_U_SAKOT, SYL_U_STANDARD, SYL_U_NUMJOIN, SYL_U_NUMERAL, SYL_U_SYMBOL, SYL_U_HIERO };
 
 typedef struct indic_config {
     uint32_t tag_new, tag_old, virama;
@@ -3056,24 +3119,24 @@ static bool is_joiner(const gaux* a) { return is_one_of(a, IC_JOINER_FLAGS); }
  * s SM nach der Basis, P Matra nach der Basis, A Akzent, D VD, p Platzhalter,
  * o Dotted Circle, r Register-Shifter, e Repha, m Medial, y Symbol,
  * c Konsonant mit Stacker, . beliebig. */
-#define NFA_MAX 640u
+#define NFA_MAX 2048u
 #define NFA_NONE 0xFFFFu
 #define FRAG_OUT 64u
 
 typedef struct nfa {
-    uint32_t set[NFA_MAX];
+    uint64_t set[NFA_MAX];
     uint16_t out1[NFA_MAX], out2[NFA_MAX];
     uint8_t kind[NFA_MAX]; /* 0 Zeichen, 1 Verzweigung, 2 Ende */
     uint8_t accept[NFA_MAX];
-    uint16_t starts[8];
-    uint8_t types[8]; /* Silbenart je Regel (SYL_*) */
+    uint16_t starts[12];
+    uint8_t types[12]; /* Silbenart je Regel (SYL_*) */
     uint32_t n, npat;
     const char* p;
     bool bad;
-    uint8_t abc; /* Alphabet der Regeln: ABC_INDIC, ABC_KHMER, ABC_MYANMAR */
+    uint8_t abc; /* Alphabet der Regeln: ABC_INDIC, ABC_KHMER, ABC_MYANMAR, ABC_USE */
 } nfa;
 
-enum { ABC_INDIC, ABC_KHMER, ABC_MYANMAR };
+enum { ABC_INDIC, ABC_KHMER, ABC_MYANMAR, ABC_USE };
 
 typedef struct frag {
     uint16_t start, nout;
@@ -3166,14 +3229,23 @@ static uint8_t myanmar_cat(uint32_t u) {
     }
 }
 
-static uint32_t nfa_symbol_myanmar(char c) {
+/* USE: ein Zeichen je Kategorie in der Reihenfolge von UC_* (siehe U_* unten). */
+static const char k_use_sym[] = "OBNgcUHhzwR1234567890abdefijklCImnpSGJqrVMsK";
+
+static uint64_t nfa_symbol_use(char c) {
+    for (uint32_t k = 0; k_use_sym[k]; ++k)
+        if (k_use_sym[k] == c) return (uint64_t)1 << k;
+    return ~(uint64_t)0; /* '.' */
+}
+
+static uint64_t nfa_symbol_myanmar(char c) {
     static const char sym[] = "CIDHnjSAGoRcabLPshrwyTvlQ";
     for (uint32_t k = 0; sym[k]; ++k)
         if (sym[k] == c) return ICF(k + 1u);
-    return 0xFFFFFFFFu; /* '.' */
+    return ~(uint64_t)0; /* '.' */
 }
 
-static uint32_t nfa_symbol_khmer(char c) {
+static uint64_t nfa_symbol_khmer(char c) {
     switch (c) {
     case 'C': return ICF(KC_C);
     case 'R': return ICF(KC_RA);
@@ -3190,11 +3262,11 @@ static uint32_t nfa_symbol_khmer(char c) {
     case 't': return ICF(KC_ROB);
     case 'x': return ICF(KC_XG);
     case 'y': return ICF(KC_YG);
-    default: return 0xFFFFFFFFu; /* '.' */
+    default: return ~(uint64_t)0; /* '.' */
     }
 }
 
-static uint32_t nfa_symbol(char c) {
+static uint64_t nfa_symbol(char c) {
     switch (c) {
     case 'C': return ICF(IC_C);
     case 'R': return ICF(IC_RA);
@@ -3216,11 +3288,11 @@ static uint32_t nfa_symbol(char c) {
     case 'm': return ICF(IC_CM);
     case 'y': return ICF(IC_SYMBOL);
     case 'c': return ICF(IC_CS);
-    default: return 0xFFFFFFFFu; /* '.' */
+    default: return ~(uint64_t)0; /* '.' */
     }
 }
 
-static uint16_t nfa_state(nfa* m, uint8_t kind, uint32_t set) {
+static uint16_t nfa_state(nfa* m, uint8_t kind, uint64_t set) {
     if (m->n >= NFA_MAX) {
         m->bad = true;
         return 0;
@@ -3247,8 +3319,11 @@ static void frag_patch(nfa* m, const frag* f, uint16_t to) {
 
 static void nfa_alt(nfa* m, frag* out);
 
-static uint32_t nfa_sym(const nfa* m, char c) {
-    return m->abc == ABC_KHMER ? nfa_symbol_khmer(c) : m->abc == ABC_MYANMAR ? nfa_symbol_myanmar(c) : nfa_symbol(c);
+static uint64_t nfa_sym(const nfa* m, char c) {
+    return m->abc == ABC_KHMER     ? nfa_symbol_khmer(c)
+           : m->abc == ABC_MYANMAR ? nfa_symbol_myanmar(c)
+           : m->abc == ABC_USE     ? nfa_symbol_use(c)
+                                   : nfa_symbol(c);
 }
 
 static void nfa_atom(nfa* m, frag* out) {
@@ -3260,7 +3335,7 @@ static void nfa_atom(nfa* m, frag* out) {
         else m->bad = true;
         return;
     }
-    uint32_t set = 0;
+    uint64_t set = 0;
     if (c == '[') {
         for (++m->p; *m->p && *m->p != ']'; ++m->p) set |= nfa_sym(m, *m->p);
         if (*m->p) ++m->p;
@@ -3346,6 +3421,19 @@ static void nfa_alt(nfa* m, frag* f) {
 #define M_POST "(Ph?l?s*a*A*(Ds?)?)"
 #define M_TAIL "((H[CRI]v?)*(H|(s*" M_MEDIAL M_MAIN M_POST "*((TA*D?s?)|[SQ])*[jn]?)))"
 
+/* USE (wie HarfBuzz 15): Symbole je Kategorie (k_use_sym), Bausteine der Silben. */
+#define U_H "[HVIS]" /* H, HVM, IS, Sk */
+#define U_CM "(0*a*((" U_H "B|U)0*a*)*)"
+#define U_MIDDLE "(" U_CM "(9?6?7?8?)((1*b*d*e*)|H)(V?2*f*i*j*)(SB)*)"
+#define U_CTAIL "(" U_MIDDLE "(3*4*5*)((m*n*)|p?))"
+#define U_NJTAIL "((hN)*h)"
+#define U_NUMTAIL "(hN(hN)*)"
+#define U_SYMTAIL "((kk*l*)|ll*)"
+#define U_VTTAIL "(" U_CM "[IK])"
+#define U_SKTAIL "(" U_MIDDLE "S)"
+#define U_TAIL "(" U_CTAIL "|" U_SKTAIL "|" U_SYMTAIL "|" U_VTTAIL ")"
+#define U_START "([RC]?[Bg])"
+
 static void nfa_build(nfa* m, uint8_t abc) {
     static const char* const indic[6] = {
         "[ec]?" I_CN I_COMPLEX,                       /* Konsonantensilbe */
@@ -3360,12 +3448,29 @@ static void nfa_build(nfa* m, uint8_t abc) {
     static const uint8_t kh_types[3] = { SYL_CONSONANT, SYL_BROKEN, SYL_OTHER };
     static const char* const my[4] = { "((RsH|c)?[CRIGo]v?" M_TAIL ")", "[jn]", "((RsH)?v?" M_TAIL ")", "." };
     static const uint8_t my_types[4] = { SYL_CONSONANT, SYL_OTHER, SYL_BROKEN, SYL_OTHER };
-    const char* const* patterns = abc == ABC_KHMER ? kh : abc == ABC_MYANMAR ? my : indic;
-    const uint8_t* types = abc == ABC_KHMER ? kh_types : abc == ABC_MYANMAR ? my_types : indic_types;
+    static const char* const use[10] = {
+        U_START U_VTTAIL "z?",                                  /* endet mit Virama */
+        U_START U_SKTAIL "z?",                                  /* endet mit Sakot */
+        U_START U_CTAIL "z?",                                   /* Standard */
+        "N" U_NJTAIL "z?",                                      /* Zahl mit Zahl-Joiner am Ende */
+        "N" U_NUMTAIL "?z?",                                    /* Zahl */
+        "[Ogq]" U_TAIL "z?",                                    /* Symbol */
+        "q*Gs?M?r*(Jq*(Gs?M?r*)?)*z?",                          /* Hieroglyphen */
+        "p",                                                    /* FMPst allein */
+        "R?(" U_TAIL "|" U_NJTAIL "|" U_NUMTAIL ")z?",          /* gebrochen */
+        ".",                                                    /* anderes */
+    };
+    static const uint8_t use_types[10] = { SYL_U_VIRAMA, SYL_U_SAKOT,  SYL_U_STANDARD, SYL_U_NUMJOIN, SYL_U_NUMERAL,
+                                           SYL_U_SYMBOL, SYL_U_HIERO,  SYL_OTHER,      SYL_BROKEN,    SYL_OTHER };
+    const char* const* patterns = abc == ABC_KHMER ? kh : abc == ABC_MYANMAR ? my : abc == ABC_USE ? use : indic;
+    const uint8_t* types = abc == ABC_KHMER     ? kh_types
+                           : abc == ABC_MYANMAR ? my_types
+                           : abc == ABC_USE     ? use_types
+                                                : indic_types;
     m->n = 0;
     m->bad = false;
     m->abc = abc;
-    m->npat = abc == ABC_KHMER ? 3u : abc == ABC_MYANMAR ? 4u : 6u;
+    m->npat = abc == ABC_KHMER ? 3u : abc == ABC_MYANMAR ? 4u : abc == ABC_USE ? 10u : 6u;
     for (uint32_t k = 0; k < m->npat; ++k) {
         frag f;
         m->types[k] = types[k];
@@ -3397,50 +3502,87 @@ static void nfa_add(const nfa* m, uint8_t* on, uint16_t* list, uint32_t* n, uint
 }
 
 /* Silben finden: längster Treffer, bei Gleichstand die frühere Regel. */
-static void indic_syllables(gaux* aux, uint32_t count, uint8_t abc) {
+/* Arbeitsspeicher des Automaten (auf dem Heap: für USE zu groß für den Stack). */
+typedef struct nfa_work {
     nfa m;
-    nfa_build(&m, abc);
     uint8_t on[NFA_MAX];
     uint16_t cur[NFA_MAX], next[NFA_MAX], stack[NFA_MAX];
+} nfa_work;
+
+/* Silben nach den Regeln des Alphabets abc (längste Übereinstimmung, bei
+ * Gleichstand die frühere Regel). USE wie HarfBuzz: CGJ und ein ZWNJ vor
+ * einer Mark sieht der Automat nicht, sie gehören zur Silbe davor (am
+ * Anfang zu keiner). u = Zeichen. */
+static void indic_syllables(gaux* aux, const uint32_t* u, uint32_t count, uint8_t abc) {
+    const size_t idx_bytes = (size_t)count * sizeof(uint32_t);
+    nfa_work* w = (nfa_work*)galloc(sizeof *w);
+    uint32_t* idx = (uint32_t*)galloc(idx_bytes);
+    if (!w || !idx) {
+        gfree(w, sizeof *w);
+        gfree(idx, idx_bytes);
+        for (uint32_t k = 0; k < count; ++k) aux[k].syl = k + 1u, aux[k].stype = SYL_OTHER;
+        return;
+    }
+    nfa* m = &w->m;
+    nfa_build(m, abc);
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < count; ++k) {
+        if (abc == ABC_USE && aux[k].cat == UC_CGJ) continue;
+        if (abc == ABC_USE && aux[k].cat == UC_ZWNJ) {
+            uint32_t j = k + 1u;
+            while (j < count && aux[j].cat == UC_CGJ) ++j;
+            if (j < count && ucd_is_mark(u[j])) continue;
+        }
+        idx[n++] = k;
+    }
     uint32_t serial = 0;
-    for (uint32_t i = 0; i < count;) {
-        uint32_t best = 1, best_pat = m.npat - 1u;
-        if (!m.bad) {
+    if (n && idx[0]) { /* Übersprungene am Anfang: eigene Einheit ohne Silbe */
+        ++serial;
+        for (uint32_t k = 0; k < idx[0]; ++k) aux[k].syl = serial, aux[k].stype = SYL_OTHER;
+    }
+    for (uint32_t i = 0; i < n;) {
+        uint32_t best = 1, best_pat = m->npat - 1u;
+        if (!m->bad) {
             uint32_t nc = 0;
-            memset(on, 0, m.n);
-            for (uint32_t k = 0; k < m.npat; ++k) nfa_add(&m, on, cur, &nc, m.starts[k], stack);
+            memset(w->on, 0, m->n);
+            for (uint32_t k = 0; k < m->npat; ++k) nfa_add(m, w->on, w->cur, &nc, m->starts[k], w->stack);
             best = 0;
             for (uint32_t j = i;; ++j) {
                 for (uint32_t k = 0; k < nc; ++k) {
-                    const uint16_t x = cur[k];
-                    if (m.kind[x] != 2 || j == i) continue;
-                    if (j - i > best || (j - i == best && m.accept[x] < best_pat)) {
+                    const uint16_t x = w->cur[k];
+                    if (m->kind[x] != 2 || j == i) continue;
+                    if (j - i > best || (j - i == best && m->accept[x] < best_pat)) {
                         best = j - i;
-                        best_pat = m.accept[x];
+                        best_pat = m->accept[x];
                     }
                 }
-                if (j == count || !nc) break;
+                if (j == n || !nc) break;
                 uint32_t nn = 0;
-                memset(on, 0, m.n);
+                memset(w->on, 0, m->n);
+                const uint32_t cat = aux[idx[j]].cat;
                 for (uint32_t k = 0; k < nc; ++k) {
-                    const uint16_t x = cur[k];
-                    if (m.kind[x] == 0 && ((m.set[x] >> aux[j].cat) & 1u)) nfa_add(&m, on, next, &nn, m.out1[x], stack);
+                    const uint16_t x = w->cur[k];
+                    if (m->kind[x] == 0 && ((m->set[x] >> cat) & 1u)) nfa_add(m, w->on, w->next, &nn, m->out1[x], w->stack);
                 }
-                memcpy(cur, next, nn * sizeof cur[0]);
+                memcpy(w->cur, w->next, nn * sizeof w->cur[0]);
                 nc = nn;
             }
-            if (!best) best = 1, best_pat = m.npat - 1u;
+            if (!best) best = 1, best_pat = m->npat - 1u;
         }
         ++serial;
-        for (uint32_t k = i; k < i + best && k < count; ++k) {
+        uint8_t type = m->bad ? (uint8_t)SYL_OTHER : m->types[best_pat];
+        /* Myanmar: ein einzelnes SMPst ist keine gebrochene Silbe (wie HarfBuzz) */
+        if (abc == ABC_MYANMAR && best == 1u && type == SYL_BROKEN && aux[idx[i]].cat == MC_SMPST) type = SYL_OTHER;
+        const uint32_t from = idx[i], to = i + best < n ? idx[i + best] : count;
+        for (uint32_t k = from; k < to; ++k) {
             aux[k].syl = serial;
-            aux[k].stype = m.bad ? (uint8_t)SYL_OTHER : m.types[best_pat];
-            /* Myanmar: ein einzelnes SMPst ist keine gebrochene Silbe (wie HarfBuzz) */
-            if (abc == ABC_MYANMAR && best == 1u && aux[k].stype == SYL_BROKEN && aux[k].cat == MC_SMPST)
-                aux[k].stype = SYL_OTHER;
+            aux[k].stype = type;
         }
         i += best;
     }
+    for (uint32_t k = 0; k < count && !n; ++k) aux[k].syl = 1u, aux[k].stype = SYL_OTHER; /* nur Übersprungene */
+    gfree(w, sizeof *w);
+    gfree(idx, idx_bytes);
 }
 
 /* Glyphen samt Cluster und Zusatzdaten umstellen. */
@@ -3671,8 +3813,20 @@ static void indic_initial_syllable(shaper* s, const indic_plan* P, uint32_t star
 
 static void indic_initial(shaper* s, const indic_plan* P) {
     gaux* A = s->aux;
-    for (uint32_t i = 0; i < s->n; ++i)
-        if (A[i].pos == IP_BASE_C) A[i].pos = consonant_position(s->f, P, s->g[i]);
+    uint32_t seen_g[8];
+    uint8_t seen_pos[8];
+    uint32_t seen = 0; /* Position je Glyphe merken (die Prüfung kostet bei großen Schriften) */
+    for (uint32_t i = 0; i < s->n; ++i) {
+        if (A[i].pos != IP_BASE_C) continue;
+        uint32_t k = 0;
+        while (k < seen && k < 8u && seen_g[k] != s->g[i]) ++k;
+        if (k == seen || k == 8u) {
+            k = seen++ % 8u;
+            seen_g[k] = s->g[i];
+            seen_pos[k] = consonant_position(s->f, P, s->g[i]);
+        }
+        A[i].pos = seen_pos[k];
+    }
     /* Gebrochene Silben: Dotted Circle davor (nach einem Repha) */
     const uint32_t dc = tt_glyph_index(s->f, 0x25CCu);
     if (dc) {
@@ -3866,8 +4020,10 @@ static void indic_final(shaper* s, const indic_plan* P) {
     }
 }
 
-/* Dotted Circle vor jede gebrochene Silbe (ohne Repha), Kategorie dc. */
-static void insert_dotted_circles(shaper* s, uint8_t dc_cat) {
+/* Dotted Circle in jede gebrochene Silbe, nach führenden Glyphen der
+ * Kategorie repha (0xFF = keine); Kategorie dc_cat, Maske und Cluster vom
+ * Silbenanfang (wie HarfBuzz). */
+static void insert_dotted_circles(shaper* s, uint8_t dc_cat, uint8_t repha) {
     const uint32_t dc = tt_glyph_index(s->f, 0x25CCu);
     if (!dc) return;
     uint32_t last = 0;
@@ -3876,12 +4032,15 @@ static void insert_dotted_circles(shaper* s, uint8_t dc_cat) {
         last = s->aux[i].syl;
         gaux a = s->aux[i];
         const uint32_t cl = s->cl ? s->cl[i] : 0;
-        if (!splice(s, i, 0, &dc, 1)) break;
+        uint32_t j = i;
+        while (repha != 0xFFu && j < s->n && s->aux[j].syl == last && s->aux[j].cat == repha) ++j;
+        if (!splice(s, j, 0, &dc, 1)) break;
         a.cat = dc_cat;
         a.props = GP_NOCLASS;
         a.ign = IGN_NONE;
-        s->aux[i] = a;
-        if (s->cl) s->cl[i] = cl;
+        s->aux[j] = a;
+        if (s->cl) s->cl[j] = cl;
+        i = j;
     }
 }
 
@@ -3913,7 +4072,7 @@ static void khmer_syllable(shaper* s, uint32_t start, uint32_t end) {
 
 /* Khmer vor allen Lookups: Dotted Circle vor gebrochene Silben, dann je Silbe umordnen. */
 static void khmer_reorder(shaper* s) {
-    insert_dotted_circles(s, KC_DC);
+    insert_dotted_circles(s, KC_DC, 0xFFu);
     gaux* A = s->aux;
     for (uint32_t i = 0; i < s->n;) {
         uint32_t e = i + 1u;
@@ -3988,11 +4147,132 @@ static void myanmar_syllable(shaper* s, uint32_t start, uint32_t end) {
 }
 
 static void myanmar_reorder(shaper* s) {
-    insert_dotted_circles(s, MC_DC);
+    insert_dotted_circles(s, MC_DC, 0xFFu);
     for (uint32_t i = 0; i < s->n;) {
         uint32_t e = i + 1u;
         while (e < s->n && s->aux[e].syl == s->aux[i].syl) ++e;
         if (s->aux[i].stype == SYL_CONSONANT || s->aux[i].stype == SYL_BROKEN) myanmar_syllable(s, i, e);
+        i = e;
+    }
+}
+
+/* ── USE (Universal Shaping Engine, wie HarfBuzz 15) ─────────────────── */
+
+static uint8_t use_cat(uint32_t u) {
+    uint32_t lo = 0, hi = sizeof ucd_use_table / sizeof ucd_use_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (u < ucd_use_table[mid].lo) hi = mid;
+        else if (u > (ucd_use_table[mid].hi_ccc & 0xFFFFFFu)) lo = mid + 1u;
+        else return (uint8_t)(ucd_use_table[mid].hi_ccc >> 24);
+    }
+    return UC_O;
+}
+
+/* Schriften, die HarfBuzz mit der USE formt (OpenType-Skript-Tags). */
+static bool use_script(uint32_t script) {
+    static const char k[] = "tibtmongsinhbuhdhanotglgtagblimbtalebugikharsylotfngbalinko phagchamkalilepcrjngsaur"
+                            "sundegypjavakthimteilanatavtbatkbrahmandcakmplrdshrdtakrdupl"
+                            "grankhojsindmahjmanimodihmngphlpsiddtirhahommultadlmbhksmarcnewagonmsoyozanbdogrgong"
+                            "rohgmakamedfsogosogdelymnandhmnpwchochrsdiakkitsyezicpmnougrtnsatotovithkawinagm"
+                            "garagukhkraionaosunutodrtutgberfsidttayotolsjurcpcunseal";
+    for (size_t i = 0; i + 4u <= sizeof k - 1u; i += 4u)
+        if (script == TAG(k[i], k[i + 1u], k[i + 2u], k[i + 3u])) return true;
+    return false;
+}
+
+static bool use_halant(const gaux* a) {
+    return (a->cat == UC_H || a->cat == UC_HVM || a->cat == UC_IS) && !(a->props & GP_LIGATED);
+}
+
+/* Masken vor GSUB: rphf auf die ersten Glyphen jeder Silbe (eine bei
+ * Repha, sonst bis zu drei); Formen nach Silben, wenn die Schrift nicht
+ * wie Arabisch verbindet (dann setzt joining_forms sie). */
+static void use_masks(gaux* aux, uint32_t count, bool topographical) {
+    uint32_t last_start = 0, last_form = 0;
+    for (uint32_t i = 0; i < count;) {
+        uint32_t e = i + 1u;
+        while (e < count && aux[e].syl == aux[i].syl) ++e;
+        const uint32_t limit = aux[i].cat == UC_R ? 1u : (e - i < 3u ? e - i : 3u);
+        if (topographical) {
+            const uint8_t t = aux[i].stype;
+            if (t == SYL_U_HIERO || t == SYL_OTHER) {
+                last_form = 0;
+            } else {
+                const bool join = last_form == FORM_FINA || last_form == FORM_ISOL;
+                if (join) {
+                    last_form = last_form == FORM_FINA ? FORM_MEDI : FORM_INIT;
+                    for (uint32_t k = last_start; k < i; ++k) aux[k].mask = (uint16_t)((aux[k].mask & ~FORM_ALL) | last_form);
+                }
+                last_form = join ? FORM_FINA : FORM_ISOL;
+                for (uint32_t k = i; k < e; ++k) aux[k].mask = (uint16_t)((aux[k].mask & ~FORM_ALL) | last_form);
+            }
+        }
+        for (uint32_t k = i; k < i + limit; ++k) aux[k].mask |= IND_RPHF;
+        last_start = i;
+        i = e;
+    }
+}
+
+/* Nach rphf: die erste ersetzte Glyphe im rphf-Bereich wird Repha; nach
+ * pref: die erste ersetzte Glyphe der Silbe verhält sich wie VPre. */
+static void use_record(shaper* s, bool rphf) {
+    gaux* A = s->aux;
+    for (uint32_t i = 0; i < s->n;) {
+        uint32_t e = i + 1u;
+        while (e < s->n && A[e].syl == A[i].syl) ++e;
+        for (uint32_t k = i; k < e && (!rphf || (A[k].mask & IND_RPHF)); ++k)
+            if (A[k].props & GP_SUBST) {
+                A[k].cat = rphf ? UC_R : UC_VPRE;
+                break;
+            }
+        i = e;
+    }
+}
+
+static void clear_subst(shaper* s) {
+    for (uint32_t i = 0; i < s->n; ++i) s->aux[i].props &= (uint8_t)~GP_SUBST;
+}
+
+/* Eine Silbe: Repha vor die erste Glyphe nach der Basis (oder ans Ende),
+ * VPre/VMPre an den Anfang bzw. hinter das letzte Halant. */
+static void use_syllable(shaper* s, uint32_t start, uint32_t end) {
+    gaux* A = s->aux;
+    const uint8_t t = A[start].stype;
+    if (t != SYL_U_VIRAMA && t != SYL_U_SAKOT && t != SYL_U_STANDARD && t != SYL_U_SYMBOL && t != SYL_BROKEN) return;
+    const uint64_t post = (1ull << UC_FABV) | (1ull << UC_FBLW) | (1ull << UC_FPST) | (1ull << UC_FMABV) |
+                          (1ull << UC_FMBLW) | (1ull << UC_FMPST) | (1ull << UC_MABV) | (1ull << UC_MBLW) |
+                          (1ull << UC_MPST) | (1ull << UC_MPRE) | (1ull << UC_VABV) | (1ull << UC_VBLW) |
+                          (1ull << UC_VPST) | (1ull << UC_VPRE) | (1ull << UC_VMABV) | (1ull << UC_VMBLW) |
+                          (1ull << UC_VMPST) | (1ull << UC_VMPRE);
+    if (A[start].cat == UC_R && end - start > 1u) {
+        for (uint32_t i = start + 1u; i < end; ++i) {
+            const bool is_post = ((post >> A[i].cat) & 1u) || use_halant(&A[i]);
+            if (is_post || i == end - 1u) {
+                if (is_post) --i;
+                merge_clusters(s, start, i + 1u);
+                gmove(s, start, i);
+                break;
+            }
+        }
+    }
+    uint32_t j = start;
+    for (uint32_t i = start; i < end; ++i) {
+        if (use_halant(&A[i])) {
+            j = i + 1u;
+        } else if ((A[i].cat == UC_VPRE || A[i].cat == UC_VMPRE) && !(A[i].props & GP_COMPONENT) && j < i) {
+            merge_clusters(s, j, i + 1u);
+            gmove(s, i, j);
+        }
+    }
+}
+
+static void use_reorder(shaper* s) {
+    insert_dotted_circles(s, UC_B, UC_R);
+    for (uint32_t i = 0; i < s->n;) {
+        uint32_t e = i + 1u;
+        while (e < s->n && s->aux[e].syl == s->aux[i].syl) ++e;
+        use_syllable(s, i, e);
         i = e;
     }
 }
@@ -4127,7 +4407,7 @@ static void fallback_ligatures(shaper* s, const uint16_t* table, uint32_t rows, 
             if (!ok) continue;
             merge_clusters(s, i, pos[k - 1u] + 1u);
             s->g[i] = lig;
-            s->aux[i].props = (uint8_t)((s->aux[i].props | GP_SUBST | GP_LIGATED) & ~GP_MULTIPLIED);
+            s->aux[i].props = (uint8_t)((s->aux[i].props | GP_SUBST | GP_LIGATED) & ~(GP_MULTIPLIED | GP_COMPONENT));
             for (uint32_t c = k - 1u; c >= 1u; --c) remove_at(s, pos[c]);
             done = true;
         }
@@ -4170,11 +4450,18 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     const uint32_t my_tags[2] = { TAG('m', 'y', 'm', '2'), TAG('m', 'y', 'm', 'r') };
     uint32_t my_chosen = 0;
     if (myanmar && f->gsub) (void)find_langsys(f, my_tags, 2, d ? d->language : 0, &my_chosen);
+    /* USE-Schriften: eigener Shaper, außer die Schrift führt sie unter
+     * 'DFLT' oder 'latn' (dann wie HarfBuzz ohne Shaper) */
+    const bool use = use_script(script);
+    uint32_t use_chosen = 0;
+    if (use && f->gsub) (void)find_langsys(f, &script, 1, d ? d->language : 0, &use_chosen);
     const int mode = ind >= 0                                     ? MODE_INDIC
                      : script == TAG('k', 'h', 'm', 'r')            ? MODE_KHMER
                      : myanmar && my_chosen == TAG('m', 'y', 'm', '2') ? MODE_MYANMAR
-                     : joining_script(script)                       ? MODE_JOIN
-                                                                    : MODE_PLAIN;
+                     : use ? (use_chosen == TAG('D', 'F', 'L', 'T') || use_chosen == TAG('l', 'a', 't', 'n') ? MODE_PLAIN
+                                                                                                         : MODE_USE)
+                     : joining_script(script) ? MODE_JOIN
+                                              : MODE_PLAIN;
     bool plain = true; /* nur Zeichen unter U+00C0: Normalisierung ändert nichts */
     for (uint32_t k = 0; k < count && plain; ++k) plain = cps[k] < 0xC0u;
     if (plain) {
@@ -4214,7 +4501,16 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             }
             if (r) tmp[n] = 0x25CCu, map[n++] = ucd_is_mark(cps[i]) ? grapheme : i; /* Cluster des Folgezeichens */
         }
-        norm_buf o = { glyphs, clusters, 0, capacity, false, mode == MODE_INDIC, mode == MODE_KHMER, mode == MODE_MYANMAR, map,
+        norm_buf o = { glyphs,
+                       clusters,
+                       0,
+                       capacity,
+                       false,
+                       mode == MODE_INDIC,
+                       mode == MODE_KHMER,
+                       mode == MODE_MYANMAR || mode == MODE_USE,
+                       mode == MODE_USE,
+                       map,
                        mode == MODE_JOIN ? (uint8_t*)(tmp + words) : NULL };
         normalize(f, tmp, n, &o);
         g_alloc->free(g_alloc->user, tmp, bytes);
@@ -4245,14 +4541,24 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
             }
             if (mode == MODE_KHMER) aux[k].cat = khmer_cat(u);
             if (mode == MODE_MYANMAR) aux[k].cat = myanmar_cat(u);
+            if (mode == MODE_USE) aux[k].cat = use_cat(u);
         }
         /* CGJ bleibt nur versteckt, wo er eine Umordnung der Marks verhindert (wie HarfBuzz). */
         for (uint32_t k = 1; k + 1u < count; ++k)
             if (glyphs[k] == 0x034Fu && (!norm_ccc(glyphs[k + 1u]) || norm_ccc(glyphs[k - 1u]) <= norm_ccc(glyphs[k + 1u])))
                 aux[k].ign = IGN_PLAIN;
-        if (mode == MODE_JOIN) joining_forms(glyphs, count, aux);
-        if (mode == MODE_INDIC || mode == MODE_KHMER || mode == MODE_MYANMAR)
-            indic_syllables(aux, count, mode == MODE_KHMER ? ABC_KHMER : mode == MODE_MYANMAR ? ABC_MYANMAR : ABC_INDIC);
+        const bool use_join = mode == MODE_USE && joining_script(script);
+        if (mode == MODE_JOIN || use_join) joining_forms(glyphs, count, aux);
+        /* Mongolisch: Varianten-Selektoren übernehmen die Form davor (wie HarfBuzz) */
+        for (uint32_t k = 1; use_join && script == TAG('m', 'o', 'n', 'g') && k < count; ++k)
+            if ((glyphs[k] >= 0x180Bu && glyphs[k] <= 0x180Du) || glyphs[k] == 0x180Fu) aux[k].mask = aux[k - 1u].mask;
+        if (mode == MODE_INDIC || mode == MODE_KHMER || mode == MODE_MYANMAR || mode == MODE_USE)
+            indic_syllables(aux, glyphs, count,
+                            mode == MODE_KHMER     ? ABC_KHMER
+                            : mode == MODE_MYANMAR ? ABC_MYANMAR
+                            : mode == MODE_USE     ? ABC_USE
+                                                   : ABC_INDIC);
+        if (mode == MODE_USE) use_masks(aux, count, !use_join);
     }
     for (uint32_t k = 0; k < count; ++k) glyphs[k] = tt_glyph_index(f, glyphs[k]);
     shaper s;
@@ -4296,12 +4602,16 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         for (uint32_t stage = 0; stage < 256u && !s.overflow; ++stage) {
             if (mode == MODE_KHMER && stage == 1u) khmer_reorder(&s);
             if (mode == MODE_MYANMAR && stage == 2u) myanmar_reorder(&s);
+            if (mode == MODE_USE && stage == 2u) clear_subst(&s);
+            if (mode == MODE_USE && stage == 3u) use_record(&s, true), clear_subst(&s);
+            if (mode == MODE_USE && stage == 4u) use_record(&s, false);
+            if (mode == MODE_USE && stage == 5u) use_reorder(&s);
             if (mode == MODE_INDIC && stage == 2u) indic_initial(&s, &P);
             if (mode == MODE_INDIC && stage == INDIC_STAGE_FINAL) indic_final(&s, &P);
             if (fallback && stage == 10u) arabic_fallback(&s);
             for (; k < nl && list[k].stage == stage && !s.overflow; ++k) apply_lookup_all(&s, &list[k]);
             if (k >= nl && (mode != MODE_INDIC || stage >= INDIC_STAGE_FINAL) && (mode != MODE_KHMER || stage >= 1u) &&
-                (mode != MODE_MYANMAR || stage >= 2u) &&
+                (mode != MODE_MYANMAR || stage >= 2u) && (mode != MODE_USE || stage >= 5u) &&
                 (!fallback || stage >= 10u))
                 break;
         }
