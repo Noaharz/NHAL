@@ -1021,3 +1021,228 @@ impl Context {
         self.table::<NetTls>().map(|t| Tls { table: t })
     }
 }
+
+/* ── net.resolve, net.socket_tcp ────────────────────────────────────────── */
+
+/// Adressfamilie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    V4,
+    V6,
+}
+
+/// Netzadresse wie `nhal_net_address`: IPv4 in den ersten 4 Bytes, Port in Host-Reihenfolge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Address {
+    pub family: Family,
+    pub bytes: [u8; 16],
+    pub port: u16,
+}
+
+impl Address {
+    /// IPv4-Adresse aus vier Bytes.
+    pub fn v4(a: [u8; 4], port: u16) -> Address {
+        let mut bytes = [0u8; 16];
+        bytes[..4].copy_from_slice(&a);
+        Address { family: Family::V4, bytes, port }
+    }
+    fn to_raw(self) -> sys::nhal_net_address {
+        let family = if self.family == Family::V4 { sys::NHAL_NET_IPV4 } else { sys::NHAL_NET_IPV6 };
+        sys::nhal_net_address { family, bytes: self.bytes, port: self.port }
+    }
+    fn from_raw(r: &sys::nhal_net_address) -> Address {
+        let family = if r.family == sys::NHAL_NET_IPV6 { Family::V6 } else { Family::V4 };
+        Address { family, bytes: r.bytes, port: r.port }
+    }
+}
+
+fn empty_address() -> sys::nhal_net_address {
+    sys::nhal_net_address { family: 0, bytes: [0; 16], port: 0 }
+}
+
+pub struct NetResolve;
+impl Feature for NetResolve {
+    const NAME: &'static str = "net.resolve";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_resolve_v1;
+}
+
+/// Namensauflösung aus net.resolve; blockiert, bis das System antwortet.
+#[derive(Clone, Copy)]
+pub struct Resolver<'a> {
+    table: &'a sys::nhal_net_resolve_v1,
+}
+
+impl Resolver<'_> {
+    /// Adressen für `host` mit `port`; `family` None = beide Familien.
+    pub fn resolve(&self, host: &str, port: u16, family: Option<Family>) -> Result<Vec<Address>, Error> {
+        let h = c_path(host)?;
+        let fam = match family {
+            None => 0u32,
+            Some(Family::V4) => sys::NHAL_NET_IPV4 as u32,
+            Some(Family::V6) => sys::NHAL_NET_IPV6 as u32,
+        };
+        let mut out = [empty_address(); 32];
+        let mut count = 0u32;
+        check(unsafe { (self.table.resolve)(h.as_ptr(), port, fam, out.as_mut_ptr(), out.len() as u32, &mut count) })?;
+        Ok(out[..(count as usize).min(out.len())].iter().map(Address::from_raw).collect())
+    }
+}
+
+pub struct NetTcp;
+impl Feature for NetTcp {
+    const NAME: &'static str = "net.socket_tcp";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_socket_tcp_v1;
+}
+
+/// TCP aus net.socket_tcp; alles nicht blockierend, `Code::Busy` = gerade nicht.
+#[derive(Clone, Copy)]
+pub struct Tcp<'a> {
+    table: &'a sys::nhal_net_socket_tcp_v1,
+}
+
+impl<'a> Tcp<'a> {
+    /// Adresse aus Text (IPv4, IPv6 in eckigen Klammern, jeweils mit oder ohne Port).
+    pub fn parse(&self, text: &str) -> Result<Address, Error> {
+        let t = c_path(text)?;
+        let mut a = empty_address();
+        check(unsafe { (self.table.parse_address)(t.as_ptr(), &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+    pub fn format(&self, address: &Address) -> String {
+        let raw = address.to_raw();
+        let mut buf = [0 as c_char; sys::NHAL_NET_ADDRESS_TEXT_MAX];
+        unsafe { (self.table.format_address)(&raw, buf.as_mut_ptr(), buf.len()) };
+        text(buf.as_ptr())
+    }
+    /// Server; Port 0 = vom System gewählt (`local_address` verrät ihn).
+    pub fn listen(&self, bind: &Address, backlog: u32) -> Result<TcpSocket<'a>, Error> {
+        let raw = bind.to_raw();
+        let mut s = std::ptr::null_mut();
+        check(unsafe { (self.table.listen)(&raw, backlog, &mut s) })?;
+        Ok(TcpSocket { table: self.table, raw: s })
+    }
+    /// Verbindung anstoßen; `TcpSocket::connected` sagt, wie weit der Aufbau ist.
+    pub fn connect(&self, to: &Address) -> Result<TcpSocket<'a>, Error> {
+        let raw = to.to_raw();
+        let mut s = std::ptr::null_mut();
+        check(unsafe { (self.table.connect)(&raw, &mut s) })?;
+        Ok(TcpSocket { table: self.table, raw: s })
+    }
+}
+
+/// Offener TCP-Socket (Server oder Verbindung); `Drop` schließt ihn.
+pub struct TcpSocket<'a> {
+    table: &'a sys::nhal_net_socket_tcp_v1,
+    raw: *mut sys::nhal_tcp_socket,
+}
+
+impl<'a> TcpSocket<'a> {
+    /// Wartende Verbindung annehmen; `Busy` = niemand wartet.
+    pub fn accept(&mut self) -> Result<(TcpSocket<'a>, Address), Error> {
+        let mut s = std::ptr::null_mut();
+        let mut peer = empty_address();
+        check(unsafe { (self.table.accept)(self.raw, &mut s, &mut peer) })?;
+        Ok((TcpSocket { table: self.table, raw: s }, Address::from_raw(&peer)))
+    }
+    /// Ok = verbunden, `Busy` = im Aufbau, `Unavailable` = abgelehnt.
+    pub fn connected(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.connected)(self.raw) })
+    }
+    pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.send)(self.raw, data.as_ptr().cast(), data.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// `Unavailable` = Gegenstelle hat geschlossen und alles ist gelesen.
+    pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.recv)(self.raw, buf.as_mut_ptr().cast(), buf.len(), &mut n) })?;
+        Ok(n)
+    }
+    pub fn shutdown_send(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.shutdown_send)(self.raw) })
+    }
+    /// Wartet bis zu `timeout_ns`; `Busy` = Zeit um.
+    pub fn wait(&mut self, readable: bool, writable: bool, timeout_ns: u64) -> Result<Ready, Error> {
+        let events = (if readable { sys::NHAL_TCP_READABLE } else { 0 }) | (if writable { sys::NHAL_TCP_WRITABLE } else { 0 });
+        let mut r = 0u32;
+        check(unsafe { (self.table.wait)(self.raw, events, timeout_ns, &mut r) })?;
+        Ok(Ready { readable: r & sys::NHAL_TCP_READABLE != 0, writable: r & sys::NHAL_TCP_WRITABLE != 0 })
+    }
+    pub fn local_address(&mut self) -> Result<Address, Error> {
+        let mut a = empty_address();
+        check(unsafe { (self.table.local_address)(self.raw, &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+    pub fn peer_address(&mut self) -> Result<Address, Error> {
+        let mut a = empty_address();
+        check(unsafe { (self.table.peer_address)(self.raw, &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+    pub fn set_nodelay(&mut self, on: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.set_nodelay)(self.raw, on) })
+    }
+}
+
+impl Drop for TcpSocket<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── sys.shell ──────────────────────────────────────────────────────────── */
+
+pub struct SysShell;
+impl Feature for SysShell {
+    const NAME: &'static str = "sys.shell";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_shell_v1;
+}
+
+/// Ordner der App und "im System öffnen" aus sys.shell.
+#[derive(Clone, Copy)]
+pub struct Shell<'a> {
+    table: &'a sys::nhal_sys_shell_v1,
+}
+
+fn dir_from(f: impl FnOnce(*mut c_char, usize) -> sys::nhal_status) -> Result<String, Error> {
+    let mut buf = vec![0 as c_char; 4096];
+    check(f(buf.as_mut_ptr(), buf.len()))?;
+    Ok(text(buf.as_ptr()))
+}
+
+impl Shell<'_> {
+    pub fn program_dir(&self) -> Result<String, Error> {
+        dir_from(|b, n| unsafe { (self.table.program_dir)(b, n) })
+    }
+    pub fn resource_dir(&self) -> Result<String, Error> {
+        dir_from(|b, n| unsafe { (self.table.resource_dir)(b, n) })
+    }
+    /// Ordner für Spielstände und Einstellungen; wird bei Bedarf angelegt.
+    pub fn user_data_dir(&self, app_name: &str) -> Result<String, Error> {
+        let a = c_path(app_name)?;
+        dir_from(|b, n| unsafe { (self.table.user_data_dir)(a.as_ptr(), b, n) })
+    }
+    /// URL oder vorhandene Datei mit dem Standardprogramm öffnen; kehrt sofort zurück.
+    pub fn open(&self, url_or_path: &str) -> Result<(), Error> {
+        let u = c_path(url_or_path)?;
+        check(unsafe { (self.table.open)(u.as_ptr()) })
+    }
+}
+
+impl Context {
+    /// Namensauflösung aus net.resolve, falls aktiv.
+    pub fn resolver(&self) -> Option<Resolver<'_>> {
+        self.table::<NetResolve>().map(|t| Resolver { table: t })
+    }
+    /// TCP aus net.socket_tcp, falls aktiv.
+    pub fn tcp(&self) -> Option<Tcp<'_>> {
+        self.table::<NetTcp>().map(|t| Tcp { table: t })
+    }
+    /// Ordner der App aus sys.shell, falls aktiv.
+    pub fn shell(&self) -> Option<Shell<'_>> {
+        self.table::<SysShell>().map(|t| Shell { table: t })
+    }
+}

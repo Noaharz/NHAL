@@ -1,4 +1,4 @@
-// Rohe C-Schnittstelle (nhal_core.h, time.monotonic, sys.info, fs.file, compute.tensor_basic). Layout wie in C.
+// Rohe C-Schnittstelle (nhal_core.h und die Feature-Header der Bindings). Layout wie in C.
 // Die gemeinsame Bibliothek heißt nhal_shared (CMake: -DNHAL_BUILD_SHARED=ON).
 using System.Runtime.InteropServices;
 
@@ -249,4 +249,49 @@ public static unsafe partial class Api
     public static partial bool Query(nint ctx, uint feature, FeatureInfo* info);
     [LibraryImport(Lib, EntryPoint = "nhal_feature_name")] public static partial nint FeatureName(uint feature);
     [LibraryImport(Lib, EntryPoint = "nhal_platform_name")] public static partial nint PlatformName();
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetAddress
+{
+    public int Family; // 4 oder 6
+    public fixed byte Bytes[16];
+    public ushort Port;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetResolveV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, ushort, uint, NetAddress*, uint, uint*, Status> Resolve;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetSocketTcpV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, NetAddress*, Status> ParseAddress;
+    public delegate* unmanaged[Cdecl]<NetAddress*, byte*, nuint, nuint> FormatAddress;
+    public delegate* unmanaged[Cdecl]<NetAddress*, uint, nint*, Status> Listen;
+    public delegate* unmanaged[Cdecl]<nint, nint*, NetAddress*, Status> Accept;
+    public delegate* unmanaged[Cdecl]<NetAddress*, nint*, Status> Connect;
+    public delegate* unmanaged[Cdecl]<nint, Status> Connected;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Send;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Recv;
+    public delegate* unmanaged[Cdecl]<nint, Status> ShutdownSend;
+    public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, NetAddress*, Status> LocalAddress;
+    public delegate* unmanaged[Cdecl]<nint, NetAddress*, Status> PeerAddress;
+    public delegate* unmanaged[Cdecl]<nint, byte, Status> SetNodelay; // C bool
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysShellV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, nuint, Status> ProgramDir;
+    public delegate* unmanaged[Cdecl]<byte*, nuint, Status> ResourceDir;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, Status> UserDataDir;
+    public delegate* unmanaged[Cdecl]<byte*, Status> Open;
 }

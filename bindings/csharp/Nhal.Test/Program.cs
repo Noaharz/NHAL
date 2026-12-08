@@ -22,7 +22,8 @@ catch (NhalException e) { Check(e.Feature == "time.monotonic" && e.Reason.Length
 
 using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("gibt.es.nicht", 1),
                              Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
-                             Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1)))
+                             Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
+                             Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -187,6 +188,56 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         f.SetVariation();
         Check(f.GlyphInfo(a, 1).X1 == 500, "zurück zum Standard");
         Console.WriteLine("csharp_test: text.truetype – laden, Maße, rastern, shape, Achsen und Variation");
+    }
+    if (ctx.Resolver is { } res && ctx.Tcp is { } tcp)
+    {
+        try { res.Resolve("gibt-es-nicht.invalid", 80); Check(false, "unbekannter Name"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "unbekannter Name liefert NotFound"); }
+        var local = res.Resolve("localhost", 0, Family.V4);
+        Check(local.Count > 0 && local.All(a => a.Family == Family.V4 && a.Bytes[0] == 127), "localhost auflösen");
+        Check(tcp.Parse(tcp.Format(local[0])) == local[0], "Adresse als Text hin und zurück");
+        try { tcp.Parse("kein Text"); Check(false, "kaputte Adresse"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "kaputte Adresse liefert InvalidArgument"); }
+
+        using var server = tcp.Listen(local[0]);
+        var bound = server.LocalAddress;
+        Check(bound.Port != 0, "Port vom System");
+        try { server.Accept().Connection.Dispose(); Check(false, "accept ohne Gegenstelle"); }
+        catch (NhalException e) { Check(e.Code == Code.Busy, "accept ohne Gegenstelle liefert Busy"); }
+        using var client = tcp.Connect(bound);
+        Check(server.Wait(true, false, 5_000_000_000).Readable, "Server meldet wartende Verbindung");
+        var (conn, peer) = server.Accept();
+        using (conn)
+        {
+            Check(peer.Port == client.LocalAddress.Port, "Gegenstelle");
+            client.Wait(false, true, 5_000_000_000);
+            client.Connected();
+            client.SetNodelay(true);
+            Check(client.Send("hallo nhal"u8) == 10, "senden");
+            client.ShutdownSend();
+            var got = new List<byte>();
+            var buf = new byte[64];
+            for (int i = 0; i < 500; ++i)
+            {
+                try { int n = conn.Recv(buf); got.AddRange(buf.Take(n)); }
+                catch (NhalException e) when (e.Code == Code.Busy) { try { conn.Wait(true, false, 10_000_000); } catch (NhalException) { } }
+                catch (NhalException e) { Check(e.Code == Code.Unavailable, "Ende nach ShutdownSend"); break; }
+            }
+            Check(got.SequenceEqual("hallo nhal"u8.ToArray()), "empfangen");
+            Check(conn.PeerAddress == client.LocalAddress, "peer_address");
+        }
+        Console.WriteLine("csharp_test: net.resolve, net.socket_tcp – localhost, Text, Server, Verbindung, senden, Ende");
+    }
+    if (ctx.Shell is { } sh)
+    {
+        Check(Directory.Exists(sh.ProgramDir) && !sh.ProgramDir.EndsWith('/'), "program_dir");
+        Check(Directory.Exists(sh.ResourceDir), "resource_dir");
+        var data = sh.UserDataDir("nhal-cs-test");
+        Check(Directory.Exists(data), "user_data_dir angelegt");
+        try { Directory.Delete(data); } catch (IOException) { }
+        try { sh.UserDataDir("a/b"); Check(false, "Name mit Schrägstrich"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Name mit Schrägstrich liefert InvalidArgument"); }
+        Console.WriteLine("csharp_test: sys.shell – Programm-, Ressourcen- und Nutzerdaten-Ordner");
     }
 }
 using (var again = new Context(Request.Need("time.monotonic", 1))) { Check(again.Clock is not null, "neuer Kontext nach Dispose"); }

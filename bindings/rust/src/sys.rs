@@ -352,3 +352,57 @@ pub struct nhal_text_truetype_v1 {
     pub axes: unsafe extern "C" fn(*const nhal_ttf_font, *mut nhal_ttf_axis, u32) -> u32,
     pub set_variation: unsafe extern "C" fn(*mut nhal_ttf_font, *const nhal_ttf_variation, u32) -> nhal_status,
 }
+
+/* net (address.h) */
+pub const NHAL_NET_IPV4: c_int = 4;
+pub const NHAL_NET_IPV6: c_int = 6;
+pub const NHAL_NET_ADDRESS_TEXT_MAX: usize = 48;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_net_address {
+    pub family: c_int,
+    pub bytes: [u8; 16],
+    pub port: u16,
+}
+
+/* net.resolve v1 */
+#[repr(C)]
+pub struct nhal_net_resolve_v1 {
+    pub struct_size: u32,
+    pub resolve: unsafe extern "C" fn(*const c_char, u16, u32, *mut nhal_net_address, u32, *mut u32) -> nhal_status,
+}
+
+/* net.socket_tcp v1 */
+pub enum nhal_tcp_socket {}
+pub const NHAL_TCP_READABLE: u32 = 1 << 0;
+pub const NHAL_TCP_WRITABLE: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct nhal_net_socket_tcp_v1 {
+    pub struct_size: u32,
+    pub parse_address: unsafe extern "C" fn(*const c_char, *mut nhal_net_address) -> nhal_status,
+    pub format_address: unsafe extern "C" fn(*const nhal_net_address, *mut c_char, usize) -> usize,
+    pub listen: unsafe extern "C" fn(*const nhal_net_address, u32, *mut *mut nhal_tcp_socket) -> nhal_status,
+    pub accept: unsafe extern "C" fn(*mut nhal_tcp_socket, *mut *mut nhal_tcp_socket, *mut nhal_net_address) -> nhal_status,
+    pub connect: unsafe extern "C" fn(*const nhal_net_address, *mut *mut nhal_tcp_socket) -> nhal_status,
+    pub connected: unsafe extern "C" fn(*mut nhal_tcp_socket) -> nhal_status,
+    pub send: unsafe extern "C" fn(*mut nhal_tcp_socket, *const c_void, usize, *mut usize) -> nhal_status,
+    pub recv: unsafe extern "C" fn(*mut nhal_tcp_socket, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub shutdown_send: unsafe extern "C" fn(*mut nhal_tcp_socket) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_tcp_socket, u32, u64, *mut u32) -> nhal_status,
+    pub local_address: unsafe extern "C" fn(*mut nhal_tcp_socket, *mut nhal_net_address) -> nhal_status,
+    pub peer_address: unsafe extern "C" fn(*mut nhal_tcp_socket, *mut nhal_net_address) -> nhal_status,
+    pub set_nodelay: unsafe extern "C" fn(*mut nhal_tcp_socket, bool) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_tcp_socket),
+}
+
+/* sys.shell v1 */
+#[repr(C)]
+pub struct nhal_sys_shell_v1 {
+    pub struct_size: u32,
+    pub program_dir: unsafe extern "C" fn(*mut c_char, usize) -> nhal_status,
+    pub resource_dir: unsafe extern "C" fn(*mut c_char, usize) -> nhal_status,
+    pub user_data_dir: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> nhal_status,
+    pub open: unsafe extern "C" fn(*const c_char) -> nhal_status,
+}

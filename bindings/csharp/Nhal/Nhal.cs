@@ -1,5 +1,5 @@
-// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, fs.file, fs.async_read, fs.nworld,
-// compute.tensor_basic, net.tls und text.truetype.
+// C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
+// compute.tensor_basic, net.tls, net.resolve, net.socket_tcp und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -185,6 +185,36 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("text.truetype", 1);
             return t == 0 ? null : new Fonts(this, (N.TextTruetypeV1*)t);
+        }
+    }
+
+    /// <summary>Namensauflösung aus net.resolve; null, wenn nicht aktiv.</summary>
+    public Resolver? Resolver
+    {
+        get
+        {
+            var t = Table("net.resolve", 1);
+            return t == 0 ? null : new Resolver(this, (N.NetResolveV1*)t);
+        }
+    }
+
+    /// <summary>TCP aus net.socket_tcp; null, wenn nicht aktiv.</summary>
+    public Tcp? Tcp
+    {
+        get
+        {
+            var t = Table("net.socket_tcp", 1);
+            return t == 0 ? null : new Tcp(this, (N.NetSocketTcpV1*)t);
+        }
+    }
+
+    /// <summary>Ordner der App aus sys.shell; null, wenn nicht aktiv.</summary>
+    public Shell? Shell
+    {
+        get
+        {
+            var t = Table("sys.shell", 1);
+            return t == 0 ? null : new Shell(this, (N.SysShellV1*)t);
         }
     }
 
@@ -809,5 +839,215 @@ public sealed unsafe class Font : IDisposable
     {
         if (_f != 0) _t->Destroy(_f);
         _f = 0;
+    }
+}
+
+/* ── net.resolve, net.socket_tcp ──────────────────────────────────────── */
+
+public enum Family { V4 = 4, V6 = 6 }
+
+/// <summary>Netzadresse: IPv4 in den ersten 4 Bytes, Port in Host-Reihenfolge.</summary>
+public readonly struct Address : IEquatable<Address>
+{
+    readonly byte[] _bytes;
+    public Family Family { get; }
+    public ushort Port { get; }
+    public ReadOnlySpan<byte> Bytes => _bytes;
+
+    public Address(Family family, ReadOnlySpan<byte> bytes, ushort port)
+    {
+        _bytes = new byte[16];
+        bytes[..Math.Min(bytes.Length, 16)].CopyTo(_bytes);
+        Family = family;
+        Port = port;
+    }
+
+    internal static unsafe Address FromRaw(N.NetAddress* a) =>
+        new(a->Family == 6 ? Family.V6 : Family.V4, new ReadOnlySpan<byte>(a->Bytes, 16), a->Port);
+
+    internal unsafe N.NetAddress ToRaw()
+    {
+        var r = new N.NetAddress { Family = (int)Family, Port = Port };
+        for (int i = 0; i < 16; ++i) r.Bytes[i] = _bytes[i];
+        return r;
+    }
+
+    public bool Equals(Address o) => Family == o.Family && Port == o.Port && Bytes.SequenceEqual(o.Bytes);
+    public override bool Equals(object? o) => o is Address a && Equals(a);
+    public override int GetHashCode() => HashCode.Combine(Family, Port, _bytes[0], _bytes[1], _bytes[2], _bytes[3]);
+    public static bool operator ==(Address a, Address b) => a.Equals(b);
+    public static bool operator !=(Address a, Address b) => !a.Equals(b);
+}
+
+/// <summary>Namensauflösung; blockiert, bis das System antwortet.</summary>
+public sealed unsafe class Resolver
+{
+    readonly Context _ctx;
+    readonly N.NetResolveV1* _t;
+    internal Resolver(Context ctx, N.NetResolveV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Adressen für host mit port; family null = beide Familien.</summary>
+    public List<Address> Resolve(string host, ushort port, Family? family = null)
+    {
+        _ctx.EnsureAlive();
+        var buf = stackalloc N.NetAddress[32];
+        uint count = 0;
+        fixed (byte* h = Encoding.UTF8.GetBytes(host + "\0"))
+            NhalException.Check(_t->Resolve(h, port, family is null ? 0u : (uint)family.Value, buf, 32, &count));
+        var list = new List<Address>();
+        for (uint i = 0; i < count && i < 32; ++i) list.Add(Address.FromRaw(&buf[i]));
+        return list;
+    }
+}
+
+/// <summary>TCP; alles nicht blockierend, Code.Busy = gerade nicht.</summary>
+public sealed unsafe class Tcp
+{
+    readonly Context _ctx;
+    readonly N.NetSocketTcpV1* _t;
+    internal Tcp(Context ctx, N.NetSocketTcpV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Adresse aus Text (IPv4, IPv6 in eckigen Klammern, jeweils mit oder ohne Port).</summary>
+    public Address Parse(string text)
+    {
+        _ctx.EnsureAlive();
+        N.NetAddress a;
+        fixed (byte* p = Encoding.UTF8.GetBytes(text + "\0")) NhalException.Check(_t->ParseAddress(p, &a));
+        return Address.FromRaw(&a);
+    }
+
+    public string Format(Address address)
+    {
+        _ctx.EnsureAlive();
+        var raw = address.ToRaw();
+        var buf = stackalloc byte[48];
+        _t->FormatAddress(&raw, buf, 48);
+        return Marshal.PtrToStringUTF8((nint)buf) ?? "";
+    }
+
+    /// <summary>Server; Port 0 = vom System gewählt (LocalAddress verrät ihn).</summary>
+    public TcpSocket Listen(Address bind, uint backlog = 0)
+    {
+        _ctx.EnsureAlive();
+        var raw = bind.ToRaw();
+        nint s = 0;
+        NhalException.Check(_t->Listen(&raw, backlog, &s));
+        return new TcpSocket(_t, s);
+    }
+
+    /// <summary>Verbindung anstoßen; TcpSocket.Connected sagt, wie weit der Aufbau ist.</summary>
+    public TcpSocket Connect(Address to)
+    {
+        _ctx.EnsureAlive();
+        var raw = to.ToRaw();
+        nint s = 0;
+        NhalException.Check(_t->Connect(&raw, &s));
+        return new TcpSocket(_t, s);
+    }
+}
+
+/// <summary>Offener TCP-Socket (Server oder Verbindung).</summary>
+public sealed unsafe class TcpSocket : IDisposable
+{
+    readonly N.NetSocketTcpV1* _t;
+    nint _s;
+    internal TcpSocket(N.NetSocketTcpV1* t, nint s) { _t = t; _s = s; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(TcpSocket));
+
+    /// <summary>Wartende Verbindung annehmen; Busy = niemand wartet.</summary>
+    public (TcpSocket Connection, Address Peer) Accept()
+    {
+        nint c = 0;
+        N.NetAddress peer;
+        NhalException.Check(_t->Accept(Handle, &c, &peer));
+        return (new TcpSocket(_t, c), Address.FromRaw(&peer));
+    }
+    /// <summary>Wirft Busy (Aufbau läuft) oder Unavailable (abgelehnt).</summary>
+    public void Connected() => NhalException.Check(_t->Connected(Handle));
+    public int Send(ReadOnlySpan<byte> data)
+    {
+        nuint n = 0;
+        fixed (byte* p = data) NhalException.Check(_t->Send(Handle, p, (nuint)data.Length, &n));
+        return (int)n;
+    }
+    /// <summary>Unavailable = Gegenstelle hat geschlossen und alles ist gelesen.</summary>
+    public int Recv(Span<byte> buffer)
+    {
+        nuint n = 0;
+        fixed (byte* p = buffer) NhalException.Check(_t->Recv(Handle, p, (nuint)buffer.Length, &n));
+        return (int)n;
+    }
+    public void ShutdownSend() => NhalException.Check(_t->ShutdownSend(Handle));
+    /// <summary>Wartet bis zu timeoutNs; liefert (lesbar, schreibbar). Busy = Zeit um.</summary>
+    public (bool Readable, bool Writable) Wait(bool readable, bool writable, ulong timeoutNs)
+    {
+        uint r = 0;
+        NhalException.Check(_t->Wait(Handle, (readable ? 1u : 0u) | (writable ? 2u : 0u), timeoutNs, &r));
+        return ((r & 1u) != 0, (r & 2u) != 0);
+    }
+    public Address LocalAddress
+    {
+        get
+        {
+            N.NetAddress a;
+            NhalException.Check(_t->LocalAddress(Handle, &a));
+            return Address.FromRaw(&a);
+        }
+    }
+    public Address PeerAddress
+    {
+        get
+        {
+            N.NetAddress a;
+            NhalException.Check(_t->PeerAddress(Handle, &a));
+            return Address.FromRaw(&a);
+        }
+    }
+    public void SetNodelay(bool on) => NhalException.Check(_t->SetNodelay(Handle, on ? (byte)1 : (byte)0));
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s);
+        _s = 0;
+    }
+}
+
+/* ── sys.shell ────────────────────────────────────────────────────────── */
+
+/// <summary>Ordner der App und "im System öffnen".</summary>
+public sealed unsafe class Shell
+{
+    readonly Context _ctx;
+    readonly N.SysShellV1* _t;
+    internal Shell(Context ctx, N.SysShellV1* t) { _ctx = ctx; _t = t; }
+
+    static string Dir(Func<nint, nuint, N.Status> f)
+    {
+        var buf = new byte[4096];
+        fixed (byte* p = buf)
+        {
+            NhalException.Check(f((nint)p, (nuint)buf.Length));
+            return Marshal.PtrToStringUTF8((nint)p) ?? "";
+        }
+    }
+
+    public string ProgramDir { get { _ctx.EnsureAlive(); var t = _t; return Dir((b, n) => t->ProgramDir((byte*)b, n)); } }
+    public string ResourceDir { get { _ctx.EnsureAlive(); var t = _t; return Dir((b, n) => t->ResourceDir((byte*)b, n)); } }
+
+    /// <summary>Ordner für Spielstände und Einstellungen; wird bei Bedarf angelegt.</summary>
+    public string UserDataDir(string appName)
+    {
+        _ctx.EnsureAlive();
+        var name = Encoding.UTF8.GetBytes(appName + "\0");
+        var t = _t;
+        return Dir((b, n) => { fixed (byte* a = name) return t->UserDataDir(a, (byte*)b, n); });
+    }
+
+    /// <summary>URL oder vorhandene Datei mit dem Standardprogramm öffnen; kehrt sofort zurück.</summary>
+    public void Open(string urlOrPath)
+    {
+        _ctx.EnsureAlive();
+        fixed (byte* p = Encoding.UTF8.GetBytes(urlOrPath + "\0")) NhalException.Check(_t->Open(p));
     }
 }

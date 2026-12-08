@@ -1,8 +1,8 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, Code, Context, FsAsyncRead, FsFile, FsNworld, NetTls, OpenFlags, Request, SeekFrom, SysInfo, Tensor, TensorBasic,
-    TextTruetype, TimeMonotonic,
+    tag, Code, Context, Family, FsAsyncRead, FsFile, FsNworld, NetResolve, NetTcp, NetTls, OpenFlags, Request, SeekFrom,
+    SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
 
 /* Kleine variable Testschrift: Glyphe A = Quadrat 500 breit, bei wght 900 um 300 breiter. */
@@ -28,6 +28,9 @@ fn context_features_and_errors() {
         Request::optional::<FsAsyncRead>(),
         Request::optional::<FsNworld>(),
         Request::optional::<TextTruetype>(),
+        Request::optional::<NetResolve>(),
+        Request::optional::<NetTcp>(),
+        Request::optional::<SysShell>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -181,6 +184,55 @@ fn context_features_and_errors() {
         f.set_variation(&[]).unwrap();
         assert_eq!(f.glyph_info(a, 1.0).unwrap().x1, 500);
         println!("text.truetype: laden, Maße, rastern, shape, Achsen und Variation");
+    }
+    if let (Some(res), Some(tcp)) = (ctx.resolver(), ctx.tcp()) {
+        assert_eq!(res.resolve("gibt-es-nicht.invalid", 80, None).err().unwrap().code, Code::NotFound);
+        let local = res.resolve("localhost", 0, Some(Family::V4)).unwrap();
+        assert!(!local.is_empty() && local.iter().all(|a| a.family == Family::V4 && a.bytes[0] == 127));
+        assert_eq!(tcp.parse(&tcp.format(&local[0])).unwrap(), local[0]); /* Text hin und zurück */
+        assert_eq!(tcp.parse("kein Text").err().unwrap().code, Code::InvalidArgument);
+
+        /* Server und Client auf dem eigenen Rechner, nicht blockierend mit wait. */
+        let mut server = tcp.listen(&local[0], 0).unwrap();
+        let bound = server.local_address().unwrap();
+        assert!(bound.port != 0);
+        assert_eq!(server.accept().err().unwrap().code, Code::Busy);
+        let mut client = tcp.connect(&bound).unwrap();
+        assert!(server.wait(true, false, 5_000_000_000).unwrap().readable);
+        let (mut conn, peer) = server.accept().unwrap();
+        assert_eq!(peer.port, client.local_address().unwrap().port);
+        client.wait(false, true, 5_000_000_000).unwrap();
+        client.connected().unwrap();
+        client.set_nodelay(true).unwrap();
+        assert_eq!(client.send(b"hallo nhal").unwrap(), 10);
+        client.shutdown_send().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 64];
+        for _ in 0..500 {
+            match conn.recv(&mut buf) {
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if e.code == Code::Busy => {
+                    let _ = conn.wait(true, false, 10_000_000);
+                }
+                Err(e) => {
+                    assert_eq!(e.code, Code::Unavailable); /* Ende nach shutdown_send */
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, b"hallo nhal");
+        assert_eq!(conn.peer_address().unwrap(), client.local_address().unwrap());
+        println!("net.resolve, net.socket_tcp: localhost, Text, Server, Verbindung, senden, Ende");
+    }
+    if let Some(sh) = ctx.shell() {
+        let dir = sh.program_dir().unwrap();
+        assert!(std::path::Path::new(&dir).is_dir() && !dir.ends_with('/'));
+        assert!(std::path::Path::new(&sh.resource_dir().unwrap()).is_dir());
+        let data = sh.user_data_dir("nhal-rust-test").unwrap();
+        assert!(std::path::Path::new(&data).is_dir());
+        let _ = std::fs::remove_dir(&data);
+        assert_eq!(sh.user_data_dir("a/b").err().unwrap().code, Code::InvalidArgument);
+        println!("sys.shell: Programm-, Ressourcen- und Nutzerdaten-Ordner");
     }
     drop(ctx);
 
