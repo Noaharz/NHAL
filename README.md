@@ -33,17 +33,21 @@ Auswahl auf die jeweilige Plattform.
 
 ## Grundsätze
 
-1. **Winziger Pflichtkern.** Er enthält nur Status, Manifest, Fähigkeiten-Abfrage
+1. **Das Produkt spricht nur mit NHAL.** NHAL legt die Befehle fest (Datei
+   lesen, Audio ausgeben, Eingabe lesen, Fenster und GPU …) und übersetzt sie
+   pro Plattform. Im Produktcode steht kein POSIX, Win32, Metal oder
+   Web-Sonderpfad.
+2. **Winziger Pflichtkern.** Er enthält nur Status, Manifest, Fähigkeiten-Abfrage
    und Funktionstabellen. Er ist C11 und freestanding-fähig, läuft also auch ohne
    libc.
-2. **Nur mitnehmen, was gebraucht wird.** Die App beschreibt ihre Features in
+3. **Nur mitnehmen, was gebraucht wird.** Die App beschreibt ihre Features in
    einem Manifest (`nhal.toml`). Alles andere wird gar nicht erst kompiliert.
-3. **Binden beim Bauen und beim Start, nie pro Aufruf.** Die App holt jede
+4. **Binden beim Bauen und beim Start, nie pro Aufruf.** Die App holt jede
    Funktionstabelle einmal. Im Hot Path gibt es keine Prüfungen.
-4. **Kein stiller Ersatz.** Jedes Feature hat pro Plattform eine klare Regel:
+5. **Kein stiller Ersatz.** Jedes Feature hat pro Plattform eine klare Regel:
    `native`, `emulated`, `reject` oder `external`. Ein fehlendes Pflicht-Feature
    bricht den Build oder Start ab und nennt den Grund.
-5. **Unterschiede beschreiben statt verstecken.** Wo sich Hardware wirklich
+6. **Unterschiede beschreiben statt verstecken.** Wo sich Hardware wirklich
    unterscheidet (z. B. Unified Memory gegenüber getrenntem VRAM), steht das
    als abfragbare Eigenschaft in der Schnittstelle.
 

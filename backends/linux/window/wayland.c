@@ -32,6 +32,7 @@
 
 #include "linux/window/backends.h"
 #include "common/window/queue.h"
+#include "common/window/run.h"
 
 #include <linux/input-event-codes.h>
 #include <poll.h>
@@ -932,6 +933,7 @@ const nhal_window_basic_v1 nhal_linux_wayland_window = {
     win_poll, win_wait, win_next, win_dropped,
     win_text_input, win_cursor,
     win_push, win_inject_key,
+    nhal_window_run_loop,
 };
 
 nhal_status nhal_linux_wayland_init(const nhal_allocator* allocator) { return feature_init(allocator); }

@@ -107,6 +107,9 @@ typedef struct nhal_window_basic_v1 {
     nhal_status (*set_title)(uint32_t window, const char* title);
     nhal_status (*set_size)(uint32_t window, uint32_t width, uint32_t height);
     nhal_status (*size)(uint32_t window, nhal_window_size* out);
+    /* Natives Objekt hinter dem Fenster. Für Programme gibt es
+     * nhal_gfx_window_surface() (nhal/features/gfx/window_surface.h); native()
+     * ist für Backends und Tests da, die mit dem System selbst reden müssen. */
     nhal_status (*native)(uint32_t window, nhal_window_native* out);
     bool (*focused)(uint32_t window);
 
@@ -122,6 +125,15 @@ typedef struct nhal_window_basic_v1 {
 
     nhal_status (*push_event)(const nhal_input_event* event);
     nhal_status (*inject_key)(uint32_t window, nhal_key key, bool down, uint32_t mods);
+
+    /* Hauptschleife, gleich auf allen Plattformen: ruft frame(user) im Takt
+     * der Plattform auf, bis es false liefert, danach einmal done(user)
+     * (darf NULL sein) zum Aufräumen. Auf nativen Plattformen kehrt run()
+     * danach zurück; im Web kehrt es sofort zurück und der Browser ruft frame
+     * pro Bild auf. Nach run() also nur noch aus main() zurückkehren und das
+     * Aufräumen in done erledigen. frame sollte nicht blockieren; zum Warten
+     * ohne Bild wait_events() nehmen. */
+    nhal_status (*run)(bool (*frame)(void* user), void (*done)(void* user), void* user);
 } nhal_window_basic_v1;
 
 static inline const nhal_window_basic_v1* nhal_get_window_basic_v1(const nhal_context* ctx) {

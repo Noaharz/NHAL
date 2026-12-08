@@ -17,6 +17,7 @@
 
 #include "nhal/features/window/basic.h"
 #include "common/window/queue.h"
+#include "common/window/run.h"
 
 #include <string.h>
 
@@ -618,6 +619,7 @@ static const nhal_window_basic_v1 table = {
     win_poll, win_wait, win_next, win_dropped,
     win_text_input, win_cursor,
     win_push, win_inject_key,
+    nhal_window_run_loop,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

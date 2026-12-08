@@ -4,7 +4,9 @@
  * Ein Quadrat folgt den Aktionen move_x/move_y (WASD, Pfeiltasten, linker
  * Stick); jump (Leertaste, SOUTH) wechselt die Farbe; cancel (Escape, EAST)
  * oder das Schließen des Fensters beendet. Läuft unverändert auf macOS
- * (Metal), Linux (Vulkan, X11) und im Browser (WebGPU). Ist gfx2d.batch im Build, zeigt ein HUD
+ * (Metal), Linux (Vulkan, X11, Wayland), Windows (D3D12) und im Browser (WebGPU),
+ * ohne eine Zeile Plattform-Code: Schleife, Fenster und Oberfläche kommen
+ * alle aus NHAL. Ist gfx2d.batch im Build, zeigt ein HUD
  * Text mit der eingebauten Schrift und einen Balken für die Position. Mit
  * ui.basic kommt ein Fenster zum Ziehen dazu: Tempo, HUD an/aus, Farbe, Mitte.
  *
@@ -12,11 +14,8 @@
  * Programm selbst D über window.basic.inject_key, prüft, dass das Quadrat
  * nach rechts gewandert ist und die GPU keinen Fehler gemeldet hat, und endet.
  */
-#if defined(__linux__)
-#define _DEFAULT_SOURCE /* usleep unter -std=c11 */
-#endif
-
 #include "nhal/features/gfx/device.h"
+#include "nhal/features/gfx/window_surface.h"
 #include "nhal/features/input/actions.h"
 #include "nhal/features/input/gamepad.h"
 #include "nhal/features/input/state.h"
@@ -31,15 +30,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#elif defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#define usleep(us) Sleep((DWORD)((us) / 1000u ? (us) / 1000u : 1u))
+/* Der Selbsttest läuft in einem versteckten Fenster. Ohne vsync wartet das
+ * Präsentieren dort nirgends darauf, dass das Fenster sichtbar wird. */
+#ifdef NHAL_DEMO_SELFTEST
+static const bool k_vsync = false;
 #else
-#include <unistd.h>
+static const bool k_vsync = true;
 #endif
 
 static const char* k_msl =
@@ -135,11 +131,8 @@ static void stop(int rc) {
 }
 
 static nhal_status setup_gfx(void) {
-    nhal_window_native n;
-    nhal_status s = D.W->native(D.window, &n);
+    nhal_status s = nhal_gfx_window_surface(D.G, D.W, D.window, &D.surface);
     if (s.code) return s;
-    const nhal_gfx_surface_desc sd = { (nhal_gfx_surface_kind)n.kind, n.handle }; /* gleiche Werte */
-    if ((s = D.G->surface_create(&sd, &D.surface)).code) return s;
     const nhal_gfx_shader_desc shd = { k_msl, k_wgsl, k_hlsl, NULL, 0, k_glsl };
     if ((s = D.G->shader_create(&shd, &D.shader)).code) return s;
     const nhal_gfx_binding_desc b = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_VERTEX | NHAL_GFX_STAGE_FRAGMENT,
@@ -242,7 +235,7 @@ static void render(void) {
             D.width = sz.pixel_width;
             D.height = sz.pixel_height;
             D.scale = sz.width ? (float)sz.pixel_width / (float)sz.width : 1.0f;
-            D.G->surface_configure(D.surface, D.width, D.height, true);
+            D.G->surface_configure(D.surface, D.width, D.height, k_vsync);
         }
         D.resized = false;
     }
@@ -313,7 +306,6 @@ static void selftest(void) {
 }
 
 static void frame(void) {
-    if (!D.running) return;
     ++D.frame;
     handle_events();
     const nhal_status r = D.G->ready();
@@ -370,15 +362,19 @@ static void shutdown_all(void) {
     nhal_shutdown(D.ctx);
 }
 
-#ifdef __EMSCRIPTEN__
-static void web_frame(void) {
+/* Für window.basic run(): ein Bild, true = weiter. Ohne Oberfläche (GPU
+ * kommt noch) kurz auf Ereignisse warten statt die CPU heiß laufen zu lassen. */
+static bool loop_frame(void* user) {
+    (void)user;
     frame();
-    if (!D.running) {
-        emscripten_cancel_main_loop();
-        shutdown_all();
-    }
+    if (D.running && !D.surface) D.W->wait_events(1);
+    return D.running;
 }
-#endif
+
+static void loop_done(void* user) {
+    (void)user;
+    shutdown_all();
+}
 
 int main(void) {
     const nhal_request req[] = {
@@ -430,28 +426,19 @@ int main(void) {
         shutdown_all();
         return s.code == NHAL_ERR_UNAVAILABLE ? 0 : 1;
     }
-#ifdef NHAL_DEMO_SELFTEST
-    /* Unter Wayland ist ein verstecktes Fenster ohne Rolle; Präsentieren mit
-     * vsync würde dort warten, bis es sichtbar wird. Für den Selbsttest zeigen. */
-    nhal_window_native native;
-    if (D.W->native(D.window, &native).code == NHAL_OK && native.kind == NHAL_WINDOW_NATIVE_WAYLAND)
-        D.W->show(D.window, true);
-#endif
     D.A->load_default();
     D.move_x = D.A->find("move_x");
     D.move_y = D.A->find("move_y");
     D.jump = D.A->find("jump");
     D.cancel = D.A->find("cancel");
     D.running = true;
-#ifdef __EMSCRIPTEN__
-    emscripten_set_main_loop(web_frame, 0, false);
-    return 0;
-#else
-    while (D.running) {
-        frame();
-        if (!D.surface) usleep(1000);
+    /* Gleicher Code auf jeder Plattform: im Web kehrt run() sofort zurück und
+     * der Browser taktet, sonst erst nach loop_done. */
+    s = D.W->run(loop_frame, loop_done, NULL);
+    if (s.code) {
+        fprintf(stderr, "game_input: %s\n", s.reason);
+        shutdown_all();
+        return 1;
     }
-    shutdown_all();
     return D.rc;
-#endif
 }

@@ -78,9 +78,6 @@ static void finish(void) {
     nhal_shutdown(g_ctx);
     g_rc = check_report("window_test");
     g_finished = true;
-#ifdef __EMSCRIPTEN__
-    emscripten_cancel_main_loop();
-#endif
 }
 
 /* ── Warteschlange (überall) ───────────────────────────────────────────── */
@@ -306,6 +303,21 @@ static void frame(void) {
     }
 }
 
+/* Schleife über window.basic run(): frame, dann kurz auf Ereignisse warten. */
+static int g_done_calls;
+
+static bool loop_frame(void* user) {
+    CHECK(user == &g_done_calls);
+    frame();
+    if (!g_finished) W->wait_events(2);
+    return !g_finished;
+}
+
+static void loop_done(void* user) {
+    CHECK(user == &g_done_calls);
+    ++g_done_calls;
+}
+
 int main(void) {
     const nhal_request req = { NHAL_FEATURE_WINDOW_BASIC, 1u, NHAL_REQUIRED };
     const nhal_manifest m = { &req, 1 };
@@ -314,13 +326,13 @@ int main(void) {
     W = nhal_get_window_basic_v1(g_ctx);
     if (!W) return check_report("window_test");
     test_queue();
-    frame();
-#ifdef __EMSCRIPTEN__
-    if (!g_finished) emscripten_set_main_loop(frame, 0, false);
-#else
-    while (!g_finished) {
-        frame();
-        usleep(2000);
+    CHECK(W->run(NULL, NULL, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(W->run(loop_frame, loop_done, &g_done_calls));
+#ifndef __EMSCRIPTEN__
+    /* Nativ kehrt run() erst nach dem letzten Bild und done zurück. */
+    if (g_done_calls != 1) {
+        fprintf(stderr, "window_test: done %d-mal statt einmal\n", g_done_calls);
+        return 1;
     }
 #endif
     return g_rc;

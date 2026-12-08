@@ -99,7 +99,10 @@ typedef struct nhal_key_event {
     nhal_key key;
     uint32_t mods;   /* NHAL_MOD_*, Stand nach dem Ereignis */
     bool repeat;     /* Tastenwiederholung */
-    uint32_t native; /* Code der Plattform (macOS keyCode, Web: Index in KeyboardEvent.code-Tabelle) */
+    /* Nur zur Diagnose (Logs, Fehlerberichte): roher Tastencode der Plattform
+     * (macOS keyCode, Web: Index in der KeyboardEvent.code-Tabelle …). Er ist
+     * nicht portabel; Programme werten key aus, nie native. */
+    uint32_t native;
 } nhal_key_event;
 
 typedef struct nhal_text_event {

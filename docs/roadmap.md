@@ -115,6 +115,23 @@ ist ebenfalls fertig und läuft in der CI grün (siehe
 `backends/windows/README.md`). Xernel hat alle System-Features (Phase 4) und TCP-Clients; dort fehlen
 UDP, TCP-Server und DNS, bis der Netz-Server von Xernel sie kann.
 
+## Produktcode ohne Plattform
+
+Grundsatz: Das Produkt spricht nur mit NHAL, nie mit Betriebssystem oder
+Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
+
+- ✅ **Hauptschleife:** `window.basic` `run(frame, done, user)` taktet überall
+  gleich (im Web über den Browser, sonst eigene Schleife). `examples/game_input`
+  kommt damit ohne `emscripten_*`, `usleep` und `Sleep` aus.
+- ✅ **Oberfläche für ein Fenster:** `nhal_gfx_window_surface()`
+  (`nhal/features/gfx/window_surface.h`) statt `window.native()` plus
+  `surface_create` mit NSView, HWND oder Canvas-Selektor.
+- ✅ **Tastencodes:** `nhal_key_event.native` ist als reine Diagnose
+  gekennzeichnet; Programme werten `key` aus.
+- **Shader:** Noch liefert das Produkt pro Grafik-API eine Fassung (MSL, WGSL,
+  HLSL, GLSL). Offen ist, ob NHAL eine Sprache selbst übersetzt (Vorschlag:
+  WGSL als einzige Eingabe) oder eine eigene kleine Shadersprache bekommt.
+
 ## Offene Designfragen
 
 - **Wayland, zweite Stufe:** ✅ eigenes Backend (xdg-shell, xkbcommon,

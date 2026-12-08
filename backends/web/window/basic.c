@@ -367,12 +367,41 @@ static void feature_shutdown(void) {
     nhal_evq_free(&g_q);
 }
 
+/* run(): der Browser taktet. frame läuft pro Bild über emscripten; liefert es
+ * false, endet die Schleife und done räumt auf. run() kehrt sofort zurück. */
+static struct {
+    bool (*frame)(void*);
+    void (*done)(void*);
+    void* user;
+} g_run;
+
+static void win_run_tick(void* arg) {
+    (void)arg;
+    if (g_run.frame(g_run.user)) return;
+    emscripten_cancel_main_loop();
+    void (*done)(void*) = g_run.done;
+    void* user = g_run.user;
+    memset(&g_run, 0, sizeof g_run);
+    if (done) done(user);
+}
+
+static nhal_status win_run(bool (*frame)(void* user), void (*done)(void* user), void* user) {
+    if (!frame) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "frame fehlt");
+    if (g_run.frame) return nhal_status_error(NHAL_ERR_BUSY, "run läuft schon");
+    g_run.frame = frame;
+    g_run.done = done;
+    g_run.user = user;
+    emscripten_set_main_loop_arg(win_run_tick, NULL, 0, false);
+    return nhal_status_ok();
+}
+
 static const nhal_window_basic_v1 table = {
     sizeof(nhal_window_basic_v1),
     win_create, win_destroy, win_show, win_set_title, win_set_size, win_size, win_native, win_focused,
     win_poll, win_wait, win_next, win_dropped,
     win_text_input, win_cursor,
     win_push, win_inject_key,
+    win_run,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

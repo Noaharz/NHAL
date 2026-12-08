@@ -7,6 +7,7 @@
  * Die Tabelle leitet jeden Aufruf an das gewählte Backend weiter.
  */
 #include "linux/window/backends.h"
+#include "common/window/run.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,7 @@ static const nhal_window_basic_v1 table = {
     f_poll, f_wait, f_next, f_dropped,
     f_text, f_cursor,
     f_push, f_inject,
+    nhal_window_run_loop,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };
