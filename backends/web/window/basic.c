@@ -80,6 +80,7 @@ EM_JS(void, win_js_set_size, (int id, int width, int height), {
     w.w = width; w.h = height;
     w.canvas.style.width = width + "px";
     w.canvas.style.height = height + "px";
+    w.report();
 })
 
 EM_JS(void, win_js_size, (int id, int* out_ints, float* out_scale), {

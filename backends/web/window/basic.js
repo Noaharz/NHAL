@@ -141,14 +141,18 @@ addToLibrary({
               });
           });
       }, opt);
+      // RESIZE melden, wenn sich die Größe geändert hat. Der ResizeObserver
+      // ruft das auf; set_size auch, weil er bei versteckter Canvas
+      // (display: none) nicht feuert.
       let lastSize = "";
-      const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
+      win.report = () => {
           const s = win.size();
           const key = s.join(",");
           if (key === lastSize) return;
           lastSize = key;
           put(3, now(), [s[0], s[1], s[2], s[3]], [s[4]]);
-      }) : null;
+      };
+      const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => win.report()) : null;
       if (ro) ro.observe(canvas);
       win.destroy = () => {
           ac.abort();
