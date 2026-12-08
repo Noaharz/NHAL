@@ -40,10 +40,19 @@
  * wo die Schrift die fertige Glyphe hat (z. B. e + U+0301 → é). Unsichtbare
  * Zeichen (Default_Ignorable_Code_Point: Variationsselektoren, ZWJ, ZWNJ,
  * weiches Trennzeichen …) fallen nach GSUB weg, wenn GSUB sie nicht ersetzt
- * hat (wie HarfBuzz mit REMOVE_DEFAULT_IGNORABLES). Nicht unterstützt:
- * Rückwärts-Verkettung (Typ 8, nur in Nastaliq-Schriften üblich), Umordnung
- * und Formenwahl für komplexe Schriften (Indisch, Arabisch ohne fertige
- * Formen), 'morx'. clusters[k] ist der Index des Zeichens, aus dem Glyphe k
+ * hat (wie HarfBuzz mit REMOVE_DEFAULT_IGNORABLES).
+ * Verbindungsschriften (script 'arab', 'syrc', 'nko ', 'mong', 'phag', 'mand',
+ * 'mani', 'phlp', 'adlm', 'rohg', 'sogd', 'chrs'): Die Formen (isol, fina,
+ * fin2, fin3, medi, med2, init) kommen aus der Verbindungsart (Joining_Type)
+ * wie bei HarfBuzz – Vokalzeichen sind durchsichtig, ZWJ und Tatweel
+ * verbinden, ZWNJ trennt – und jedes Form-Feature wirkt nur auf Glyphen
+ * dieser Form. Reihenfolge der Features dann: ccmp/locl, die Formen einzeln,
+ * rlig, rclt/calt, dann der Rest (clig, liga, mset). Die Formen-Features
+ * gelten immer, auch wenn desc.features eine eigene Liste nennt. Ausgabe
+ * bleibt in logischer Reihenfolge; Bidi und Spiegelung (Klammern) macht der
+ * Aufrufer. Nicht unterstützt: Rückwärts-Verkettung (Typ 8, nur in
+ * Nastaliq-Schriften üblich), Ersatzformen für Schriften ohne GSUB-Formen,
+ * Umordnung von Marks wie U+0654 (MCM) und Indisch/Südostasiatisch, 'morx'. clusters[k] ist der Index des Zeichens, aus dem Glyphe k
  * entstand (bei Ligaturen, Zusammensetzungen und umgeordneten Marks das
  * kleinste). Positionen kommen weiter aus glyph_info() und kerning().
  *
@@ -109,7 +118,7 @@ typedef struct nhal_ttf_bake_result {
 
 typedef struct nhal_ttf_shape_desc {
     uint32_t struct_size;
-    uint32_t script;          /* NHAL_TTF_TAG('l','a','t','n'); 0 = 'latn' */
+    uint32_t script;          /* NHAL_TTF_TAG('l','a','t','n'); 0 = 'latn'; 'arab' usw. wählt Formen */
     uint32_t language;        /* 0 = Standard-Sprachsystem der Schrift */
     const uint32_t* features; /* NULL = Standard (siehe oben); sonst genau diese */
     uint32_t feature_count;

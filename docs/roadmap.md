@@ -81,8 +81,12 @@
    `tools/unicode_data.py`), unsichtbare Zeichen fallen weg, `cmap`-Wahl wie
    HarfBuzz mit Symbol-Spiegelung; bei 369 Systemschriften und 41 Texten
    Glyph für Glyph wie HarfBuzz, außer Schriften mit `morx` und zwei
-   Windows-Schriften auf der GDEF-Sperrliste von HarfBuzz. Offen: Umordnung
-   und Formenwahl für komplexe Schriften (Indisch, Arabisch).
+   Windows-Schriften auf der GDEF-Sperrliste von HarfBuzz. ✅ Formen für
+   Verbindungsschriften (Arabisch, Syrisch, N'Ko, Mongolisch, Mandäisch,
+   Adlam …: Joining_Type aus ICU, Zustandsmaschine und Feature-Stufen wie
+   HarfBuzz; bei 22 Schriften und 42 Texten Glyph für Glyph gleich). Offen:
+   Umordnung für Indisch und Südostasiatisch (Silben, Reph, Vokal-Umordnung),
+   Ersatzformen ohne GSUB, MCM-Umordnung.
 5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über

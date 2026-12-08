@@ -1935,6 +1935,7 @@ typedef struct shaper {
     uint32_t* g;
     uint32_t* cl;  /* NULL = ohne Cluster */
     uint8_t* hide; /* NULL = keine unsichtbaren Zeichen; 1 = unsichtbar und noch nicht ersetzt */
+    uint8_t* form; /* NULL = ohne Verbindungsformen; sonst FORM_* je Glyphe (0 = keine) */
     uint32_t n, cap;
     uint32_t lookups; /* Anfang der LookupList */
     uint32_t budget;  /* Schutz vor Endlosschleifen in kaputten Schriften */
@@ -1985,14 +1986,17 @@ static bool splice(shaper* s, uint32_t at, uint32_t count, const uint32_t* repl,
         return false;
     }
     const uint32_t cl = s->cl ? s->cl[at] : 0;
+    const uint8_t form = s->form ? s->form[at] : 0;
     const uint32_t tail = s->n - at - count;
     memmove(s->g + at + k, s->g + at + count, tail * sizeof *s->g);
     if (s->cl) memmove(s->cl + at + k, s->cl + at + count, tail * sizeof *s->cl);
     if (s->hide) memmove(s->hide + at + k, s->hide + at + count, tail);
+    if (s->form) memmove(s->form + at + k, s->form + at + count, tail);
     for (uint32_t j = 0; j < k; ++j) {
         s->g[at + j] = repl[j];
         if (s->cl) s->cl[at + j] = cl;
         if (s->hide) s->hide[at + j] = 0;
+        if (s->form) s->form[at + j] = form; /* neue Glyphen erben die Form */
     }
     s->n = s->n - count + k;
     return true;
@@ -2217,14 +2221,61 @@ static bool apply_lookup_at(shaper* s, uint32_t lookup_index, uint32_t* i, int d
 }
 
 /* Lookups der gewünschten Features im Sprachsystem, aufsteigend und ohne Doppelte. */
-static uint32_t collect_lookups(const nhal_ttf_font* f, const nhal_ttf_shape_desc* d, uint16_t* out) {
+/* Verbindungsformen (Arabisch usw.); Bit 0 = Lookup gilt überall. */
+enum {
+    MASK_GLOBAL = 1u << 0,
+    FORM_ISOL = 1u << 1,
+    FORM_FINA = 1u << 2,
+    FORM_FIN2 = 1u << 3,
+    FORM_FIN3 = 1u << 4,
+    FORM_MEDI = 1u << 5,
+    FORM_MED2 = 1u << 6,
+    FORM_INIT = 1u << 7,
+};
+
+/* Ein Lookup mit Stufe (Reihenfolge der Features) und Maske. */
+typedef struct shape_lookup {
+    uint16_t index;
+    uint8_t stage, mask;
+} shape_lookup;
+
+/* Stufe und Maske eines Features; bei Verbindungsschriften wie HarfBuzz:
+ * ccmp/locl, dann jede Form einzeln, dann rlig, dann rclt/calt, zuletzt der Rest. */
+static void feature_stage(uint32_t tag, bool joining, uint8_t* stage, uint8_t* mask) {
+    *stage = 0;
+    *mask = MASK_GLOBAL;
+    if (!joining) return;
+    static const uint32_t forms[7] = { TAG('i', 's', 'o', 'l'), TAG('f', 'i', 'n', 'a'), TAG('f', 'i', 'n', '2'),
+                                       TAG('f', 'i', 'n', '3'), TAG('m', 'e', 'd', 'i'), TAG('m', 'e', 'd', '2'),
+                                       TAG('i', 'n', 'i', 't') };
+    static const uint8_t bits[7] = { FORM_ISOL, FORM_FINA, FORM_FIN2, FORM_FIN3, FORM_MEDI, FORM_MED2, FORM_INIT };
+    for (uint32_t k = 0; k < 7u; ++k)
+        if (tag == forms[k]) {
+            *stage = (uint8_t)(2u + k);
+            *mask = bits[k];
+            return;
+        }
+    if (tag == TAG('c', 'c', 'm', 'p') || tag == TAG('l', 'o', 'c', 'l')) *stage = 1;
+    else if (tag == TAG('r', 'l', 'i', 'g')) *stage = 9;
+    else if (tag == TAG('r', 'c', 'l', 't') || tag == TAG('c', 'a', 'l', 't')) *stage = 10;
+    else *stage = 11;
+}
+
+static bool is_form_feature(uint32_t tag) {
+    uint8_t stage, mask;
+    feature_stage(tag, true, &stage, &mask);
+    return mask != MASK_GLOBAL;
+}
+
+static uint32_t collect_lookups(const nhal_ttf_font* f, const nhal_ttf_shape_desc* d, bool joining, shape_lookup* out) {
     const uint32_t gs = f->gsub;
     const uint32_t sl = gs + rd16(f, gs + 4u), fl = gs + rd16(f, gs + 6u);
     static const uint32_t k_default[] = { TAG('c', 'c', 'm', 'p'), TAG('l', 'o', 'c', 'l'), TAG('r', 'l', 'i', 'g'),
                                           TAG('r', 'c', 'l', 't'), TAG('c', 'a', 'l', 't'), TAG('c', 'l', 'i', 'g'),
-                                          TAG('l', 'i', 'g', 'a') };
+                                          TAG('l', 'i', 'g', 'a'), TAG('m', 's', 'e', 't') };
     const uint32_t* feats = d && d->features ? d->features : k_default;
-    const uint32_t nfeat = d && d->features ? d->feature_count : (uint32_t)(sizeof k_default / sizeof k_default[0]);
+    uint32_t nfeat = d && d->features ? d->feature_count : (uint32_t)(sizeof k_default / sizeof k_default[0]);
+    if (!d || !d->features) nfeat -= joining ? 0u : 1u; /* mset nur bei Verbindungsschriften */
     const uint32_t want_script = d && d->script ? d->script : TAG('l', 'a', 't', 'n');
     /* Schrift: gewünscht, sonst DFLT, sonst die erste */
     const uint16_t ns = rd16(f, sl);
@@ -2250,23 +2301,88 @@ static uint32_t collect_lookups(const nhal_ttf_font* f, const nhal_ttf_shape_des
         const uint16_t fi = k < nfi ? rd16(f, ls + 6u + 2u * k) : req; /* zuletzt das Pflicht-Feature */
         if (fi >= nfl) continue;
         const uint32_t tag = rd32(f, fl + 2u + 6u * fi);
-        bool wanted = k == nfi; /* Pflicht-Feature gilt immer */
+        bool wanted = k == nfi || (joining && is_form_feature(tag)); /* Pflicht und Formen gelten immer */
         for (uint32_t w = 0; w < nfeat && !wanted; ++w) wanted = feats[w] == tag;
         if (!wanted) continue;
+        uint8_t stage, mask;
+        feature_stage(tag, joining, &stage, &mask);
+        if (k == nfi) stage = 0, mask = MASK_GLOBAL;
         const uint32_t ft = fl + rd16(f, fl + 6u + 6u * fi);
         const uint16_t nli = rd16(f, ft + 2u);
         for (uint32_t j = 0; j < nli; ++j) {
             const uint16_t li = rd16(f, ft + 4u + 2u * j);
-            uint32_t at = 0;
-            while (at < count && out[at] < li) ++at;
-            if (at < count && out[at] == li) continue;
+            uint32_t at = 0; /* sortiert nach Stufe, dann Lookup; gleiche zusammengelegt */
+            while (at < count && (out[at].stage < stage || (out[at].stage == stage && out[at].index < li))) ++at;
+            if (at < count && out[at].stage == stage && out[at].index == li) {
+                out[at].mask |= mask;
+                continue;
+            }
             if (count == SHAPE_MAX_LOOKUPS) break;
             memmove(out + at + 1, out + at, (count - at) * sizeof *out);
-            out[at] = li;
+            out[at].index = li;
+            out[at].stage = stage;
+            out[at].mask = mask;
             ++count;
         }
     }
     return count;
+}
+
+/* Verbindungsart aus der Unicode-Tabelle (fehlt = U). */
+static uint32_t ucd_joining(uint32_t u) {
+    uint32_t lo = 0, hi = sizeof ucd_joining_table / sizeof ucd_joining_table[0];
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+        if (u < ucd_joining_table[mid].lo) hi = mid;
+        else if (u > (ucd_joining_table[mid].hi_ccc & 0xFFFFFFu)) lo = mid + 1u;
+        else return ucd_joining_table[mid].hi_ccc >> 24;
+    }
+    return UCD_JT_U;
+}
+
+static bool joining_script(uint32_t script) {
+    static const uint32_t k[] = { TAG('a', 'r', 'a', 'b'), TAG('s', 'y', 'r', 'c'), TAG('m', 'o', 'n', 'g'),
+                                  TAG('n', 'k', 'o', ' '), TAG('p', 'h', 'a', 'g'), TAG('m', 'a', 'n', 'd'),
+                                  TAG('m', 'a', 'n', 'i'), TAG('p', 'h', 'l', 'p'), TAG('a', 'd', 'l', 'm'),
+                                  TAG('r', 'o', 'h', 'g'), TAG('s', 'o', 'g', 'd'), TAG('c', 'h', 'r', 's') };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
+        if (script == k[i]) return true;
+    return false;
+}
+
+/* Formen wie die Zustandsmaschine von HarfBuzz (Spalten U, L, R, D/C, Alaph, Dalath/Rish). */
+static void joining_forms(const uint32_t* u, uint32_t n, uint8_t* form) {
+    enum { N = 0, I = FORM_ISOL, F = FORM_FINA, F2 = FORM_FIN2, F3 = FORM_FIN3, M = FORM_MEDI, M2 = FORM_MED2,
+           S = FORM_INIT };
+    static const uint8_t table[7][6][3] = {
+        /* 0: davor U, verbindet nicht */
+        { { N, N, 0 }, { N, I, 2 }, { N, I, 1 }, { N, I, 2 }, { N, I, 1 }, { N, I, 6 } },
+        /* 1: davor R oder isoliertes Alaph */
+        { { N, N, 0 }, { N, I, 2 }, { N, I, 1 }, { N, I, 2 }, { N, F2, 5 }, { N, I, 6 } },
+        /* 2: davor D/L isoliert, verbindet */
+        { { N, N, 0 }, { N, I, 2 }, { S, F, 1 }, { S, F, 3 }, { S, F, 4 }, { S, F, 6 } },
+        /* 3: davor D als fina, verbindet */
+        { { N, N, 0 }, { N, I, 2 }, { M, F, 1 }, { M, F, 3 }, { M, F, 4 }, { M, F, 6 } },
+        /* 4: davor Alaph als fina */
+        { { N, N, 0 }, { N, I, 2 }, { M2, I, 1 }, { M2, I, 2 }, { M2, F2, 5 }, { M2, I, 6 } },
+        /* 5: davor Alaph als fin2/fin3 */
+        { { N, N, 0 }, { N, I, 2 }, { I, I, 1 }, { I, I, 2 }, { I, F2, 5 }, { I, I, 6 } },
+        /* 6: davor Dalath/Rish */
+        { { N, N, 0 }, { N, I, 2 }, { N, I, 1 }, { N, I, 2 }, { N, F3, 5 }, { N, I, 6 } },
+    };
+    uint32_t prev = n, state = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t jt = ucd_joining(u[i]);
+        form[i] = 0;
+        if (jt == UCD_JT_T) continue;
+        const uint32_t col = jt == UCD_JT_L ? 1u : jt == UCD_JT_R ? 2u : jt == UCD_JT_D || jt == UCD_JT_C ? 3u
+                           : jt == UCD_JT_ALAPH ? 4u : jt == UCD_JT_DALATH_RISH ? 5u : 0u;
+        const uint8_t* e = table[state][col];
+        if (e[0] && prev < n) form[prev] = e[0];
+        form[i] = e[1];
+        prev = i;
+        state = e[2];
+    }
 }
 
 /* ── Unicode-Normalisierung (vor GSUB, wie HarfBuzz) ─────────────────── */
@@ -2509,10 +2625,22 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         if (!hide) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "kein Speicher für shape");
         for (uint32_t j = 0; j < count; ++j) hide[j] = ucd_ignorable(glyphs[j]) ? 1u : 0u;
     }
+    /* Verbindungsformen (init/medi/fina/isol …) aus den Zeichen bestimmen */
+    uint8_t* form = NULL;
+    const bool joining = d && joining_script(d->script) && f->gsub && count;
+    if (joining) {
+        form = (uint8_t*)g_alloc->alloc(g_alloc->user, capacity, 1u);
+        if (!form) {
+            if (hide) g_alloc->free(g_alloc->user, hide, capacity);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "kein Speicher für shape");
+        }
+        joining_forms(glyphs, count, form);
+    }
     for (uint32_t k = 0; k < count; ++k) glyphs[k] = tt_glyph_index(f, glyphs[k]);
     shaper s;
     memset(&s, 0, sizeof s);
     s.hide = hide;
+    s.form = form;
     s.f = f;
     s.g = glyphs;
     s.cl = clusters;
@@ -2521,13 +2649,15 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
     s.budget = 64u * (count + 16u) * 16u;
     if (f->gsub && count) {
         s.lookups = f->gsub + rd16(f, f->gsub + 8u);
-        uint16_t list[SHAPE_MAX_LOOKUPS];
-        const uint32_t nl = collect_lookups(f, d, list);
+        shape_lookup list[SHAPE_MAX_LOOKUPS];
+        const uint32_t nl = collect_lookups(f, d, joining, list);
         for (uint32_t k = 0; k < nl && !s.overflow; ++k) {
-            const uint32_t lk = s.lookups + rd16(f, s.lookups + 2u + 2u * list[k]);
+            const uint32_t lk = s.lookups + rd16(f, s.lookups + 2u + 2u * list[k].index);
             if (rd16(f, lk) == 8u) continue; /* Rückwärts-Verkettung: nicht unterstützt */
+            const uint8_t mask = list[k].mask;
             for (uint32_t i = 0; i < s.n && s.budget && !s.overflow;) {
-                if (!apply_lookup_at(&s, list[k], &i, 0)) ++i;
+                if (!(mask & MASK_GLOBAL) && !(s.form[i] & mask)) ++i; /* Form passt nicht */
+                else if (!apply_lookup_at(&s, list[k].index, &i, 0)) ++i;
             }
         }
     }
@@ -2542,6 +2672,7 @@ static nhal_status tt_shape(const nhal_ttf_font* f, const uint32_t* cps, uint32_
         s.n = out;
         g_alloc->free(g_alloc->user, hide, capacity);
     }
+    if (form) g_alloc->free(g_alloc->user, form, capacity);
     *glyph_count = s.n;
     if (s.overflow) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "capacity reicht für die Ersetzungen nicht");
     return nhal_status_ok();

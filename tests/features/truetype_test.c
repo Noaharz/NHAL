@@ -353,13 +353,51 @@ static size_t put_gsub(size_t at) {
     return p - at;
 }
 
+/* Einfache Ersetzung, Format 2: from[k] → to[k]. */
+static size_t single2(size_t st, const uint32_t* from, const uint32_t* to, uint32_t n) {
+    w16(st, 2), w16(st + 2, 6 + 2 * n), w16(st + 4, n);
+    const size_t cov = st + 6 + 2 * n;
+    w16(cov, 1), w16(cov + 2, n);
+    for (uint32_t k = 0; k < n; ++k) w16(st + 6 + 2 * k, to[k]), w16(cov + 4 + 2 * k, from[k]);
+    return cov + 4 + 2 * n;
+}
+
+/* GSUB für Verbindungsformen: Skript 'arab' mit isol (Beh → 10, Alef → 20), fina (Beh → 11,
+ * Alef → 21), medi (Beh → 12) und init (Beh → 13). */
+static size_t put_gsub_join(size_t at) {
+    const size_t sl = at + 10, fl = sl + 26, ll = fl + 50;
+    w16(at, 1), w16(at + 4, (uint32_t)(sl - at)), w16(at + 6, (uint32_t)(fl - at)), w16(at + 8, (uint32_t)(ll - at));
+    w16(sl, 1), memcpy(&g_font[sl + 2], "arab", 4), w16(sl + 6, 8);
+    w16(sl + 8, 4), w16(sl + 10, 0);
+    w16(sl + 12, 0), w16(sl + 14, 0xFFFF), w16(sl + 16, 4);
+    for (uint32_t k = 0; k < 4; ++k) w16(sl + 18 + 2 * k, k);
+    static const char* tags[4] = { "fina", "init", "isol", "medi" };
+    static const uint32_t feature_lookup[4] = { 1, 3, 0, 2 };
+    w16(fl, 4);
+    for (uint32_t k = 0; k < 4; ++k) {
+        memcpy(&g_font[fl + 2 + 6 * k], tags[k], 4);
+        w16(fl + 6 + 6 * k, 26 + 6 * k);
+        w16(fl + 26 + 6 * k + 2, 1), w16(fl + 26 + 6 * k + 4, feature_lookup[k]);
+    }
+    w16(ll, 4);
+    size_t p = ll + 10;
+    static const uint32_t both[2] = { 1, 2 }, beh[1] = { 1 }, isol[2] = { 10, 20 }, fina[2] = { 11, 21 },
+                          medi[1] = { 12 }, init[1] = { 13 };
+    const uint32_t* to[4] = { isol, fina, medi, init };
+    for (uint32_t k = 0; k < 4; ++k) {
+        w16(ll + 2 + 2 * k, (uint32_t)(p - ll));
+        p = single2(lookup_head(p, 1, 0), k < 2 ? both : beh, to[k], k < 2 ? 2 : 1);
+    }
+    return p - at;
+}
+
 static size_t put_gdef(size_t at) {
     w16(at, 1), w16(at + 4, 12);
     w16(at + 12, 1), w16(at + 14, 1), w16(at + 16, 3), w16(at + 18, 1), w16(at + 20, 3), w16(at + 22, 1);
     return 24;
 }
 
-enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64 };
+enum { FONT_TT = 0, FONT_CMAP12 = 1, FONT_GPOS = 2, FONT_CFF = 4, FONT_GSUB = 8, FONT_CFF2 = 16, FONT_GVAR = 32, FONT_NORM = 64, FONT_JOIN = 128 };
 
 /* fvar: 'wght' 100 / 400 / 900 */
 static size_t put_fvar(size_t p) {
@@ -408,8 +446,11 @@ static size_t build(int kind) {
     /* FONT_NORM: A → 1, Á (U+00C1) → 3, kombinierender Akut U+0301 → 2 */
     static const uint16_t ends_norm[4] = { 65, 0xC1, 0x301, 0xFFFF },
                           deltas_norm[4] = { (uint16_t)(1 - 65), (uint16_t)(3 - 0xC1), (uint16_t)(2 - 0x301), 1 };
-    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : ends_std;
-    const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : deltas_std;
+    /* FONT_JOIN: Alef (U+0627) → 2, Beh (U+0628) → 1, Tatweel (U+0640) → 3 */
+    static const uint16_t ends_join[4] = { 0x627, 0x628, 0x640, 0xFFFF },
+                          deltas_join[4] = { (uint16_t)(2 - 0x627), (uint16_t)(1 - 0x628), (uint16_t)(3 - 0x640), 1 };
+    const uint16_t* ends = (kind & FONT_NORM) ? ends_norm : (kind & FONT_JOIN) ? ends_join : ends_std;
+    const uint16_t* deltas = (kind & FONT_NORM) ? deltas_norm : (kind & FONT_JOIN) ? deltas_join : deltas_std;
     w16(s, 4), w16(s + 2, 48), w16(s + 6, 8);
     for (int i = 0; i < 4; ++i) {
         w16(s + 14 + 2 * i, ends[i]);
@@ -468,6 +509,11 @@ static size_t build(int kind) {
     if (kind & FONT_GPOS) {
         table* x = &t[nt++];
         x->tag = "GPOS", x->at = p, x->len = put_gpos(p);
+        p += (x->len + 3) & ~(size_t)3;
+    }
+    if (kind & FONT_JOIN) {
+        table* x = &t[nt++];
+        x->tag = "GSUB", x->at = p, x->len = put_gsub_join(p);
         p += (x->len + 3) & ~(size_t)3;
     }
     if (kind & FONT_GSUB) {
@@ -795,13 +841,49 @@ static void gsub(void) {
     printf("truetype_test: GSUB – Ligatur, Kontext, Mehrfach, Extension, Mark-Flag, Standard-Features\n");
 }
 
-static bool shaped_cp(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, const uint32_t* want_g,
-                      const uint32_t* want_c, uint32_t want_n) {
+static bool shaped_in(const nhal_ttf_font* f, uint32_t script, const uint32_t* cps, uint32_t count,
+                      const uint32_t* want_g, const uint32_t* want_c, uint32_t want_n) {
     uint32_t g[16], c[16], n = 0;
-    if (T->shape(f, cps, count, NULL, g, c, 16, &n).code != NHAL_OK || n != want_n) return false;
+    const nhal_ttf_shape_desc d = { sizeof d, script, 0, NULL, 0 };
+    if (T->shape(f, cps, count, script ? &d : NULL, g, c, 16, &n).code != NHAL_OK || n != want_n) return false;
     for (uint32_t i = 0; i < n; ++i)
         if (g[i] != want_g[i] || c[i] != want_c[i]) return false;
     return true;
+}
+
+static bool shaped_cp(const nhal_ttf_font* f, const uint32_t* cps, uint32_t count, const uint32_t* want_g,
+                      const uint32_t* want_c, uint32_t want_n) {
+    return shaped_in(f, 0, cps, count, want_g, want_c, want_n);
+}
+
+/* Verbindungsformen wie die Zustandsmaschine von HarfBuzz (Skript 'arab'). */
+static void joining(void) {
+    nhal_ttf_font* f = NULL;
+    g_size = build(FONT_JOIN);
+    CHECK_OK(T->load(g_font, g_size, &f));
+    if (!f) return;
+    const uint32_t arab = NHAL_TTF_TAG('a', 'r', 'a', 'b');
+    static const uint32_t b1[1] = { 0x628 }, b2[2] = { 0x628, 0x628 }, b3[3] = { 0x628, 0x628, 0x628 },
+                          ba[2] = { 0x628, 0x627 }, ab[2] = { 0x627, 0x628 }, bzwj[2] = { 0x628, 0x200D },
+                          bzwnjb[3] = { 0x628, 0x200C, 0x628 }, btat[2] = { 0x628, 0x640 },
+                          bfathab[3] = { 0x628, 0x64E, 0x628 }, bspb[3] = { 0x628, ' ', 0x628 };
+    static const uint32_t g10[1] = { 10 }, g13_11[2] = { 13, 11 }, g13_12_11[3] = { 13, 12, 11 }, g13_21[2] = { 13, 21 },
+                          g20_10[2] = { 20, 10 }, g13[1] = { 13 }, g10_10[2] = { 10, 10 }, g13_3[2] = { 13, 3 },
+                          g13_0_11[3] = { 13, 0, 11 }, g10_0_10[3] = { 10, 0, 10 }, g1_1[2] = { 1, 1 },
+                          c0[3] = { 0, 0, 0 }, c01[2] = { 0, 1 }, c012[3] = { 0, 1, 2 }, c02[2] = { 0, 2 };
+    CHECK(shaped_in(f, arab, b1, 1, g10, c0, 1));               /* allein: isol */
+    CHECK(shaped_in(f, arab, b2, 2, g13_11, c01, 2));           /* init, fina */
+    CHECK(shaped_in(f, arab, b3, 3, g13_12_11, c012, 3));       /* init, medi, fina */
+    CHECK(shaped_in(f, arab, ba, 2, g13_21, c01, 2));           /* Alef verbindet nach rechts */
+    CHECK(shaped_in(f, arab, ab, 2, g20_10, c01, 2));           /* aber nicht nach links */
+    CHECK(shaped_in(f, arab, bzwj, 2, g13, c0, 1));             /* ZWJ verbindet und fällt weg */
+    CHECK(shaped_in(f, arab, bzwnjb, 3, g10_10, c02, 2));       /* ZWNJ trennt */
+    CHECK(shaped_in(f, arab, btat, 2, g13_3, c01, 2));          /* Tatweel verbindet (keine fina-Glyphe) */
+    CHECK(shaped_in(f, arab, bfathab, 3, g13_0_11, c012, 3));   /* Vokalzeichen ist durchsichtig */
+    CHECK(shaped_in(f, arab, bspb, 3, g10_0_10, c012, 3));      /* Leerzeichen trennt */
+    CHECK(shaped_in(f, 0, b2, 2, g1_1, c01, 2));                /* ohne Skript 'arab': keine Formen */
+    T->destroy(f);
+    printf("truetype_test: Verbindungsformen – isol, init, medi, fina, Alef, ZWJ, ZWNJ, Tatweel, Vokalzeichen\n");
 }
 
 /* Normalisierung vor GSUB: A → 1, Akut U+0301 → 2, Á → 3; U+0323 (Punkt
@@ -854,9 +936,9 @@ static void broken(void) {
     uint8_t px[64 * 64];
     uint32_t seed = 12345u;
     int loaded = 0;
-    static const int kinds[6] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR };
+    static const int kinds[7] = { FONT_TT, FONT_GPOS, FONT_CFF, FONT_GSUB, FONT_CFF2, FONT_GVAR, FONT_JOIN };
     for (int round = 0; round < 4000; ++round) {
-        g_size = build(kinds[round % 6]);
+        g_size = build(kinds[round % 7]);
         memcpy(copy, g_font, g_size);
         const int flips = 1 + round % 6;
         for (int k = 0; k < flips; ++k) {
@@ -883,6 +965,9 @@ static void broken(void) {
         static const uint32_t text[6] = { 'A', 'C', 'O', 'C', 'O', 'A' };
         uint32_t sg[32], sc[32], sn = 0;
         if (T->struct_size >= sizeof *T) (void)T->shape(f, text, 6, NULL, sg, sc, 32, &sn);
+        static const uint32_t arab_text[6] = { 0x628, 0x627, 0x200D, 0x628, 0x64E, 0xC1 }; /* Formen, ZWJ, Mark */
+        const nhal_ttf_shape_desc arab = { sizeof arab, NHAL_TTF_TAG('a', 'r', 'a', 'b'), 0, NULL, 0 };
+        if (T->struct_size >= sizeof *T) (void)T->shape(f, arab_text, 6, &arab, sg, sc, 32, &sn);
         T->destroy(f);
         f = NULL;
     }
@@ -995,6 +1080,7 @@ int main(void) {
     if (T->struct_size >= sizeof *T) gvar();
     if (T->struct_size >= sizeof *T) gsub();
     if (T->struct_size >= sizeof *T) normalization();
+    if (T->struct_size >= sizeof *T) joining();
     broken();
     real_font();
     nhal_shutdown(ctx);
