@@ -4,8 +4,8 @@
  * Wird gewählt, wenn WAYLAND_DISPLAY gesetzt ist (oder NHAL_WINDOW_BACKEND=
  * wayland); sonst gilt das X11-Backend. Siehe backends/linux/window/basic.c.
  *
- * Die Protokolle xdg-shell und xdg-decoration (nur die genutzten Teile,
- * jeweils Version 1) stehen unten als Tabellen im Code; der Build braucht
+ * Die Protokolle xdg-shell, xdg-decoration und text-input-v3 (nur die
+ * genutzten Teile, jeweils Version 1) stehen unten als Tabellen im Code; der Build braucht
  * dafür weder wayland-scanner noch Protokolldateien.
  *
  * Unterschiede, die NHAL beschreibt statt versteckt:
@@ -30,7 +30,12 @@
  *     Sekunde auf das Quellprogramm.
  *   - Touch über wl_touch: id ist die Finger-Nummer des Compositors,
  *     pressure immer 1.
- * Noch nicht: Stift, Eingabemethoden (text-input).
+ *   - Eingabemethoden über text-input-v3, wenn der Compositor es anbietet:
+ *     fertiger Text als TEXT_INPUT, Komposition als TEXT_EDITING (Cursor
+ *     und Markierung in Bytes); text_input(false) schaltet die Methode ab.
+ *     Tasten, die die Methode nicht nimmt, kommen wie gewohnt mit Text aus
+ *     xkbcommon.
+ * Noch nicht: Stift.
  * Threads: alle Aufrufe aus einem Thread.
  */
 #define _GNU_SOURCE
@@ -73,6 +78,8 @@ static const struct wl_interface xdg_toplevel_interface;
 static const struct wl_interface xdg_popup_interface;
 static const struct wl_interface zxdg_decoration_manager_v1_interface;
 static const struct wl_interface zxdg_toplevel_decoration_v1_interface;
+static const struct wl_interface zwp_text_input_manager_v3_interface;
+static const struct wl_interface zwp_text_input_v3_interface;
 
 static const struct wl_interface* xdg_types[] = {
     NULL, NULL, NULL, NULL,
@@ -86,6 +93,8 @@ static const struct wl_interface* xdg_types[] = {
     &wl_seat_interface, NULL, NULL,                                      /* 18: resize */
     &wl_output_interface,                                                /* 21: set_fullscreen */
     &zxdg_toplevel_decoration_v1_interface, &xdg_toplevel_interface,     /* 22: get_toplevel_decoration */
+    &zwp_text_input_v3_interface, &wl_seat_interface,                    /* 24: get_text_input */
+    &wl_surface_interface,                                               /* 26: enter, leave */
 };
 
 static const struct wl_message xdg_wm_base_requests[] = {
@@ -150,6 +159,35 @@ static const struct wl_interface zxdg_toplevel_decoration_v1_interface = {
     "zxdg_toplevel_decoration_v1", 1, 3, deco_requests, 1, deco_events
 };
 
+static const struct wl_message ti_manager_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "get_text_input", "no", xdg_types + 24 },
+};
+static const struct wl_interface zwp_text_input_manager_v3_interface = {
+    "zwp_text_input_manager_v3", 1, 2, ti_manager_requests, 0, NULL
+};
+static const struct wl_message ti_requests[] = {
+    { "destroy", "", xdg_types + 0 },
+    { "enable", "", xdg_types + 0 },
+    { "disable", "", xdg_types + 0 },
+    { "set_surrounding_text", "sii", xdg_types + 0 },
+    { "set_text_change_cause", "u", xdg_types + 0 },
+    { "set_content_type", "uu", xdg_types + 0 },
+    { "set_cursor_rectangle", "iiii", xdg_types + 0 },
+    { "commit", "", xdg_types + 0 },
+};
+static const struct wl_message ti_events[] = {
+    { "enter", "o", xdg_types + 26 },
+    { "leave", "o", xdg_types + 26 },
+    { "preedit_string", "?sii", xdg_types + 0 },
+    { "commit_string", "?s", xdg_types + 0 },
+    { "delete_surrounding_text", "uu", xdg_types + 0 },
+    { "done", "u", xdg_types + 0 },
+};
+static const struct wl_interface zwp_text_input_v3_interface = {
+    "zwp_text_input_v3", 1, 8, ti_requests, 6, ti_events
+};
+
 /* Aufrufe wie aus wayland-scanner. */
 static void req_destroy(void* proxy) {
     wl_proxy_marshal_flags((struct wl_proxy*)proxy, 0, NULL, wl_proxy_get_version((struct wl_proxy*)proxy),
@@ -167,6 +205,16 @@ struct xdg_toplevel_listener {
     void (*close)(void*, struct xdg_toplevel*);
 };
 struct deco_listener { void (*configure)(void*, struct zxdg_toplevel_decoration_v1*, uint32_t); };
+struct zwp_text_input_manager_v3;
+struct zwp_text_input_v3;
+struct ti_listener {
+    void (*enter)(void*, struct zwp_text_input_v3*, struct wl_surface*);
+    void (*leave)(void*, struct zwp_text_input_v3*, struct wl_surface*);
+    void (*preedit_string)(void*, struct zwp_text_input_v3*, const char*, int32_t, int32_t);
+    void (*commit_string)(void*, struct zwp_text_input_v3*, const char*);
+    void (*delete_surrounding_text)(void*, struct zwp_text_input_v3*, uint32_t, uint32_t);
+    void (*done)(void*, struct zwp_text_input_v3*, uint32_t);
+};
 
 /* ── Zustand ───────────────────────────────────────────────────────────── */
 
@@ -214,6 +262,14 @@ static struct {
     uint32_t dnd_window;
     float dnd_x, dnd_y;
     struct wl_data_offer* sel_offer;
+    struct zwp_text_input_manager_v3* ti_mgr;
+    struct zwp_text_input_v3* ti;
+    uint32_t ti_window;   /* Fenster mit dem Fokus der Eingabemethode */
+    bool ti_enabled;
+    char ti_preedit[NHAL_EVQ_STR];
+    int32_t ti_cursor_begin, ti_cursor_end;
+    bool ti_has_preedit, ti_shown; /* ti_shown: zuletzt gemeldete Komposition war nicht leer */
+    char* ti_commit;
     struct {
         struct wl_output* o;
         uint32_t name;
@@ -803,6 +859,92 @@ static const struct wl_data_device_listener data_device_listener = { .data_offer
                                                                      .leave = dd_leave, .motion = dd_motion,
                                                                      .drop = dd_drop, .selection = dd_selection };
 
+/* ── Eingabemethode (text-input-v3) ────────────────────────────────────── */
+
+static void ti_request(uint32_t opcode) {
+    wl_proxy_marshal_flags((struct wl_proxy*)L.ti, opcode, NULL, 1, 0);
+}
+/* Methode für das Fenster mit Fokus an- oder abschalten (je nach text_input). */
+static void ti_update(void) {
+    if (!L.ti) return;
+    const w_window* w = find(L.ti_window);
+    const bool want = w && w->text_input;
+    if (want == L.ti_enabled) return;
+    L.ti_enabled = want;
+    ti_request(want ? 1u : 2u); /* enable / disable */
+    if (want) wl_proxy_marshal_flags((struct wl_proxy*)L.ti, 5, NULL, 1, 0, 0u, 0u); /* set_content_type: normal */
+    ti_request(7u);                                                                  /* commit */
+    wl_display_flush(L.dpy);
+}
+static void ti_enter(void* d, struct zwp_text_input_v3* t, struct wl_surface* s) {
+    (void)d, (void)t;
+    const w_window* w = find_surface(s);
+    L.ti_window = w ? w->id : 0;
+    L.ti_enabled = false;
+    ti_update();
+}
+static void ti_leave(void* d, struct zwp_text_input_v3* t, struct wl_surface* s) {
+    (void)d, (void)t, (void)s;
+    if (L.ti_enabled) {
+        ti_request(2u);
+        ti_request(7u);
+    }
+    L.ti_enabled = false;
+    L.ti_window = 0;
+}
+static void ti_preedit(void* d, struct zwp_text_input_v3* t, const char* text, int32_t begin, int32_t end) {
+    (void)d, (void)t;
+    snprintf(L.ti_preedit, sizeof L.ti_preedit, "%s", text ? text : "");
+    L.ti_cursor_begin = begin;
+    L.ti_cursor_end = end;
+    L.ti_has_preedit = true;
+}
+static void ti_commit_string(void* d, struct zwp_text_input_v3* t, const char* text) {
+    (void)d, (void)t;
+    free(L.ti_commit);
+    L.ti_commit = text && text[0] ? strdup(text) : NULL;
+}
+static void ti_delete(void* d, struct zwp_text_input_v3* t, uint32_t before, uint32_t after) {
+    (void)d, (void)t, (void)before, (void)after; /* NHAL kennt den umgebenden Text nicht */
+}
+static void ti_done(void* d, struct zwp_text_input_v3* t, uint32_t serial) {
+    (void)d, (void)t, (void)serial;
+    const w_window* w = find(L.ti_window);
+    const double now = now_seconds();
+    if (w && L.ti_commit) {
+        nhal_input_event e;
+        memset(&e, 0, sizeof e);
+        e.type = NHAL_EVENT_TEXT_INPUT;
+        e.window = w->id;
+        e.time = now;
+        e.text.cursor = -1;
+        nhal_evq_push_text(&L.q, e, L.ti_commit);
+    }
+    /* Komposition: jede neue melden, die leere nur einmal (beendet sie) */
+    const bool shown = L.ti_has_preedit && L.ti_preedit[0];
+    if (w && (shown || L.ti_shown)) {
+        const int32_t len = (int32_t)strlen(L.ti_preedit);
+        int32_t b = L.ti_cursor_begin, e_ = L.ti_cursor_end;
+        if (b < 0 || b > len) b = len;
+        if (e_ < b || e_ > len) e_ = b;
+        nhal_input_event e;
+        memset(&e, 0, sizeof e);
+        e.type = NHAL_EVENT_TEXT_EDITING;
+        e.window = w->id;
+        e.time = now;
+        e.text.text = shown ? L.ti_preedit : "";
+        e.text.cursor = shown ? b : 0;
+        e.text.selection_length = shown ? e_ - b : 0;
+        nhal_evq_push(&L.q, &e);
+    }
+    L.ti_shown = shown;
+    L.ti_has_preedit = false;
+    L.ti_preedit[0] = '\0';
+    free(L.ti_commit);
+    L.ti_commit = NULL;
+}
+static const struct ti_listener text_input_listener = { ti_enter, ti_leave, ti_preedit, ti_commit_string, ti_delete, ti_done };
+
 static void seat_caps(void* d, struct wl_seat* s, uint32_t caps) {
     (void)d;
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !L.pointer) {
@@ -839,6 +981,8 @@ static void reg_global(void* d, struct wl_registry* r, uint32_t name, const char
     } else if (!strcmp(iface, wl_seat_interface.name) && !L.seat) {
         L.seat = (struct wl_seat*)wl_registry_bind(r, name, &wl_seat_interface, min_u(version, 4));
         wl_seat_add_listener(L.seat, &seat_listener, NULL);
+    } else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name) && !L.ti_mgr) {
+        L.ti_mgr = (struct zwp_text_input_manager_v3*)wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
     } else if (!strcmp(iface, wl_data_device_manager_interface.name) && !L.ddm) {
         L.ddm = (struct wl_data_device_manager*)wl_registry_bind(r, name, &wl_data_device_manager_interface,
                                                                  min_u(version, 3));
@@ -879,6 +1023,11 @@ static nhal_status ensure_display(void) {
     if (L.ddm && L.seat) {
         L.ddev = wl_data_device_manager_get_data_device(L.ddm, L.seat);
         wl_data_device_add_listener(L.ddev, &data_device_listener, NULL);
+    }
+    if (L.ti_mgr && L.seat) {
+        L.ti = (struct zwp_text_input_v3*)wl_proxy_marshal_flags((struct wl_proxy*)L.ti_mgr, 1,
+                                                                 &zwp_text_input_v3_interface, 1, 0, NULL, L.seat);
+        wl_proxy_add_listener((struct wl_proxy*)L.ti, (void (**)(void))&text_input_listener, NULL);
     }
     wl_display_roundtrip(L.dpy); /* Fähigkeiten des Seats, Skalierung der Ausgaben, Tastaturbelegung */
     if (!L.comp || !L.wm) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Compositor ohne wl_compositor oder xdg_wm_base");
@@ -936,6 +1085,7 @@ static void win_destroy(uint32_t id) {
     if (L.pointer_win == w) L.pointer_win = NULL;
     if (L.kbd_win == w) L.kbd_win = NULL;
     if (L.dnd_window == w->id) L.dnd_window = 0;
+    if (L.ti_window == w->id) L.ti_window = 0;
     for (uint32_t i = 0; i < MAX_TOUCHES; ++i) {
         if (L.fingers[i].window == w->id) L.fingers[i].window = 0;
     }
@@ -1042,6 +1192,7 @@ static nhal_status win_text_input(uint32_t id, bool enabled) {
     w_window* w = find(id);
     if (!w) return no_window();
     w->text_input = enabled;
+    if (L.ti_window == id) ti_update();
     return nhal_status_ok();
 }
 
@@ -1121,6 +1272,8 @@ static void feature_shutdown(void) {
         if (L.sel_offer) wl_data_offer_destroy(L.sel_offer);
         if (L.ddev) wl_data_device_destroy(L.ddev);
         if (L.ddm) wl_data_device_manager_destroy(L.ddm);
+        if (L.ti) req_destroy(L.ti);
+        if (L.ti_mgr) req_destroy(L.ti_mgr);
         if (L.seat) wl_seat_destroy(L.seat);
         if (L.shm) wl_shm_destroy(L.shm);
         for (uint32_t i = 0; i < MAX_OUTPUTS; ++i) {
@@ -1135,6 +1288,7 @@ static void feature_shutdown(void) {
     if (L.state) xkb_state_unref(L.state);
     if (L.keymap) xkb_keymap_unref(L.keymap);
     if (L.xkb) xkb_context_unref(L.xkb);
+    free(L.ti_commit);
     nhal_evq_free(&L.q);
     memset(&L, 0, sizeof L);
 }

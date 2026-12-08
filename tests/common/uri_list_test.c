@@ -38,5 +38,5 @@ int main(void) {
     CHECK(nhal_uri_list_next(&c, two + sizeof two - 1, small, sizeof small) && strcmp(small, "/k") == 0);
     CHECK(!nhal_uri_list_next(&c, two + sizeof two - 1, small, sizeof small));
     printf("uri_list_test: %d Pfade, Kommentare, fremde Rechner und kaputte Kodierung geprüft\n", n);
-    return g_failures ? 1 : 0;
+    return check_report("uri_list_test");
 }
