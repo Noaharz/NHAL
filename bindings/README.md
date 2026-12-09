@@ -37,7 +37,9 @@ Befehlsliste aufgezeichnet; Ziel und Quelle müssen verschiedene Tensoren sein)
 und `gfx2d.batch` (Rechtecke, Sprites, Tilemaps, Text, freie Dreiecke) mit
 Texturen, Render-Pass und Textur-Kopie aus `gfx.device`. In Rust bleibt der
 Batch nach `end` geliehen, bis die Befehlsliste abgeschickt ist; so prüft der
-Compiler die Regel „abschicken vor dem nächsten `end`“. Weitere
+Compiler die Regel „abschicken vor dem nächsten `end`“. `ui.basic` (Fenster,
+Buttons, Checkboxen, Slider, Textfelder, Listen, Bäume, Tabellen) übernimmt
+seinen Batch; so leben Batch und Schriften sicher so lange wie die UI. Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 

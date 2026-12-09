@@ -834,3 +834,42 @@ public unsafe struct Gfx2dBatchV1
     public delegate* unmanaged[Cdecl]<nint, nint, float, float, float, uint, byte*, float> Text;
     public delegate* unmanaged[Cdecl]<nint, nint, float, byte*, float*, float> Measure;
 }
+
+// ui.basic v1
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct UiInput { public float Width, Height, MouseX, MouseY; public uint MouseButtons, Keys; public byte* Text; public float Wheel; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct UiDesc { public Gfx2dBatchV1* Gfx2d; public nint Batch; public Nhal.UiStyle* Style; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct UiBasicV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<UiDesc*, nint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<Nhal.UiStyle*, void> DefaultStyle;
+    public delegate* unmanaged[Cdecl]<nint, Nhal.UiStyle*, void> SetStyle;
+    public delegate* unmanaged[Cdecl]<nint, UiInput*, void> BeginFrame;
+    public delegate* unmanaged[Cdecl]<nint, void> EndFrame;
+    public delegate* unmanaged[Cdecl]<nint, byte> WantMouse, WantKeyboard;
+    public delegate* unmanaged[Cdecl]<nint, byte*, Nhal.Rect2d*, uint, void> WindowBegin;
+    public delegate* unmanaged[Cdecl]<nint, void> WindowEnd;
+    public delegate* unmanaged[Cdecl]<nint, byte*, void> Label;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte> Button;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte*, byte> Checkbox;
+    public delegate* unmanaged[Cdecl]<nint, byte*, int*, int, byte> Radio;
+    public delegate* unmanaged[Cdecl]<nint, byte*, float*, float, float, byte> Slider;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte*, nuint, byte> TextInput;
+    public delegate* unmanaged[Cdecl]<nint, float, byte*, void> Progress;
+    public delegate* unmanaged[Cdecl]<nint, void> Separator, SameLine;
+    public delegate* unmanaged[Cdecl]<nint, Nhal.Rect2d> LastItem;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte**, int, int*, int, byte> Listbox;
+    public delegate* unmanaged[Cdecl]<nint, byte*, uint, byte> TreeNode;
+    public delegate* unmanaged[Cdecl]<nint, void> TreePop;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte, byte> Selectable;
+    public delegate* unmanaged[Cdecl]<nint, byte*, int, float*, void> TableBegin;
+    public delegate* unmanaged[Cdecl]<nint, byte**, void> TableHeader;
+    public delegate* unmanaged[Cdecl]<nint, void> TableNextColumn, TableEnd;
+    public delegate* unmanaged[Cdecl]<nint, nint, float, void> SetFont;
+}

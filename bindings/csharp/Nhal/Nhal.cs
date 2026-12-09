@@ -2,7 +2,7 @@
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
 // input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
-// compute.tensor_gpu, gfx2d.batch
+// compute.tensor_gpu, gfx2d.batch, ui.basic
 // und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
@@ -2393,6 +2393,8 @@ public sealed unsafe class Gpu
         return new Batch2d(this, t, b);
     }
 
+    internal Context Ctx => _ctx;
+
     /// <summary>compute.tensor_gpu für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
     public GpuTensors? CreateTensors()
     {
@@ -2833,14 +2835,14 @@ public readonly record struct FontId(int Index);
 /// mit dem Pass aus End muss vor dem nächsten End desselben Batches abgeschickt werden.</summary>
 public sealed unsafe class Batch2d : IDisposable
 {
-    readonly Gpu _gpu;
-    readonly N.Gfx2dBatchV1* T;
+    internal readonly Gpu _gpu;
+    internal readonly N.Gfx2dBatchV1* T;
     nint _b;
     readonly List<nint> _fonts = new();
     internal Batch2d(Gpu gpu, N.Gfx2dBatchV1* t, nint b) { _gpu = gpu; T = t; _b = b; }
-    nint Raw => _b != 0 ? _b : throw new ObjectDisposedException(nameof(Batch2d));
+    internal nint Raw => _b != 0 ? _b : throw new ObjectDisposedException(nameof(Batch2d));
 
-    nint Font(FontId? f) => f is { } id && id.Index >= 0 && id.Index < _fonts.Count && _fonts[id.Index] != 0 ? _fonts[id.Index] : T->FontBuiltin(Raw);
+    internal nint Font(FontId? f) => f is { } id && id.Index >= 0 && id.Index < _fonts.Count && _fonts[id.Index] != 0 ? _fonts[id.Index] : T->FontBuiltin(Raw);
     static byte[] Utf8(string s) { var i = s.IndexOf('\0'); return Encoding.UTF8.GetBytes((i < 0 ? s : s[..i]) + "\0"); }
 
     public void Begin(uint width, uint height) => T->Begin(Raw, width, height);
@@ -2921,5 +2923,176 @@ public sealed unsafe class Batch2d : IDisposable
         _fonts.Clear();
         T->Destroy(_b);
         _b = 0;
+    }
+}
+
+/* ── ui.basic ─────────────────────────────────────────────────────────── */
+
+/// <summary>Aussehen der UI (Farben 0xAABBGGRR); Ui.DefaultStyle liefert die Vorgabe.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct UiStyle
+{
+    public uint Scale;
+    public float Padding, Spacing;
+    public uint WindowBg, TitleBg, TitleActive, Border, Text, TextDim, Frame, FrameHover, FrameActive, Accent;
+}
+
+[Flags] public enum UiMouse : uint { None = 0, Left = 1 << 0, Right = 1 << 1 }
+[Flags] public enum UiKeys : uint { None = 0, Backspace = 1 << 0, Delete = 1 << 1, Left = 1 << 2, Right = 1 << 3, Home = 1 << 4, End = 1 << 5, Enter = 1 << 6, Escape = 1 << 7 }
+[Flags] public enum UiWindowFlags : uint { None = 0, NoMove = 1 << 0, NoTitle = 1 << 1 }
+
+/// <summary>Eingaben eines Frames; Maus außerhalb des Bildes = keine Maus.</summary>
+public record struct UiFrameInput(float Width, float Height, float MouseX = -1, float MouseY = -1, UiMouse Buttons = UiMouse.None,
+                                  UiKeys Keys = UiKeys.None, string? Text = null, float Wheel = 0);
+
+/// <summary>Immediate-Mode-UI, die in ihren eigenen Batch2d zeichnet (die UI besitzt ihn). Pro Frame:
+/// Batch.Begin, BeginFrame, Widgets, EndFrame, dann Batch.End(pass).</summary>
+public sealed unsafe class Ui : IDisposable
+{
+    readonly N.UiBasicV1* T;
+    nint _u;
+    byte[]? _text;
+    GCHandle _textPin;
+    public Batch2d Batch { get; }
+
+    Ui(N.UiBasicV1* t, nint u, Batch2d batch) { T = t; _u = u; Batch = batch; }
+    nint Raw => _u != 0 ? _u : throw new ObjectDisposedException(nameof(Ui));
+    static byte[] U(string s) { var i = s.IndexOf('\0'); return Encoding.UTF8.GetBytes((i < 0 ? s : s[..i]) + "\0"); }
+
+    /// <summary>Übernimmt den Batch (Dispose gibt ihn mit frei). null oder Ausnahme: ui.basic nicht aktiv bzw. Fehler;
+    /// der Batch bleibt dann beim Aufrufer.</summary>
+    public static Ui? Create(Batch2d batch, UiStyle? style = null)
+    {
+        var t = (N.UiBasicV1*)batch._gpu.Ctx.Table("ui.basic", 1);
+        if (t == null) return null;
+        var st = style ?? default;
+        var d = new N.UiDesc { Gfx2d = batch.T, Batch = batch.Raw, Style = style is null ? null : &st };
+        nint u = 0;
+        NhalException.Check(t->Create(&d, &u));
+        return new Ui(t, u, batch);
+    }
+
+    public UiStyle DefaultStyle { get { UiStyle s; T->DefaultStyle(&s); return s; } }
+    public void SetStyle(UiStyle style) => T->SetStyle(Raw, &style);
+
+    /// <summary>Nach Batch.Begin.</summary>
+    public void BeginFrame(UiFrameInput input)
+    {
+        FreeText();
+        if (input.Text is { } tx) { _text = U(tx); _textPin = GCHandle.Alloc(_text, GCHandleType.Pinned); }
+        var i = new N.UiInput { Width = input.Width, Height = input.Height, MouseX = input.MouseX, MouseY = input.MouseY,
+                                MouseButtons = (uint)input.Buttons, Keys = (uint)input.Keys, Wheel = input.Wheel,
+                                Text = _text is null ? null : (byte*)_textPin.AddrOfPinnedObject() };
+        T->BeginFrame(Raw, &i);
+    }
+    void FreeText() { if (_textPin.IsAllocated) _textPin.Free(); _text = null; }
+    public void EndFrame() { T->EndFrame(Raw); FreeText(); }
+    /// <summary>Maus gehört der UI (ab dem nächsten Frame).</summary>
+    public bool WantMouse => T->WantMouse(Raw) != 0;
+    /// <summary>Ein Textfeld hat den Fokus.</summary>
+    public bool WantKeyboard => T->WantKeyboard(Raw) != 0;
+
+    /// <summary>Fenster; beim Ziehen ändert die UI rect.X/Y.</summary>
+    public void WindowBegin(string title, ref Rect2d rect, UiWindowFlags flags = UiWindowFlags.None)
+    {
+        fixed (byte* t = U(title)) fixed (Rect2d* r = &rect) T->WindowBegin(Raw, t, r, (uint)flags);
+    }
+    public void WindowEnd() => T->WindowEnd(Raw);
+    public void Label(string text) { fixed (byte* t = U(text)) T->Label(Raw, t); }
+    public bool Button(string label) { fixed (byte* t = U(label)) return T->Button(Raw, t) != 0; }
+    public bool Checkbox(string label, ref bool value)
+    {
+        byte v = value ? (byte)1 : (byte)0;
+        bool r;
+        fixed (byte* t = U(label)) r = T->Checkbox(Raw, t, &v) != 0;
+        value = v != 0;
+        return r;
+    }
+    /// <summary>value bekommt option, wenn angeklickt.</summary>
+    public bool Radio(string label, ref int value, int option) { fixed (byte* t = U(label)) fixed (int* v = &value) return T->Radio(Raw, t, v, option) != 0; }
+    public bool Slider(string label, ref float value, float min, float max) { fixed (byte* t = U(label)) fixed (float* v = &value) return T->Slider(Raw, t, v, min, max) != 0; }
+    /// <summary>Textfeld mit höchstens capacity − 1 Bytes UTF-8; Enter oder Escape beendet die Eingabe.</summary>
+    public bool TextInput(string label, ref string value, int capacity)
+    {
+        var buf = new byte[Math.Max(1, capacity)];
+        var src = Encoding.UTF8.GetBytes(value);
+        int n = Math.Min(src.Length, buf.Length - 1);
+        while (n > 0 && n < src.Length && (src[n] & 0xC0) == 0x80) --n; // nicht mitten im Zeichen abschneiden
+        int z = Array.IndexOf(src, (byte)0, 0, n);
+        if (z >= 0) n = z;
+        Array.Copy(src, buf, n);
+        bool r;
+        fixed (byte* t = U(label)) fixed (byte* b = buf) r = T->TextInput(Raw, t, b, (nuint)buf.Length) != 0;
+        int end = Array.IndexOf(buf, (byte)0);
+        value = Encoding.UTF8.GetString(buf, 0, end < 0 ? buf.Length : end);
+        return r;
+    }
+    /// <summary>fraction 0..1, optional mit Text darüber.</summary>
+    public void Progress(float fraction, string? overlay = null)
+    {
+        if (overlay is null) { T->Progress(Raw, fraction, null); return; }
+        fixed (byte* o = U(overlay)) T->Progress(Raw, fraction, o);
+    }
+    public void Separator() => T->Separator(Raw);
+    public void SameLine() => T->SameLine(Raw);
+    /// <summary>Rechteck des zuletzt gesetzten Widgets.</summary>
+    public Rect2d LastItem => T->LastItem(Raw);
+
+    static (byte[][] Bufs, GCHandle[] Pins, nint[] Ptrs) Strings(IReadOnlyList<string> items, int minCount)
+    {
+        var bufs = new byte[Math.Max(items.Count, minCount)][];
+        var pins = new GCHandle[bufs.Length];
+        var ptrs = new nint[bufs.Length];
+        for (int i = 0; i < bufs.Length; ++i)
+        {
+            bufs[i] = U(i < items.Count ? items[i] : "");
+            pins[i] = GCHandle.Alloc(bufs[i], GCHandleType.Pinned);
+            ptrs[i] = pins[i].AddrOfPinnedObject();
+        }
+        return (bufs, pins, ptrs);
+    }
+
+    /// <summary>Liste mit rows sichtbaren Zeilen; selected Index oder −1. true = Auswahl geändert.</summary>
+    public bool Listbox(string label, IReadOnlyList<string> items, ref int selected, int rows)
+    {
+        var (_, pins, ptrs) = Strings(items, 0);
+        try
+        {
+            fixed (byte* t = U(label)) fixed (nint* p = ptrs) fixed (int* s = &selected)
+                return T->Listbox(Raw, t, (byte**)p, items.Count, s, rows) != 0;
+        }
+        finally { foreach (var h in pins) h.Free(); }
+    }
+    /// <summary>Aufklappbarer Knoten; true = offen, dann Kinder und TreePop.</summary>
+    public bool TreeNode(string label, bool defaultOpen = false) { fixed (byte* t = U(label)) return T->TreeNode(Raw, t, defaultOpen ? 1u : 0u) != 0; }
+    public void TreePop() => T->TreePop(Raw);
+    /// <summary>Zeile über die ganze Breite; true = angeklickt.</summary>
+    public bool Selectable(string label, bool selected) { fixed (byte* t = U(label)) return T->Selectable(Raw, t, selected ? (byte)1 : (byte)0) != 0; }
+    /// <summary>Tabelle mit 1–16 Spalten; widths in Pixeln (0 = Rest gleich verteilt), null = alle gleich.</summary>
+    public void TableBegin(string label, int columns, float[]? widths = null)
+    {
+        if (columns is < 1 or > 16 || (widths is not null && widths.Length < columns))
+            throw new NhalException(Code.InvalidArgument, "ui.basic", "1–16 Spalten, widths mit einem Wert je Spalte");
+        fixed (byte* t = U(label)) fixed (float* w = widths) T->TableBegin(Raw, t, columns, w);
+    }
+    /// <summary>Kopfzeile; ein Name je Spalte.</summary>
+    public void TableHeader(IReadOnlyList<string> names)
+    {
+        var (_, pins, ptrs) = Strings(names, 16);
+        try { fixed (nint* p = ptrs) T->TableHeader(Raw, (byte**)p); }
+        finally { foreach (var h in pins) h.Free(); }
+    }
+    public void TableNextColumn() => T->TableNextColumn(Raw);
+    public void TableEnd() => T->TableEnd(Raw);
+    /// <summary>Schrift des Batches für allen Text; null = eingebaute 5×8-Schrift.</summary>
+    public void SetFont(FontId? font, float scale = 1) => T->SetFont(Raw, font is null ? 0 : Batch.Font(font), scale);
+
+    public void Dispose()
+    {
+        if (_u == 0) return;
+        T->Destroy(_u);
+        _u = 0;
+        FreeText();
+        Batch.Dispose();
     }
 }

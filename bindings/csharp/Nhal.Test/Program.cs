@@ -31,7 +31,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
                              Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1),
-                             Request.Want("gfx2d.batch", 1)))
+                             Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -638,6 +638,77 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                         (36, 60, Cyan, "Kachel 1 unten"), (56, 56, 0xFF000000, "leere Kachel"), (60, 60, Blue, "Überlauf zeichnet, was passt") };
                     foreach (var w in want) Check(At(w.X, w.Y) == w.C, $"gfx2d {w.What} bei ({w.X},{w.Y}): 0x{At(w.X, w.Y):X8}");
                     Console.WriteLine("csharp_test: gfx2d.batch – Rechteck, Text, Clip, Dreiecke, Sprite, Tilemap, Überlauf; Pixel zurückgelesen");
+                }
+            }
+            using (var ui = Ui.Create(gpu.CreateBatch2d()!))
+            {
+                if (ui is null) Console.WriteLine("csharp_test: ui.basic nicht aktiv");
+                else
+                {
+                    var win = new Rect2d(20, 20, 300, 400);
+                    int uiClicks = 0, uiPick = -1;
+                    bool uiCheck = false;
+                    float uiVol = 0;
+                    string uiName = "Al";
+                    Rect2d rBtn = default, rChk = default, rSl = default, rTx = default;
+                    void Frame(UiFrameInput inp)
+                    {
+                        ui.Batch.Begin(512, 512);
+                        ui.BeginFrame(inp);
+                        ui.WindowBegin("Einstellungen", ref win);
+                        ui.Label("Hallo");
+                        if (ui.Button("Klick")) ++uiClicks;
+                        rBtn = ui.LastItem;
+                        ui.Checkbox("Ton an", ref uiCheck);
+                        rChk = ui.LastItem;
+                        ui.Slider("Lautst.", ref uiVol, 0, 1);
+                        rSl = ui.LastItem;
+                        ui.TextInput("Name", ref uiName, 32);
+                        rTx = ui.LastItem;
+                        ui.Listbox("Liste", new[] { "Eins", "Zwei", "Drei" }, ref uiPick, 2);
+                        ui.WindowEnd();
+                        ui.EndFrame();
+                    }
+                    UiFrameInput At(float x, float y, UiMouse b = UiMouse.None) => new(512, 512, x, y, b);
+                    var idle = new UiFrameInput(512, 512);
+                    Frame(idle); Frame(idle);
+                    Check(!ui.WantMouse && !ui.WantKeyboard, "ui ruhig");
+                    float Cx(Rect2d r) => r.X + r.W / 2; float Cy(Rect2d r) => r.Y + r.H / 2;
+                    var (ubx, uby) = (Cx(rBtn), Cy(rBtn));
+                    Frame(At(ubx, uby, UiMouse.Left));
+                    Check(uiClicks == 0, "ui Klick erst beim Loslassen");
+                    Frame(At(ubx, uby));
+                    Check(uiClicks == 1 && ui.WantMouse, "ui Button");
+                    var (ucx, ucy) = (Cx(rChk), Cy(rChk));
+                    Frame(At(ucx, ucy, UiMouse.Left)); Frame(At(ucx, ucy));
+                    Check(uiCheck, "ui Checkbox");
+                    var (usx, usy) = (rSl.X + 4, Cy(rSl));
+                    Frame(At(usx + 30, usy, UiMouse.Left)); Frame(At(usx + 400, usy, UiMouse.Left)); Frame(At(usx + 400, usy));
+                    Check(MathF.Abs(uiVol - 1) < 1e-6f, "ui Slider");
+                    var (ufx, ufy) = (rTx.X + 10, Cy(rTx));
+                    Frame(At(ufx, ufy, UiMouse.Left)); Frame(At(ufx, ufy));
+                    Check(ui.WantKeyboard, "ui Textfeld fokussiert");
+                    Frame(idle with { Text = "i ü" });
+                    Check(uiName == "Ali ü", $"ui Text getippt: {uiName}");
+                    Frame(idle with { Keys = UiKeys.Backspace });
+                    Check(uiName == "Ali ", "ui Backspace löscht ü");
+                    Frame(idle with { Keys = UiKeys.Enter });
+                    Check(!ui.WantKeyboard, "ui Enter beendet");
+                    var (utx, uty) = (win.X + 60, win.Y + 6);
+                    Frame(At(utx, uty, UiMouse.Left)); Frame(At(utx - 15, uty + 10, UiMouse.Left)); Frame(At(utx - 15, uty + 10));
+                    Check(MathF.Abs(win.X - 5) < 1e-3f && MathF.Abs(win.Y - 30) < 1e-3f, $"ui Fenster gezogen: {win}");
+                    using var uiTarget = gpu.CreateTexture(512, 512, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                    using var uiRb = gpu.CreateBuffer(2048 * 512, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                    Frame(idle);
+                    using (var c = gpu.BeginCommands())
+                    {
+                        using (var p = c.BeginRenderPass(uiTarget, (0, 0, 0, 1))) Check(ui.Batch.End(p), "ui gezeichnet");
+                        c.CopyTextureToBuffer(uiTarget, uiRb, 0, 2048);
+                        c.Submit();
+                    }
+                    var upx = uiRb.Read(0, 2048 * 512);
+                    Check(BitConverter.ToUInt32(upx, 2 * 2048 + 2 * 4) == 0xFF000000 && BitConverter.ToUInt32(upx, 120 * 2048 + 100 * 4) != 0xFF000000, "ui Fenster im Bild");
+                    Console.WriteLine("csharp_test: ui.basic – Button, Checkbox, Slider, Textfeld, Liste, Fenster ziehen; Bild gezeichnet");
                 }
             }
             var gi = gpu.Info;

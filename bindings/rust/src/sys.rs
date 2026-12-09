@@ -1259,3 +1259,83 @@ const _: () = assert!(std::mem::size_of::<nhal_gfx2d_tilemap>() == 56);
 const _: () = assert!(std::mem::size_of::<nhal_gfx2d_glyph>() == 20);
 const _: () = assert!(std::mem::size_of::<nhal_gfx2d_font_desc>() == 32);
 const _: () = assert!(std::mem::size_of::<nhal_gfx2d_desc>() == 20);
+
+/* ui.basic v1 */
+pub enum nhal_ui {}
+
+#[repr(C)]
+pub struct nhal_ui_input {
+    pub width: f32,
+    pub height: f32,
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub mouse_buttons: u32,
+    pub keys: u32,
+    pub text: *const c_char,
+    pub wheel: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_ui_style {
+    pub scale: u32,
+    pub padding: f32,
+    pub spacing: f32,
+    pub window_bg: u32,
+    pub title_bg: u32,
+    pub title_active: u32,
+    pub border: u32,
+    pub text: u32,
+    pub text_dim: u32,
+    pub frame: u32,
+    pub frame_hover: u32,
+    pub frame_active: u32,
+    pub accent: u32,
+}
+
+#[repr(C)]
+pub struct nhal_ui_desc {
+    pub gfx2d: *const nhal_gfx2d_batch_v1,
+    pub batch: *mut nhal_gfx2d_batch,
+    pub style: *const nhal_ui_style,
+}
+
+pub type Ui = *mut nhal_ui;
+pub type UiC = *const nhal_ui;
+
+#[repr(C)]
+pub struct nhal_ui_basic_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*const nhal_ui_desc, *mut Ui) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(Ui),
+    pub default_style: unsafe extern "C" fn(*mut nhal_ui_style),
+    pub set_style: unsafe extern "C" fn(Ui, *const nhal_ui_style),
+    pub begin_frame: unsafe extern "C" fn(Ui, *const nhal_ui_input),
+    pub end_frame: unsafe extern "C" fn(Ui),
+    pub want_mouse: unsafe extern "C" fn(UiC) -> bool,
+    pub want_keyboard: unsafe extern "C" fn(UiC) -> bool,
+    pub window_begin: unsafe extern "C" fn(Ui, *const c_char, *mut nhal_gfx2d_rect, u32),
+    pub window_end: unsafe extern "C" fn(Ui),
+    pub label: unsafe extern "C" fn(Ui, *const c_char),
+    pub button: unsafe extern "C" fn(Ui, *const c_char) -> bool,
+    pub checkbox: unsafe extern "C" fn(Ui, *const c_char, *mut bool) -> bool,
+    pub radio: unsafe extern "C" fn(Ui, *const c_char, *mut c_int, c_int) -> bool,
+    pub slider: unsafe extern "C" fn(Ui, *const c_char, *mut f32, f32, f32) -> bool,
+    pub text_input: unsafe extern "C" fn(Ui, *const c_char, *mut c_char, usize) -> bool,
+    pub progress: unsafe extern "C" fn(Ui, f32, *const c_char),
+    pub separator: unsafe extern "C" fn(Ui),
+    pub same_line: unsafe extern "C" fn(Ui),
+    pub last_item: unsafe extern "C" fn(UiC) -> nhal_gfx2d_rect,
+    pub listbox: unsafe extern "C" fn(Ui, *const c_char, *const *const c_char, c_int, *mut c_int, c_int) -> bool,
+    pub tree_node: unsafe extern "C" fn(Ui, *const c_char, u32) -> bool,
+    pub tree_pop: unsafe extern "C" fn(Ui),
+    pub selectable: unsafe extern "C" fn(Ui, *const c_char, bool) -> bool,
+    pub table_begin: unsafe extern "C" fn(Ui, *const c_char, c_int, *const f32),
+    pub table_header: unsafe extern "C" fn(Ui, *const *const c_char),
+    pub table_next_column: unsafe extern "C" fn(Ui),
+    pub table_end: unsafe extern "C" fn(Ui),
+    pub set_font: unsafe extern "C" fn(Ui, *const nhal_gfx2d_font, f32),
+}
+const _: () = assert!(std::mem::size_of::<nhal_ui_basic_v1>() == 240);
+const _: () = assert!(std::mem::size_of::<nhal_ui_input>() == 40);
+const _: () = assert!(std::mem::size_of::<nhal_ui_style>() == 52);

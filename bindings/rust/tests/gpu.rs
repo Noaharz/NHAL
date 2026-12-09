@@ -3,8 +3,9 @@
 
 use nhal::{
     buffer_usage, texture_usage, Batch2dDesc, BindingKind, Context, Format, Gfx2dBatch, GfxDevice, Rect2d, Request,
-    ShaderSource, Sprite, TensorGpu, Tilemap, Vertex2d,
+    ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
+use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -20,7 +21,12 @@ const GLSL: &str = "layout(set = 0, binding = 0) buffer Data { float data[]; };\
 void double_it() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * 2.0; }\n";
 
 fn main() {
-    let ctx = Context::new(&[Request::optional::<GfxDevice>(), Request::optional::<TensorGpu>(), Request::optional::<Gfx2dBatch>()]).expect("nhal_init");
+    let ctx = Context::new(&[
+        Request::optional::<GfxDevice>(),
+        Request::optional::<TensorGpu>(),
+        Request::optional::<Gfx2dBatch>(),
+        Request::optional::<UiBasic>(),
+    ]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
         return;
@@ -79,6 +85,7 @@ fn main() {
     assert!(gpu.take_error().is_none());
     tensors(&ctx, &gpu);
     batch2d(&ctx, &gpu);
+    ui(&ctx, &gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -230,4 +237,110 @@ fn batch2d(ctx: &Context, gpu: &nhal::Gpu<'_>) {
     /* Nach dem Abschicken ist der Batch wieder frei für das nächste Bild. */
     b.begin(W, W);
     println!("gpu: gfx2d.batch – Rechteck, Text, Clip, Dreiecke, Sprite, Tilemap, Überlauf; Pixel zurückgelesen");
+}
+
+#[derive(Default)]
+struct UiState {
+    win: Rect2d,
+    clicks: u32,
+    check: bool,
+    volume: f32,
+    name: String,
+    pick: i32,
+    r_button: Rect2d,
+    r_check: Rect2d,
+    r_slider: Rect2d,
+    r_text: Rect2d,
+}
+
+fn ui_frame(ui: &mut Ui<'_, '_>, st: &mut UiState, input: &UiInput) {
+    ui.batch().begin(512, 512);
+    ui.begin_frame(input);
+    ui.window_begin("Einstellungen", &mut st.win, 0);
+    ui.label("Hallo");
+    if ui.button("Klick") {
+        st.clicks += 1;
+    }
+    st.r_button = ui.last_item();
+    ui.checkbox("Ton an", &mut st.check);
+    st.r_check = ui.last_item();
+    ui.slider("Lautst.", &mut st.volume, 0.0, 1.0);
+    st.r_slider = ui.last_item();
+    ui.text_input("Name", &mut st.name, 32);
+    st.r_text = ui.last_item();
+    ui.listbox("Liste", &["Eins", "Zwei", "Drei"], &mut st.pick, 2);
+    ui.window_end();
+    ui.end_frame();
+}
+
+/// ui.basic: Klick, Checkbox, Slider, Textfeld, Fenster ziehen; ein Bild gezeichnet und zurückgelesen.
+fn ui(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    let Some(b) = gpu.batch2d(ctx, &Batch2dDesc::default()) else { return };
+    let mut ui = match Ui::new(ctx, b.unwrap(), None) {
+        Ok(u) => u,
+        Err(e) => {
+            println!("gpu: ui.basic nicht aktiv ({})", e.reason);
+            return;
+        }
+    };
+    assert!(ui.default_style().padding > 0.0);
+    let mut st = UiState { win: Rect2d { x: 20., y: 20., w: 300., h: 400. }, name: "Al".into(), pick: -1, ..Default::default() };
+    let at = |x: f32, y: f32, b: u32| UiInput { width: 512., height: 512., mouse_x: x, mouse_y: y, mouse_buttons: b, ..Default::default() };
+    let none = at(-1., -1., 0);
+    let mid = |r: Rect2d| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    ui_frame(&mut ui, &mut st, &none);
+    ui_frame(&mut ui, &mut st, &none);
+    assert!(!ui.want_mouse() && !ui.want_keyboard());
+
+    let (bx, by) = mid(st.r_button);
+    ui_frame(&mut ui, &mut st, &at(bx, by, MOUSE_LEFT));
+    assert_eq!(st.clicks, 0);
+    ui_frame(&mut ui, &mut st, &at(bx, by, 0));
+    assert_eq!(st.clicks, 1);
+    assert!(ui.want_mouse());
+
+    let (cx, cy) = mid(st.r_check);
+    ui_frame(&mut ui, &mut st, &at(cx, cy, MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(cx, cy, 0));
+    assert!(st.check);
+
+    let (sx, sy) = (st.r_slider.x + 4., mid(st.r_slider).1);
+    ui_frame(&mut ui, &mut st, &at(sx + 30., sy, MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(sx + 400., sy, MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(sx + 400., sy, 0));
+    assert!((st.volume - 1.0).abs() < 1e-6);
+
+    let (fx, fy) = (st.r_text.x + 10., mid(st.r_text).1);
+    ui_frame(&mut ui, &mut st, &at(fx, fy, MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(fx, fy, 0));
+    assert!(ui.want_keyboard());
+    ui_frame(&mut ui, &mut st, &UiInput { text: Some("i ü".into()), ..none.clone() });
+    assert_eq!(st.name, "Ali ü");
+    ui_frame(&mut ui, &mut st, &UiInput { keys: KEY_BACKSPACE, ..none.clone() });
+    assert_eq!(st.name, "Ali ");
+    ui_frame(&mut ui, &mut st, &UiInput { keys: KEY_ENTER, ..none.clone() });
+    assert!(!ui.want_keyboard());
+
+    let (tx, ty) = (st.win.x + 60., st.win.y + 6.);
+    ui_frame(&mut ui, &mut st, &at(tx, ty, MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(tx - 15., ty + 10., MOUSE_LEFT));
+    ui_frame(&mut ui, &mut st, &at(tx - 15., ty + 10., 0));
+    assert!((st.win.x - 5.).abs() < 1e-3 && (st.win.y - 30.).abs() < 1e-3, "{:?}", st.win);
+
+    /* Ein Bild zeichnen: im Fenster dessen Hintergrund, links darüber die Löschfarbe. */
+    let target = gpu.texture(512, 512, Format::Rgba8Unorm, texture_usage::RENDER_TARGET | texture_usage::COPY_SRC).unwrap();
+    let readback = gpu.buffer(2048 * 512, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    ui_frame(&mut ui, &mut st, &none);
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&target, None, Some([0., 0., 0., 1.])).unwrap();
+        ui.batch().end(&mut p).unwrap();
+    }
+    c.copy_texture_to_buffer(&target, &readback, 0, 2048);
+    c.submit().unwrap();
+    let px = readback.read(0, 2048 * 512).unwrap();
+    let at_px = |x: usize, y: usize| u32::from_le_bytes(px[y * 2048 + x * 4..y * 2048 + x * 4 + 4].try_into().unwrap());
+    assert_eq!(at_px(2, 2), 0xFF000000, "außerhalb des Fensters");
+    assert_ne!(at_px(100, 120), 0xFF000000, "im Fenster");
+    println!("gpu: ui.basic – Button, Checkbox, Slider, Textfeld, Liste, Fenster ziehen, want_mouse/keyboard; Bild gezeichnet");
 }

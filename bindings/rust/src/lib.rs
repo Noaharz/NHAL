@@ -4108,3 +4108,239 @@ impl Drop for Batch2d<'_, '_> {
         unsafe { (self.table.destroy)(self.raw) };
     }
 }
+
+/* ── ui.basic ────────────────────────────────────────────────────────────── */
+
+pub struct UiBasic;
+impl Feature for UiBasic {
+    const NAME: &'static str = "ui.basic";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_ui_basic_v1;
+}
+
+/// Aussehen der UI (Farben 0xAABBGGRR); `Ui::default_style` liefert die Vorgabe.
+pub type UiStyle = sys::nhal_ui_style;
+
+/// Maustasten und Tasten für `UiInput`.
+pub mod ui_input {
+    pub const MOUSE_LEFT: u32 = 1 << 0;
+    pub const MOUSE_RIGHT: u32 = 1 << 1;
+    pub const KEY_BACKSPACE: u32 = 1 << 0;
+    pub const KEY_DELETE: u32 = 1 << 1;
+    pub const KEY_LEFT: u32 = 1 << 2;
+    pub const KEY_RIGHT: u32 = 1 << 3;
+    pub const KEY_HOME: u32 = 1 << 4;
+    pub const KEY_END: u32 = 1 << 5;
+    pub const KEY_ENTER: u32 = 1 << 6;
+    pub const KEY_ESCAPE: u32 = 1 << 7;
+    /// Fensterflags
+    pub const WINDOW_NO_MOVE: u32 = 1 << 0;
+    pub const WINDOW_NO_TITLE: u32 = 1 << 1;
+    /// tree_node: beim ersten Erscheinen offen
+    pub const TREE_DEFAULT_OPEN: u32 = 1 << 0;
+}
+
+/// Eingaben eines Frames; Maus außerhalb des Bildes = keine Maus.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiInput {
+    pub width: f32,
+    pub height: f32,
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    /// `ui_input::MOUSE_*`, gerade gedrückt
+    pub mouse_buttons: u32,
+    /// `ui_input::KEY_*`, in diesem Frame gedrückt
+    pub keys: u32,
+    /// in diesem Frame getippter Text
+    pub text: Option<String>,
+    /// Zeilen, positiv = nach oben
+    pub wheel: f32,
+}
+
+/// Immediate-Mode-UI, die in ihren eigenen `Batch2d` zeichnet. Pro Frame:
+/// `batch().begin`, `begin_frame`, Widgets, `end_frame`, dann `batch().end(pass)`.
+pub struct Ui<'a, 't> {
+    table: &'a sys::nhal_ui_basic_v1,
+    raw: sys::Ui,
+    text: Option<CString>,
+    batch: Batch2d<'a, 't>,
+}
+
+impl<'a, 't> Ui<'a, 't> {
+    /// Übernimmt den Batch; `Code::Unsupported`, wenn ui.basic nicht aktiv ist.
+    pub fn new(ctx: &'a Context, batch: Batch2d<'a, 't>, style: Option<&UiStyle>) -> Result<Self, Error> {
+        let table = ctx.table::<UiBasic>().ok_or_else(|| missing(UiBasic::NAME, "ui.basic"))?;
+        let d = sys::nhal_ui_desc {
+            gfx2d: batch.table,
+            batch: batch.raw,
+            style: style.map_or(std::ptr::null(), |s| s),
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (table.create)(&d, &mut raw) })?;
+        Ok(Ui { table, raw, text: None, batch })
+    }
+    pub fn default_style(&self) -> UiStyle {
+        let mut s = UiStyle::default();
+        unsafe { (self.table.default_style)(&mut s) };
+        s
+    }
+    pub fn set_style(&mut self, style: &UiStyle) {
+        unsafe { (self.table.set_style)(self.raw, style) }
+    }
+    /// Der Batch, in den die UI zeichnet (für begin/end und eigenes Zeichnen).
+    pub fn batch(&mut self) -> &mut Batch2d<'a, 't> {
+        &mut self.batch
+    }
+    /// Nach `batch().begin(...)`.
+    pub fn begin_frame(&mut self, input: &UiInput) {
+        self.text = input.text.as_deref().map(c_text);
+        let i = sys::nhal_ui_input {
+            width: input.width,
+            height: input.height,
+            mouse_x: input.mouse_x,
+            mouse_y: input.mouse_y,
+            mouse_buttons: input.mouse_buttons,
+            keys: input.keys,
+            text: self.text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()),
+            wheel: input.wheel,
+        };
+        unsafe { (self.table.begin_frame)(self.raw, &i) }
+    }
+    pub fn end_frame(&mut self) {
+        unsafe { (self.table.end_frame)(self.raw) };
+        self.text = None;
+    }
+    /// Maus gehört der UI (ab dem nächsten Frame) – nicht an das Spiel weitergeben.
+    pub fn want_mouse(&self) -> bool {
+        unsafe { (self.table.want_mouse)(self.raw) }
+    }
+    /// Ein Textfeld hat den Fokus – Tasten nicht an das Spiel weitergeben.
+    pub fn want_keyboard(&self) -> bool {
+        unsafe { (self.table.want_keyboard)(self.raw) }
+    }
+    /// Fenster; beim Ziehen ändert die UI `rect.x/y`. Flags `ui_input::WINDOW_*`.
+    pub fn window_begin(&mut self, title: &str, rect: &mut Rect2d, flags: u32) {
+        let t = c_text(title);
+        unsafe { (self.table.window_begin)(self.raw, t.as_ptr(), rect, flags) }
+    }
+    pub fn window_end(&mut self) {
+        unsafe { (self.table.window_end)(self.raw) }
+    }
+    pub fn label(&mut self, text: &str) {
+        let t = c_text(text);
+        unsafe { (self.table.label)(self.raw, t.as_ptr()) }
+    }
+    /// true = geklickt (beim Loslassen über dem Button).
+    pub fn button(&mut self, label: &str) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.button)(self.raw, t.as_ptr()) }
+    }
+    pub fn checkbox(&mut self, label: &str, value: &mut bool) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.checkbox)(self.raw, t.as_ptr(), value) }
+    }
+    /// `value` bekommt `option`, wenn angeklickt.
+    pub fn radio(&mut self, label: &str, value: &mut i32, option: i32) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.radio)(self.raw, t.as_ptr(), value, option) }
+    }
+    pub fn slider(&mut self, label: &str, value: &mut f32, min: f32, max: f32) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.slider)(self.raw, t.as_ptr(), value, min, max) }
+    }
+    /// Textfeld mit höchstens `capacity - 1` Bytes UTF-8; Enter oder Escape beendet die Eingabe.
+    pub fn text_input(&mut self, label: &str, value: &mut String, capacity: usize) -> bool {
+        let cap = capacity.max(1);
+        let mut buf = vec![0u8; cap];
+        let mut n = value.len().min(cap - 1);
+        while !value.is_char_boundary(n) {
+            n -= 1;
+        }
+        let src = &value.as_bytes()[..n];
+        let n = src.iter().position(|&b| b == 0).unwrap_or(n);
+        buf[..n].copy_from_slice(&src[..n]);
+        let t = c_text(label);
+        let changed = unsafe { (self.table.text_input)(self.raw, t.as_ptr(), buf.as_mut_ptr().cast(), cap) };
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(cap);
+        let s = String::from_utf8_lossy(&buf[..end]).into_owned();
+        if *value != s {
+            *value = s;
+        }
+        changed
+    }
+    /// fraction 0..1, optional mit Text darüber.
+    pub fn progress(&mut self, fraction: f32, overlay: Option<&str>) {
+        let o = overlay.map(c_text);
+        unsafe { (self.table.progress)(self.raw, fraction, o.as_ref().map_or(std::ptr::null(), |o| o.as_ptr())) }
+    }
+    pub fn separator(&mut self) {
+        unsafe { (self.table.separator)(self.raw) }
+    }
+    pub fn same_line(&mut self) {
+        unsafe { (self.table.same_line)(self.raw) }
+    }
+    /// Rechteck des zuletzt gesetzten Widgets.
+    pub fn last_item(&self) -> Rect2d {
+        unsafe { (self.table.last_item)(self.raw) }
+    }
+    /// Liste mit `rows` sichtbaren Zeilen; `selected` Index oder −1. true = Auswahl geändert.
+    pub fn listbox(&mut self, label: &str, items: &[&str], selected: &mut i32, rows: i32) -> bool {
+        let owned: Vec<CString> = items.iter().map(|s| c_text(s)).collect();
+        let ptrs: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
+        let t = c_text(label);
+        unsafe { (self.table.listbox)(self.raw, t.as_ptr(), ptrs.as_ptr(), ptrs.len() as c_int, selected, rows) }
+    }
+    /// Aufklappbarer Knoten; true = offen, dann Kinder und `tree_pop`.
+    pub fn tree_node(&mut self, label: &str, flags: u32) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.tree_node)(self.raw, t.as_ptr(), flags) }
+    }
+    pub fn tree_pop(&mut self) {
+        unsafe { (self.table.tree_pop)(self.raw) }
+    }
+    /// Zeile über die ganze Breite; true = angeklickt.
+    pub fn selectable(&mut self, label: &str, selected: bool) -> bool {
+        let t = c_text(label);
+        unsafe { (self.table.selectable)(self.raw, t.as_ptr(), selected) }
+    }
+    /// Tabelle mit 1–16 Spalten; `widths` in Pixeln (0 = Rest gleich verteilt), None = alle gleich.
+    pub fn table_begin(&mut self, label: &str, columns: usize, widths: Option<&[f32]>) -> Result<(), Error> {
+        if !(1..=16).contains(&columns) || widths.is_some_and(|w| w.len() < columns) {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(UiBasic::NAME.to_string()),
+                reason: "1–16 Spalten, widths mit einem Wert je Spalte".to_string(),
+            });
+        }
+        let t = c_text(label);
+        unsafe { (self.table.table_begin)(self.raw, t.as_ptr(), columns as c_int, widths.map_or(std::ptr::null(), |w| w.as_ptr())) };
+        Ok(())
+    }
+    /// Kopfzeile; ein Name je Spalte.
+    pub fn table_header(&mut self, names: &[&str]) {
+        let owned: Vec<CString> = names.iter().map(|s| c_text(s)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
+        ptrs.resize(16, c"".as_ptr());
+        unsafe { (self.table.table_header)(self.raw, ptrs.as_ptr()) }
+    }
+    pub fn table_next_column(&mut self) {
+        unsafe { (self.table.table_next_column)(self.raw) }
+    }
+    pub fn table_end(&mut self) {
+        unsafe { (self.table.table_end)(self.raw) }
+    }
+    /// Schrift des Batches für allen Text; None = eingebaute 5×8-Schrift.
+    pub fn set_font(&mut self, font: Option<FontId>, scale: f32) {
+        let f = match font {
+            Some(_) => self.batch.font(font),
+            None => std::ptr::null(),
+        };
+        unsafe { (self.table.set_font)(self.raw, f, scale) }
+    }
+}
+
+impl Drop for Ui<'_, '_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}
