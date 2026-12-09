@@ -9,4 +9,5 @@ required = ["time.monotonic"]
 optional = ["sys.info", "fs.file", "fs.async_read", "fs.nworld", "compute.tensor_basic", "net.tls", "text.truetype",
             "net.resolve", "net.socket_tcp", "sys.shell", "net.socket_udp", "fs.async_write",
             "audio.decode", "ipc.local_socket", "net.websocket",
-            "sys.crash_report", "thread.scheduler"]
+            "sys.crash_report", "thread.scheduler",
+            "window.basic"]

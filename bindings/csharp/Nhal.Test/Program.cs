@@ -26,7 +26,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
                              Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
                              Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
-                             Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1)))
+                             Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
+                             Request.Want("window.basic", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -369,6 +370,61 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         sch.WaitAll();
         Check(Interlocked.Read(ref sum) == 5050 && sch.Capacity >= 100, "100 Aufgaben");
         Console.WriteLine($"csharp_test: thread.scheduler – Abhängigkeiten, 100 Aufgaben, Ausnahme abgefangen ({sch.WorkerCount} Worker)");
+    }
+    if (ctx.Windows is { } wins)
+    {
+        var sent = new Event[]
+        {
+            new(EventType.KeyDown) { Key = new KeyEvent(Key.A, Mods.Shift) },
+            new(EventType.TextInput) { Text = "grüß" },
+            new(EventType.MouseDown) { Mouse = new MouseEvent(3, 4, 0, 0, MouseButton.Right, 2, 1, Mods.None) },
+            new(EventType.FileDrop) { Drop = new DropEvent("/daten/a b.txt", 1, 2, 0, 1) },
+            new(EventType.Pen) { Pen = new PenEvent(7, PointerPhase.Move, 5, 6, 0.5f, 0.25f, -0.25f, true, false, 1) },
+            new(EventType.Quit),
+        };
+        foreach (var e in sent) wins.PushEvent(e);
+        try { wins.PushEvent(new Event(EventType.KeyDown) { Key = new KeyEvent((Key)9999, Mods.None) }); Check(false, "ungültige Taste"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "ungültige Taste liefert InvalidArgument"); }
+        var back = new List<Event>();
+        while (wins.NextEvent() is { } e) if (e.Synthetic) back.Add(e with { Time = 0 });
+        Check(back.SequenceEqual(sent), "synthetische Ereignisse hin und zurück");
+        Console.WriteLine("csharp_test: window.basic – synthetische Ereignisse (Taste, Text, Maus, Drop, Stift, Quit) hin und zurück");
+
+        Window? win = null;
+        try { win = wins.Create("NHAL – C#", 320, 200, WindowFlags.Resizable | WindowFlags.Hidden); }
+        catch (NhalException e) when (e.Code == Code.Unavailable) { Console.WriteLine($"csharp_test: keine Fensteroberfläche – {e.Reason}"); }
+        if (win is not null)
+        {
+            using (win)
+            {
+                var sz = win.Size;
+                Check(sz.Width == 320 && sz.Height == 200 && sz.Scale >= 1, "Fenstergröße");
+                win.SetTitle("NHAL – Titel");
+                win.InjectKey(Key.W, true);
+                win.InjectKey(Key.W, false);
+                bool down = false;
+                for (int i = 0; i < 200 && !down; ++i)
+                {
+                    wins.WaitEvents(10);
+                    while (wins.NextEvent() is { } e)
+                        down |= e.Type == EventType.KeyDown && e.Key?.Key == Key.W && e.Window == win.Id && !e.Synthetic;
+                }
+                Check(down, "KEY_DOWN W nach InjectKey");
+                win.SetSize(400, 300);
+                bool resized = false;
+                for (int i = 0; i < 300 && !resized; ++i)
+                {
+                    wins.WaitEvents(10);
+                    while (wins.NextEvent() is { } e)
+                        resized |= e.Resize is { Width: 400, Height: 300 } r && e.Window == win.Id && r.PixelWidth >= 400;
+                }
+                Check(resized, "RESIZE auf 400×300");
+                int frames = 0;
+                wins.Run(() => ++frames < 3);
+                Check(frames == 3, "Run mit 3 Bildern");
+            }
+            Console.WriteLine("csharp_test: window.basic – Fenster, Größe, Titel, InjectKey, SetSize mit RESIZE, Run (3 Bilder)");
+        }
     }
     if (ctx.Shell is { } sh)
     {

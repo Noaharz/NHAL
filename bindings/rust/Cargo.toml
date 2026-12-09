@@ -3,8 +3,13 @@ name = "nhal"
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-description = "Rust-Bindings für NHAL (Kern, time.monotonic, sys.info)"
+description = "Rust-Bindings für NHAL"
 links = "nhal"
 build = "build.rs"
 
 [dependencies]
+
+# Fenster nur im Hauptthread (macOS): eigener Test ohne Test-Harness.
+[[test]]
+name = "window"
+harness = false

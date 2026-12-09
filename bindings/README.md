@@ -16,7 +16,9 @@ auch die später angehängten Rechenarten – geprüft über `struct_size`),
 (Berichte schreiben und finden, Speicherabzüge), `thread.scheduler`
 (Aufgaben mit Abhängigkeiten und Prioritäten; Rust-Closures bzw.
 C#-`Action`, ein Panic bzw. eine Ausnahme bleibt in der Aufgabe),
-`audio.decode` (WAV, FLAC, MP3 und Ogg
+`window.basic` (Fenster und alle Ereignisarten, `push_event`, `inject_key`,
+`run`; ohne `native`, weil Produktcode keine OS-Handles braucht; macOS: nur im
+Hauptthread, darum läuft der Rust-Test ohne Test-Harness), `audio.decode` (WAV, FLAC, MP3 und Ogg
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;

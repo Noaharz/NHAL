@@ -437,3 +437,78 @@ public unsafe struct ThreadSchedulerV1
     public delegate* unmanaged[Cdecl]<uint> WorkerCount;
     public delegate* unmanaged[Cdecl]<uint> Capacity;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct KeyEventRaw { public int Key; public uint Mods; public byte Repeat; public uint Native; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TextEventRaw { public nint Text; public int Cursor; public int SelectionLength; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MouseEventRaw { public float X, Y, Dx, Dy; public int Button; public uint Buttons, Clicks, Mods; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WheelEventRaw { public float Dx, Dy; public byte Precise; public uint Mods; public float X, Y; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ResizeEventRaw { public uint Width, Height, PixelWidth, PixelHeight; public float Scale; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct DropEventRaw { public nint Path; public float X, Y; public uint Index, Count; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TouchEventRaw { public ulong Id; public int Phase; public float X, Y, Pressure; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PenEventRaw
+{
+    public ulong Id; public int Phase; public float X, Y, Pressure, TiltX, TiltY;
+    public byte Eraser, Contact; public uint Buttons;
+}
+
+// Union wie in C: Art, Fenster, Zeit, synthetic, dann die Nutzdaten ab Byte 24.
+[StructLayout(LayoutKind.Explicit, Size = 64)]
+public struct InputEvent
+{
+    [FieldOffset(0)] public int Type;
+    [FieldOffset(4)] public uint Window;
+    [FieldOffset(8)] public double Time;
+    [FieldOffset(16)] public byte Synthetic;
+    [FieldOffset(24)] public KeyEventRaw Key;
+    [FieldOffset(24)] public TextEventRaw Text;
+    [FieldOffset(24)] public MouseEventRaw Mouse;
+    [FieldOffset(24)] public WheelEventRaw Wheel;
+    [FieldOffset(24)] public ResizeEventRaw Resize;
+    [FieldOffset(24)] public DropEventRaw Drop;
+    [FieldOffset(24)] public TouchEventRaw Touch;
+    [FieldOffset(24)] public PenEventRaw Pen;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct WindowDesc { public byte* Title; public uint Width, Height, Flags; public byte* Canvas; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WindowSizeRaw { public uint Width, Height, PixelWidth, PixelHeight; public float Scale; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct WindowBasicV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<WindowDesc*, uint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<uint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<uint, byte, Status> Show;
+    public delegate* unmanaged[Cdecl]<uint, byte*, Status> SetTitle;
+    public delegate* unmanaged[Cdecl]<uint, uint, uint, Status> SetSize;
+    public delegate* unmanaged[Cdecl]<uint, WindowSizeRaw*, Status> Size;
+    public nint Native; // bewusst nicht verpackt: Produktcode braucht keine OS-Handles
+    public delegate* unmanaged[Cdecl]<uint, byte> Focused;
+    public delegate* unmanaged[Cdecl]<void> PollEvents;
+    public delegate* unmanaged[Cdecl]<uint, byte> WaitEvents;
+    public delegate* unmanaged[Cdecl]<InputEvent*, byte> NextEvent;
+    public delegate* unmanaged[Cdecl]<ulong> DroppedEvents;
+    public delegate* unmanaged[Cdecl]<uint, byte, Status> TextInput;
+    public delegate* unmanaged[Cdecl]<uint, byte, Status> SetCursorVisible;
+    public delegate* unmanaged[Cdecl]<InputEvent*, Status> PushEvent;
+    public delegate* unmanaged[Cdecl]<uint, int, byte, uint, Status> InjectKey;
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<nint, byte>, nint, nint, Status> Run;
+}

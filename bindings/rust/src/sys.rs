@@ -576,3 +576,175 @@ pub struct nhal_thread_scheduler_v1 {
     pub worker_count: unsafe extern "C" fn() -> u32,
     pub capacity: unsafe extern "C" fn() -> u32,
 }
+
+/* window.basic v1 (input/events.h) */
+pub const NHAL_EVENT_QUIT: c_int = 1;
+pub const NHAL_EVENT_WINDOW_CLOSE: c_int = 2;
+pub const NHAL_EVENT_WINDOW_RESIZE: c_int = 3;
+pub const NHAL_EVENT_WINDOW_FOCUS: c_int = 4;
+pub const NHAL_EVENT_WINDOW_BLUR: c_int = 5;
+pub const NHAL_EVENT_KEY_DOWN: c_int = 6;
+pub const NHAL_EVENT_KEY_UP: c_int = 7;
+pub const NHAL_EVENT_TEXT_INPUT: c_int = 8;
+pub const NHAL_EVENT_TEXT_EDITING: c_int = 9;
+pub const NHAL_EVENT_MOUSE_MOVE: c_int = 10;
+pub const NHAL_EVENT_MOUSE_DOWN: c_int = 11;
+pub const NHAL_EVENT_MOUSE_UP: c_int = 12;
+pub const NHAL_EVENT_MOUSE_WHEEL: c_int = 13;
+pub const NHAL_EVENT_MOUSE_ENTER: c_int = 14;
+pub const NHAL_EVENT_MOUSE_LEAVE: c_int = 15;
+pub const NHAL_EVENT_FILE_DROP: c_int = 16;
+pub const NHAL_EVENT_TOUCH: c_int = 17;
+pub const NHAL_EVENT_PEN: c_int = 18;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_key_event {
+    pub key: c_int,
+    pub mods: u32,
+    pub repeat: bool,
+    pub native: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_text_event {
+    pub text: *const c_char,
+    pub cursor: i32,
+    pub selection_length: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_mouse_event {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub button: c_int,
+    pub buttons: u32,
+    pub clicks: u32,
+    pub mods: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_wheel_event {
+    pub dx: f32,
+    pub dy: f32,
+    pub precise: bool,
+    pub mods: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_resize_event {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub scale: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_drop_event {
+    pub path: *const c_char,
+    pub x: f32,
+    pub y: f32,
+    pub index: u32,
+    pub count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_touch_event {
+    pub id: u64,
+    pub phase: c_int,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_pen_event {
+    pub id: u64,
+    pub phase: c_int,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub eraser: bool,
+    pub contact: bool,
+    pub buttons: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union nhal_input_event_data {
+    pub key: nhal_key_event,
+    pub text: nhal_text_event,
+    pub mouse: nhal_mouse_event,
+    pub wheel: nhal_wheel_event,
+    pub resize: nhal_resize_event,
+    pub drop: nhal_drop_event,
+    pub touch: nhal_touch_event,
+    pub pen: nhal_pen_event,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_input_event {
+    pub type_: c_int,
+    pub window: u32,
+    pub time: f64,
+    pub synthetic: bool,
+    pub data: nhal_input_event_data,
+}
+
+#[repr(C)]
+pub struct nhal_window_desc {
+    pub title: *const c_char,
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+    pub canvas: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct nhal_window_size {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub scale: f32,
+}
+
+#[repr(C)]
+pub struct nhal_window_basic_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*const nhal_window_desc, *mut u32) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(u32),
+    pub show: unsafe extern "C" fn(u32, bool) -> nhal_status,
+    pub set_title: unsafe extern "C" fn(u32, *const c_char) -> nhal_status,
+    pub set_size: unsafe extern "C" fn(u32, u32, u32) -> nhal_status,
+    pub size: unsafe extern "C" fn(u32, *mut nhal_window_size) -> nhal_status,
+    pub native: unsafe extern "C" fn(u32, *mut c_void) -> nhal_status, /* bewusst nicht verpackt */
+    pub focused: unsafe extern "C" fn(u32) -> bool,
+    pub poll_events: unsafe extern "C" fn(),
+    pub wait_events: unsafe extern "C" fn(u32) -> bool,
+    pub next_event: unsafe extern "C" fn(*mut nhal_input_event) -> bool,
+    pub dropped_events: unsafe extern "C" fn() -> u64,
+    pub text_input: unsafe extern "C" fn(u32, bool) -> nhal_status,
+    pub set_cursor_visible: unsafe extern "C" fn(u32, bool) -> nhal_status,
+    pub push_event: unsafe extern "C" fn(*const nhal_input_event) -> nhal_status,
+    pub inject_key: unsafe extern "C" fn(u32, c_int, bool, u32) -> nhal_status,
+    pub run: unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut c_void) -> bool>, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void) -> nhal_status,
+}
+
+const _: () = assert!(std::mem::size_of::<nhal_input_event>() == 64);

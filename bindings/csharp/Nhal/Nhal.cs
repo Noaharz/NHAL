@@ -1,6 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket, sys.crash_report, thread.scheduler und text.truetype.
+// ipc.local_socket, sys.crash_report, thread.scheduler, window.basic und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -283,6 +283,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("thread.scheduler", 1);
             return t == 0 ? null : new Scheduler(this, (N.ThreadSchedulerV1*)t);
+        }
+    }
+
+    /// <summary>Fenster und Ereignisse aus window.basic; null, wenn nicht aktiv.</summary>
+    public Windows? Windows
+    {
+        get
+        {
+            var t = Table("window.basic", 1);
+            return t == 0 ? null : new Windows(this, (N.WindowBasicV1*)t);
         }
     }
 
@@ -1623,4 +1633,321 @@ public sealed unsafe class Scheduler
     /// <summary>Eigene Worker-Threads; 0 = Aufgaben laufen sofort im aufrufenden Thread.</summary>
     public uint WorkerCount => _t->WorkerCount();
     public uint Capacity => _t->Capacity();
+}
+
+/* ── window.basic ─────────────────────────────────────────────────────── */
+
+/// <summary>Taste nach Position auf einer US-Tastatur (wie nhal_key).</summary>
+public enum Key
+{
+    Unknown = 0,
+    A = 1,
+    B = 2,
+    C = 3,
+    D = 4,
+    E = 5,
+    F = 6,
+    G = 7,
+    H = 8,
+    I = 9,
+    J = 10,
+    K = 11,
+    L = 12,
+    M = 13,
+    N = 14,
+    O = 15,
+    P = 16,
+    Q = 17,
+    R = 18,
+    S = 19,
+    T = 20,
+    U = 21,
+    V = 22,
+    W = 23,
+    X = 24,
+    Y = 25,
+    Z = 26,
+    D0 = 27,
+    D1 = 28,
+    D2 = 29,
+    D3 = 30,
+    D4 = 31,
+    D5 = 32,
+    D6 = 33,
+    D7 = 34,
+    D8 = 35,
+    D9 = 36,
+    F1 = 37,
+    F2 = 38,
+    F3 = 39,
+    F4 = 40,
+    F5 = 41,
+    F6 = 42,
+    F7 = 43,
+    F8 = 44,
+    F9 = 45,
+    F10 = 46,
+    F11 = 47,
+    F12 = 48,
+    F13 = 49,
+    F14 = 50,
+    F15 = 51,
+    F16 = 52,
+    F17 = 53,
+    F18 = 54,
+    F19 = 55,
+    F20 = 56,
+    Enter = 57,
+    Escape = 58,
+    Backspace = 59,
+    Tab = 60,
+    Space = 61,
+    Minus = 62,
+    Equal = 63,
+    LeftBracket = 64,
+    RightBracket = 65,
+    Backslash = 66,
+    Semicolon = 67,
+    Apostrophe = 68,
+    Grave = 69,
+    Comma = 70,
+    Period = 71,
+    Slash = 72,
+    IntlBackslash = 73,
+    CapsLock = 74,
+    LeftShift = 75,
+    RightShift = 76,
+    LeftCtrl = 77,
+    RightCtrl = 78,
+    LeftAlt = 79,
+    RightAlt = 80,
+    LeftSuper = 81,
+    RightSuper = 82,
+    Up = 83,
+    Down = 84,
+    Left = 85,
+    Right = 86,
+    Home = 87,
+    End = 88,
+    PageUp = 89,
+    PageDown = 90,
+    Insert = 91,
+    Delete = 92,
+    PrintScreen = 93,
+    ScrollLock = 94,
+    Pause = 95,
+    Menu = 96,
+    NumLock = 97,
+    Kp0 = 98,
+    Kp1 = 99,
+    Kp2 = 100,
+    Kp3 = 101,
+    Kp4 = 102,
+    Kp5 = 103,
+    Kp6 = 104,
+    Kp7 = 105,
+    Kp8 = 106,
+    Kp9 = 107,
+    KpDecimal = 108,
+    KpDivide = 109,
+    KpMultiply = 110,
+    KpSubtract = 111,
+    KpAdd = 112,
+    KpEnter = 113,
+    KpEqual = 114,}
+
+[Flags] public enum Mods : uint { None = 0, Shift = 1, Ctrl = 2, Alt = 4, Super = 8, CapsLock = 16 }
+[Flags] public enum WindowFlags : uint { None = 0, Resizable = 1, Hidden = 2, Borderless = 4, HighDpi = 8 }
+public enum MouseButton { Left = 0, Right, Middle, X1, X2 }
+public enum PointerPhase { Down = 0, Move, Up, Cancel }
+public enum EventType
+{
+    None = 0, Quit, WindowClose, WindowResize, WindowFocus, WindowBlur, KeyDown, KeyUp, TextInput, TextEditing,
+    MouseMove, MouseDown, MouseUp, MouseWheel, MouseEnter, MouseLeave, FileDrop, Touch, Pen,
+}
+
+public readonly record struct KeyEvent(Key Key, Mods Mods, bool Repeat = false, uint Native = 0);
+public readonly record struct MouseEvent(float X, float Y, float Dx, float Dy, MouseButton Button, uint Buttons, uint Clicks, Mods Mods);
+public readonly record struct WheelEvent(float Dx, float Dy, bool Precise, Mods Mods, float X, float Y);
+public readonly record struct WindowSize(uint Width, uint Height, uint PixelWidth, uint PixelHeight, float Scale);
+public readonly record struct DropEvent(string Path, float X, float Y, uint Index, uint Count);
+public readonly record struct TouchEvent(ulong Id, PointerPhase Phase, float X, float Y, float Pressure);
+public readonly record struct PenEvent(ulong Id, PointerPhase Phase, float X, float Y, float Pressure, float TiltX, float TiltY,
+                                       bool Eraser, bool Contact, uint Buttons);
+
+/// <summary>Ereignis aus window.basic; gefüllt ist nur die Nutzlast, die zu Type passt.</summary>
+public sealed record Event(EventType Type, uint Window = 0)
+{
+    public double Time { get; init; }
+    public bool Synthetic { get; init; } = true;
+    public KeyEvent? Key { get; init; }
+    /// <summary>TextInput und TextEditing (UTF-8 nach string).</summary>
+    public string? Text { get; init; }
+    public int Cursor { get; init; } = -1;
+    public int SelectionLength { get; init; }
+    public MouseEvent? Mouse { get; init; }
+    public WheelEvent? Wheel { get; init; }
+    public WindowSize? Resize { get; init; }
+    public DropEvent? Drop { get; init; }
+    public TouchEvent? Touch { get; init; }
+    public PenEvent? Pen { get; init; }
+
+    internal static Event From(in N.InputEvent e)
+    {
+        var t = (EventType)e.Type;
+        var ev = new Event(t, e.Window) { Time = e.Time, Synthetic = e.Synthetic != 0 };
+        var m = e.Mouse;
+        var mouse = new MouseEvent(m.X, m.Y, m.Dx, m.Dy, (MouseButton)m.Button, m.Buttons, m.Clicks, (Mods)m.Mods);
+        return t switch
+        {
+            EventType.KeyDown or EventType.KeyUp =>
+                ev with { Key = new KeyEvent((Key)e.Key.Key, (Mods)e.Key.Mods, e.Key.Repeat != 0, e.Key.Native) },
+            EventType.TextInput or EventType.TextEditing =>
+                ev with { Text = Marshal.PtrToStringUTF8(e.Text.Text) ?? "", Cursor = e.Text.Cursor, SelectionLength = e.Text.SelectionLength },
+            EventType.MouseMove or EventType.MouseDown or EventType.MouseUp or EventType.MouseEnter or EventType.MouseLeave =>
+                ev with { Mouse = mouse },
+            EventType.MouseWheel => ev with
+            {
+                Wheel = new WheelEvent(e.Wheel.Dx, e.Wheel.Dy, e.Wheel.Precise != 0, (Mods)e.Wheel.Mods, e.Wheel.X, e.Wheel.Y)
+            },
+            EventType.WindowResize => ev with
+            {
+                Resize = new WindowSize(e.Resize.Width, e.Resize.Height, e.Resize.PixelWidth, e.Resize.PixelHeight, e.Resize.Scale)
+            },
+            EventType.FileDrop => ev with
+            {
+                Drop = new DropEvent(Marshal.PtrToStringUTF8(e.Drop.Path) ?? "", e.Drop.X, e.Drop.Y, e.Drop.Index, e.Drop.Count)
+            },
+            EventType.Touch => ev with
+            {
+                Touch = new TouchEvent(e.Touch.Id, (PointerPhase)e.Touch.Phase, e.Touch.X, e.Touch.Y, e.Touch.Pressure)
+            },
+            EventType.Pen => ev with
+            {
+                Pen = new PenEvent(e.Pen.Id, (PointerPhase)e.Pen.Phase, e.Pen.X, e.Pen.Y, e.Pen.Pressure, e.Pen.TiltX,
+                                   e.Pen.TiltY, e.Pen.Eraser != 0, e.Pen.Contact != 0, e.Pen.Buttons)
+            },
+            _ => ev,
+        };
+    }
+}
+
+/// <summary>Fenster und Ereignisse aus window.basic. macOS: nur im Hauptthread.</summary>
+public sealed unsafe class Windows
+{
+    readonly Context _ctx;
+    readonly N.WindowBasicV1* _t;
+    internal Windows(Context ctx, N.WindowBasicV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Neues Fenster; width/height 0 = 1280×720.</summary>
+    public Window Create(string title, uint width = 0, uint height = 0, WindowFlags flags = WindowFlags.None)
+    {
+        _ctx.EnsureAlive();
+        uint id = 0;
+        fixed (byte* t = Encoding.UTF8.GetBytes(title + "\0"))
+        {
+            var d = new N.WindowDesc { Title = t, Width = width, Height = height, Flags = (uint)flags };
+            NhalException.Check(_t->Create(&d, &id));
+        }
+        return new Window(_t, id);
+    }
+
+    /// <summary>Ereignisse vom System holen (nicht blockierend).</summary>
+    public void PollEvents() { _ctx.EnsureAlive(); _t->PollEvents(); }
+    /// <summary>Wie PollEvents, wartet aber bis zu timeoutMs; true = es kam eins.</summary>
+    public bool WaitEvents(uint timeoutMs) { _ctx.EnsureAlive(); return _t->WaitEvents(timeoutMs) != 0; }
+
+    public Event? NextEvent()
+    {
+        _ctx.EnsureAlive();
+        N.InputEvent e;
+        return _t->NextEvent(&e) != 0 ? Event.From(e) : null;
+    }
+
+    public ulong DroppedEvents => _t->DroppedEvents();
+
+    /// <summary>Fertiges Ereignis einreihen (für Tests und Replays); NHAL kopiert den Text.</summary>
+    public void PushEvent(Event ev)
+    {
+        _ctx.EnsureAlive();
+        var e = new N.InputEvent { Type = (int)ev.Type, Window = ev.Window, Time = ev.Time, Synthetic = 1 };
+        if (ev.Key is { } k) e.Key = new N.KeyEventRaw { Key = (int)k.Key, Mods = (uint)k.Mods, Repeat = k.Repeat ? (byte)1 : (byte)0, Native = k.Native };
+        if (ev.Mouse is { } m)
+            e.Mouse = new N.MouseEventRaw { X = m.X, Y = m.Y, Dx = m.Dx, Dy = m.Dy, Button = (int)m.Button, Buttons = m.Buttons, Clicks = m.Clicks, Mods = (uint)m.Mods };
+        if (ev.Wheel is { } w)
+            e.Wheel = new N.WheelEventRaw { Dx = w.Dx, Dy = w.Dy, Precise = w.Precise ? (byte)1 : (byte)0, Mods = (uint)w.Mods, X = w.X, Y = w.Y };
+        if (ev.Resize is { } r)
+            e.Resize = new N.ResizeEventRaw { Width = r.Width, Height = r.Height, PixelWidth = r.PixelWidth, PixelHeight = r.PixelHeight, Scale = r.Scale };
+        if (ev.Touch is { } tc) e.Touch = new N.TouchEventRaw { Id = tc.Id, Phase = (int)tc.Phase, X = tc.X, Y = tc.Y, Pressure = tc.Pressure };
+        if (ev.Pen is { } p)
+            e.Pen = new N.PenEventRaw
+            {
+                Id = p.Id, Phase = (int)p.Phase, X = p.X, Y = p.Y, Pressure = p.Pressure, TiltX = p.TiltX, TiltY = p.TiltY,
+                Eraser = p.Eraser ? (byte)1 : (byte)0, Contact = p.Contact ? (byte)1 : (byte)0, Buttons = p.Buttons,
+            };
+        var str = ev.Drop is { } dr ? dr.Path : ev.Text;
+        fixed (byte* s = str is null ? null : Encoding.UTF8.GetBytes(str + "\0"))
+        {
+            if (ev.Drop is { } d) e.Drop = new N.DropEventRaw { Path = (nint)s, X = d.X, Y = d.Y, Index = d.Index, Count = d.Count };
+            else if (ev.Text is not null) e.Text = new N.TextEventRaw { Text = (nint)s, Cursor = ev.Cursor, SelectionLength = ev.SelectionLength };
+            NhalException.Check(_t->PushEvent(&e));
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    static byte Frame(nint user)
+    {
+        var f = (Func<bool>)GCHandle.FromIntPtr(user).Target!;
+        // Eine Ausnahme beendet die Schleife statt über die C-Grenze zu laufen.
+        try { return f() ? (byte)1 : (byte)0; }
+        catch (Exception e) { Console.Error.WriteLine($"nhal: Ausnahme in run ({e.GetType().Name})"); return 0; }
+    }
+
+    /// <summary>Ruft frame pro Bild auf, bis es false liefert (nativ kehrt Run danach zurück).</summary>
+    public void Run(Func<bool> frame)
+    {
+        _ctx.EnsureAlive();
+        var h = GCHandle.Alloc(frame);
+        try { NhalException.Check(_t->Run(&Frame, 0, GCHandle.ToIntPtr(h))); }
+        finally { h.Free(); }
+    }
+}
+
+/// <summary>Offenes Fenster.</summary>
+public sealed unsafe class Window : IDisposable
+{
+    readonly N.WindowBasicV1* _t;
+    uint _id;
+    internal Window(N.WindowBasicV1* t, uint id) { _t = t; _id = id; }
+
+    /// <summary>ID wie in Event.Window.</summary>
+    public uint Id => _id != 0 ? _id : throw new ObjectDisposedException(nameof(Window));
+
+    public void Show(bool visible) => NhalException.Check(_t->Show(Id, visible ? (byte)1 : (byte)0));
+    public void SetTitle(string title)
+    {
+        fixed (byte* t = Encoding.UTF8.GetBytes(title + "\0")) NhalException.Check(_t->SetTitle(Id, t));
+    }
+    public void SetSize(uint width, uint height) => NhalException.Check(_t->SetSize(Id, width, height));
+    public WindowSize Size
+    {
+        get
+        {
+            N.WindowSizeRaw s;
+            NhalException.Check(_t->Size(Id, &s));
+            return new WindowSize(s.Width, s.Height, s.PixelWidth, s.PixelHeight, s.Scale);
+        }
+    }
+    public bool Focused => _t->Focused(Id) != 0;
+    public void TextInput(bool enabled) => NhalException.Check(_t->TextInput(Id, enabled ? (byte)1 : (byte)0));
+    public void SetCursorVisible(bool visible) => NhalException.Check(_t->SetCursorVisible(Id, visible ? (byte)1 : (byte)0));
+    /// <summary>Tastendruck durch den Weg der Plattform schicken.</summary>
+    public void InjectKey(Key key, bool down, Mods mods = Mods.None) =>
+        NhalException.Check(_t->InjectKey(Id, (int)key, down ? (byte)1 : (byte)0, (uint)mods));
+
+    public void Dispose()
+    {
+        if (_id != 0) _t->Destroy(_id);
+        _id = 0;
+    }
 }

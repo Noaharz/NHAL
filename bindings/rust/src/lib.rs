@@ -15,7 +15,8 @@ pub mod sys;
 use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
-use std::os::raw::c_char;
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int};
 
 /// Fehlerart, wie `nhal_code`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1883,5 +1884,601 @@ impl Context {
     /// Task-Scheduler aus thread.scheduler, falls aktiv.
     pub fn scheduler(&self) -> Option<Scheduler<'_>> {
         self.table::<ThreadScheduler>().map(|t| Scheduler { table: t })
+    }
+}
+
+/* ── window.basic ───────────────────────────────────────────────────────── */
+
+pub struct WindowBasic;
+impl Feature for WindowBasic {
+    const NAME: &'static str = "window.basic";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_window_basic_v1;
+}
+
+/// Taste nach Position auf einer US-Tastatur (wie `nhal_key`); unbekannte Werte bleiben erhalten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key(pub u32);
+
+#[allow(non_upper_case_globals)]
+impl Key {
+    pub const UNKNOWN: Key = Key(0);
+    pub const A: Key = Key(1);
+    pub const B: Key = Key(2);
+    pub const C: Key = Key(3);
+    pub const D: Key = Key(4);
+    pub const E: Key = Key(5);
+    pub const F: Key = Key(6);
+    pub const G: Key = Key(7);
+    pub const H: Key = Key(8);
+    pub const I: Key = Key(9);
+    pub const J: Key = Key(10);
+    pub const K: Key = Key(11);
+    pub const L: Key = Key(12);
+    pub const M: Key = Key(13);
+    pub const N: Key = Key(14);
+    pub const O: Key = Key(15);
+    pub const P: Key = Key(16);
+    pub const Q: Key = Key(17);
+    pub const R: Key = Key(18);
+    pub const S: Key = Key(19);
+    pub const T: Key = Key(20);
+    pub const U: Key = Key(21);
+    pub const V: Key = Key(22);
+    pub const W: Key = Key(23);
+    pub const X: Key = Key(24);
+    pub const Y: Key = Key(25);
+    pub const Z: Key = Key(26);
+    pub const D0: Key = Key(27);
+    pub const D1: Key = Key(28);
+    pub const D2: Key = Key(29);
+    pub const D3: Key = Key(30);
+    pub const D4: Key = Key(31);
+    pub const D5: Key = Key(32);
+    pub const D6: Key = Key(33);
+    pub const D7: Key = Key(34);
+    pub const D8: Key = Key(35);
+    pub const D9: Key = Key(36);
+    pub const F1: Key = Key(37);
+    pub const F2: Key = Key(38);
+    pub const F3: Key = Key(39);
+    pub const F4: Key = Key(40);
+    pub const F5: Key = Key(41);
+    pub const F6: Key = Key(42);
+    pub const F7: Key = Key(43);
+    pub const F8: Key = Key(44);
+    pub const F9: Key = Key(45);
+    pub const F10: Key = Key(46);
+    pub const F11: Key = Key(47);
+    pub const F12: Key = Key(48);
+    pub const F13: Key = Key(49);
+    pub const F14: Key = Key(50);
+    pub const F15: Key = Key(51);
+    pub const F16: Key = Key(52);
+    pub const F17: Key = Key(53);
+    pub const F18: Key = Key(54);
+    pub const F19: Key = Key(55);
+    pub const F20: Key = Key(56);
+    pub const ENTER: Key = Key(57);
+    pub const ESCAPE: Key = Key(58);
+    pub const BACKSPACE: Key = Key(59);
+    pub const TAB: Key = Key(60);
+    pub const SPACE: Key = Key(61);
+    pub const MINUS: Key = Key(62);
+    pub const EQUAL: Key = Key(63);
+    pub const LEFT_BRACKET: Key = Key(64);
+    pub const RIGHT_BRACKET: Key = Key(65);
+    pub const BACKSLASH: Key = Key(66);
+    pub const SEMICOLON: Key = Key(67);
+    pub const APOSTROPHE: Key = Key(68);
+    pub const GRAVE: Key = Key(69);
+    pub const COMMA: Key = Key(70);
+    pub const PERIOD: Key = Key(71);
+    pub const SLASH: Key = Key(72);
+    pub const INTL_BACKSLASH: Key = Key(73);
+    pub const CAPS_LOCK: Key = Key(74);
+    pub const LEFT_SHIFT: Key = Key(75);
+    pub const RIGHT_SHIFT: Key = Key(76);
+    pub const LEFT_CTRL: Key = Key(77);
+    pub const RIGHT_CTRL: Key = Key(78);
+    pub const LEFT_ALT: Key = Key(79);
+    pub const RIGHT_ALT: Key = Key(80);
+    pub const LEFT_SUPER: Key = Key(81);
+    pub const RIGHT_SUPER: Key = Key(82);
+    pub const UP: Key = Key(83);
+    pub const DOWN: Key = Key(84);
+    pub const LEFT: Key = Key(85);
+    pub const RIGHT: Key = Key(86);
+    pub const HOME: Key = Key(87);
+    pub const END: Key = Key(88);
+    pub const PAGE_UP: Key = Key(89);
+    pub const PAGE_DOWN: Key = Key(90);
+    pub const INSERT: Key = Key(91);
+    pub const DELETE: Key = Key(92);
+    pub const PRINT_SCREEN: Key = Key(93);
+    pub const SCROLL_LOCK: Key = Key(94);
+    pub const PAUSE: Key = Key(95);
+    pub const MENU: Key = Key(96);
+    pub const NUM_LOCK: Key = Key(97);
+    pub const KP_0: Key = Key(98);
+    pub const KP_1: Key = Key(99);
+    pub const KP_2: Key = Key(100);
+    pub const KP_3: Key = Key(101);
+    pub const KP_4: Key = Key(102);
+    pub const KP_5: Key = Key(103);
+    pub const KP_6: Key = Key(104);
+    pub const KP_7: Key = Key(105);
+    pub const KP_8: Key = Key(106);
+    pub const KP_9: Key = Key(107);
+    pub const KP_DECIMAL: Key = Key(108);
+    pub const KP_DIVIDE: Key = Key(109);
+    pub const KP_MULTIPLY: Key = Key(110);
+    pub const KP_SUBTRACT: Key = Key(111);
+    pub const KP_ADD: Key = Key(112);
+    pub const KP_ENTER: Key = Key(113);
+    pub const KP_EQUAL: Key = Key(114);
+}
+
+/// Modifikatortasten (Bits wie NHAL_MOD_*).
+pub mod mods {
+    pub const SHIFT: u32 = 1 << 0;
+    pub const CTRL: u32 = 1 << 1;
+    pub const ALT: u32 = 1 << 2;
+    pub const SUPER: u32 = 1 << 3;
+    pub const CAPS_LOCK: u32 = 1 << 4;
+}
+
+/// Fensteroptionen (Bits wie NHAL_WINDOW_*).
+pub mod window_flags {
+    pub const RESIZABLE: u32 = 1 << 0;
+    pub const HIDDEN: u32 = 1 << 1;
+    pub const BORDERLESS: u32 = 1 << 2;
+    pub const HIGH_DPI: u32 = 1 << 3;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+    Other(u32),
+}
+
+impl MouseButton {
+    fn from_raw(v: c_int) -> MouseButton {
+        match v {
+            0 => MouseButton::Left,
+            1 => MouseButton::Right,
+            2 => MouseButton::Middle,
+            3 => MouseButton::X1,
+            4 => MouseButton::X2,
+            v => MouseButton::Other(v as u32),
+        }
+    }
+    fn to_raw(self) -> c_int {
+        match self {
+            MouseButton::Left => 0,
+            MouseButton::Right => 1,
+            MouseButton::Middle => 2,
+            MouseButton::X1 => 3,
+            MouseButton::X2 => 4,
+            MouseButton::Other(v) => v as c_int,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+impl PointerPhase {
+    fn from_raw(v: c_int) -> PointerPhase {
+        match v {
+            0 => PointerPhase::Down,
+            1 => PointerPhase::Move,
+            2 => PointerPhase::Up,
+            _ => PointerPhase::Cancel,
+        }
+    }
+    fn to_raw(self) -> c_int {
+        self as c_int
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyEvent {
+    pub key: Key,
+    pub mods: u32,
+    pub repeat: bool,
+    /// Roher Tastencode der Plattform, nur zur Diagnose.
+    pub native: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MouseEvent {
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub button: MouseButton,
+    /// Gedrückte Tasten nach dem Ereignis, Bit = MouseButton.
+    pub buttons: u32,
+    pub clicks: u32,
+    pub mods: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelEvent {
+    pub dx: f32,
+    pub dy: f32,
+    pub precise: bool,
+    pub mods: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct WindowSize {
+    pub width: u32,
+    pub height: u32,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub scale: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchEvent {
+    pub id: u64,
+    pub phase: PointerPhase,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenEvent {
+    pub id: u64,
+    pub phase: PointerPhase,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub eraser: bool,
+    pub contact: bool,
+    pub buttons: u32,
+}
+
+/// Was passiert ist.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventKind {
+    Quit,
+    WindowClose,
+    Resize(WindowSize),
+    Focus,
+    Blur,
+    KeyDown(KeyEvent),
+    KeyUp(KeyEvent),
+    TextInput(String),
+    TextEditing { text: String, cursor: i32, selection_length: i32 },
+    MouseMove(MouseEvent),
+    MouseDown(MouseEvent),
+    MouseUp(MouseEvent),
+    MouseWheel(WheelEvent),
+    MouseEnter(MouseEvent),
+    MouseLeave(MouseEvent),
+    FileDrop { path: String, x: f32, y: f32, index: u32, count: u32 },
+    Touch(TouchEvent),
+    Pen(PenEvent),
+    /// Ereignisart, die diese Bindings noch nicht kennen.
+    Other(u32),
+}
+
+/// Ereignis aus der Warteschlange von window.basic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    /// Fenster-ID, 0 = ohne Fenster (Quit).
+    pub window: u32,
+    /// Sekunden, monoton; nur Abstände sind aussagekräftig.
+    pub time: f64,
+    /// Über push_event eingespeist.
+    pub synthetic: bool,
+    pub kind: EventKind,
+}
+
+impl Event {
+    pub fn new(window: u32, kind: EventKind) -> Event {
+        Event { window, time: 0.0, synthetic: true, kind }
+    }
+
+    fn from_raw(e: &sys::nhal_input_event) -> Event {
+        let d = &e.data;
+        let key = |k: &sys::nhal_key_event| KeyEvent { key: Key(k.key as u32), mods: k.mods, repeat: k.repeat, native: k.native };
+        let mouse = |m: &sys::nhal_mouse_event| MouseEvent {
+            x: m.x,
+            y: m.y,
+            dx: m.dx,
+            dy: m.dy,
+            button: MouseButton::from_raw(m.button),
+            buttons: m.buttons,
+            clicks: m.clicks,
+            mods: m.mods,
+        };
+        let opt_text = |p: *const c_char| if p.is_null() { String::new() } else { text(p) };
+        /* Die Union wird nur über das Feld gelesen, das zu type_ gehört. */
+        let kind = unsafe {
+            match e.type_ {
+                sys::NHAL_EVENT_QUIT => EventKind::Quit,
+                sys::NHAL_EVENT_WINDOW_CLOSE => EventKind::WindowClose,
+                sys::NHAL_EVENT_WINDOW_RESIZE => EventKind::Resize(WindowSize {
+                    width: d.resize.width,
+                    height: d.resize.height,
+                    pixel_width: d.resize.pixel_width,
+                    pixel_height: d.resize.pixel_height,
+                    scale: d.resize.scale,
+                }),
+                sys::NHAL_EVENT_WINDOW_FOCUS => EventKind::Focus,
+                sys::NHAL_EVENT_WINDOW_BLUR => EventKind::Blur,
+                sys::NHAL_EVENT_KEY_DOWN => EventKind::KeyDown(key(&d.key)),
+                sys::NHAL_EVENT_KEY_UP => EventKind::KeyUp(key(&d.key)),
+                sys::NHAL_EVENT_TEXT_INPUT => EventKind::TextInput(opt_text(d.text.text)),
+                sys::NHAL_EVENT_TEXT_EDITING => EventKind::TextEditing {
+                    text: opt_text(d.text.text),
+                    cursor: d.text.cursor,
+                    selection_length: d.text.selection_length,
+                },
+                sys::NHAL_EVENT_MOUSE_MOVE => EventKind::MouseMove(mouse(&d.mouse)),
+                sys::NHAL_EVENT_MOUSE_DOWN => EventKind::MouseDown(mouse(&d.mouse)),
+                sys::NHAL_EVENT_MOUSE_UP => EventKind::MouseUp(mouse(&d.mouse)),
+                sys::NHAL_EVENT_MOUSE_WHEEL => EventKind::MouseWheel(WheelEvent {
+                    dx: d.wheel.dx,
+                    dy: d.wheel.dy,
+                    precise: d.wheel.precise,
+                    mods: d.wheel.mods,
+                    x: d.wheel.x,
+                    y: d.wheel.y,
+                }),
+                sys::NHAL_EVENT_MOUSE_ENTER => EventKind::MouseEnter(mouse(&d.mouse)),
+                sys::NHAL_EVENT_MOUSE_LEAVE => EventKind::MouseLeave(mouse(&d.mouse)),
+                sys::NHAL_EVENT_FILE_DROP => EventKind::FileDrop {
+                    path: opt_text(d.drop.path),
+                    x: d.drop.x,
+                    y: d.drop.y,
+                    index: d.drop.index,
+                    count: d.drop.count,
+                },
+                sys::NHAL_EVENT_TOUCH => EventKind::Touch(TouchEvent {
+                    id: d.touch.id,
+                    phase: PointerPhase::from_raw(d.touch.phase),
+                    x: d.touch.x,
+                    y: d.touch.y,
+                    pressure: d.touch.pressure,
+                }),
+                sys::NHAL_EVENT_PEN => EventKind::Pen(PenEvent {
+                    id: d.pen.id,
+                    phase: PointerPhase::from_raw(d.pen.phase),
+                    x: d.pen.x,
+                    y: d.pen.y,
+                    pressure: d.pen.pressure,
+                    tilt_x: d.pen.tilt_x,
+                    tilt_y: d.pen.tilt_y,
+                    eraser: d.pen.eraser,
+                    contact: d.pen.contact,
+                    buttons: d.pen.buttons,
+                }),
+                t => EventKind::Other(t as u32),
+            }
+        };
+        Event { window: e.window, time: e.time, synthetic: e.synthetic, kind }
+    }
+}
+
+/// Fenster und Ereignisse aus window.basic. macOS: nur im Hauptthread.
+#[derive(Clone, Copy)]
+pub struct Windows<'a> {
+    table: &'a sys::nhal_window_basic_v1,
+}
+
+impl<'a> Windows<'a> {
+    /// Neues Fenster; width/height 0 = 1280×720; flags aus `window_flags`.
+    pub fn create(&self, title: &str, width: u32, height: u32, flags: u32) -> Result<Window<'a>, Error> {
+        let t = c_path(title)?;
+        let desc = sys::nhal_window_desc { title: t.as_ptr(), width, height, flags, canvas: std::ptr::null() };
+        let mut id = 0u32;
+        check(unsafe { (self.table.create)(&desc, &mut id) })?;
+        Ok(Window { table: self.table, id })
+    }
+    /// Ereignisse vom System holen (nicht blockierend).
+    pub fn poll_events(&self) {
+        unsafe { (self.table.poll_events)() }
+    }
+    /// Wie poll_events, wartet aber bis zu `timeout_ms`; true = es kam eins.
+    pub fn wait_events(&self, timeout_ms: u32) -> bool {
+        unsafe { (self.table.wait_events)(timeout_ms) }
+    }
+    /// Nächstes Ereignis aus der Warteschlange.
+    pub fn next_event(&self) -> Option<Event> {
+        let mut e = std::mem::MaybeUninit::<sys::nhal_input_event>::zeroed();
+        if unsafe { (self.table.next_event)(e.as_mut_ptr()) } {
+            Some(Event::from_raw(unsafe { &e.assume_init() }))
+        } else {
+            None
+        }
+    }
+    /// Seit dem Start verlorene Ereignisse (Warteschlange voll).
+    pub fn dropped_events(&self) -> u64 {
+        unsafe { (self.table.dropped_events)() }
+    }
+    /// Fertiges Ereignis einreihen (für Tests und Replays); `synthetic` setzt NHAL selbst.
+    pub fn push_event(&self, event: &Event) -> Result<(), Error> {
+        let mut keep: Option<CString> = None;
+        let mut cstr = |s: &str| -> Result<*const c_char, Error> {
+            keep = Some(c_path(s)?);
+            Ok(keep.as_ref().unwrap().as_ptr())
+        };
+        let mut raw: sys::nhal_input_event = unsafe { std::mem::zeroed() };
+        raw.window = event.window;
+        raw.time = event.time;
+        raw.synthetic = true;
+        let key = |k: &KeyEvent| sys::nhal_key_event { key: k.key.0 as c_int, mods: k.mods, repeat: k.repeat, native: k.native };
+        let mouse = |m: &MouseEvent| sys::nhal_mouse_event {
+            x: m.x,
+            y: m.y,
+            dx: m.dx,
+            dy: m.dy,
+            button: m.button.to_raw(),
+            buttons: m.buttons,
+            clicks: m.clicks,
+            mods: m.mods,
+        };
+        let (t, data) = match &event.kind {
+            EventKind::Quit => (sys::NHAL_EVENT_QUIT, None),
+            EventKind::WindowClose => (sys::NHAL_EVENT_WINDOW_CLOSE, None),
+            EventKind::Resize(s) => (
+                sys::NHAL_EVENT_WINDOW_RESIZE,
+                Some(sys::nhal_input_event_data {
+                    resize: sys::nhal_resize_event {
+                        width: s.width,
+                        height: s.height,
+                        pixel_width: s.pixel_width,
+                        pixel_height: s.pixel_height,
+                        scale: s.scale,
+                    },
+                }),
+            ),
+            EventKind::Focus => (sys::NHAL_EVENT_WINDOW_FOCUS, None),
+            EventKind::Blur => (sys::NHAL_EVENT_WINDOW_BLUR, None),
+            EventKind::KeyDown(k) => (sys::NHAL_EVENT_KEY_DOWN, Some(sys::nhal_input_event_data { key: key(k) })),
+            EventKind::KeyUp(k) => (sys::NHAL_EVENT_KEY_UP, Some(sys::nhal_input_event_data { key: key(k) })),
+            EventKind::TextInput(s) => (
+                sys::NHAL_EVENT_TEXT_INPUT,
+                Some(sys::nhal_input_event_data { text: sys::nhal_text_event { text: cstr(s)?, cursor: -1, selection_length: 0 } }),
+            ),
+            EventKind::TextEditing { text, cursor, selection_length } => (
+                sys::NHAL_EVENT_TEXT_EDITING,
+                Some(sys::nhal_input_event_data {
+                    text: sys::nhal_text_event { text: cstr(text)?, cursor: *cursor, selection_length: *selection_length },
+                }),
+            ),
+            EventKind::MouseMove(m) => (sys::NHAL_EVENT_MOUSE_MOVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseDown(m) => (sys::NHAL_EVENT_MOUSE_DOWN, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseUp(m) => (sys::NHAL_EVENT_MOUSE_UP, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseWheel(w) => (
+                sys::NHAL_EVENT_MOUSE_WHEEL,
+                Some(sys::nhal_input_event_data {
+                    wheel: sys::nhal_wheel_event { dx: w.dx, dy: w.dy, precise: w.precise, mods: w.mods, x: w.x, y: w.y },
+                }),
+            ),
+            EventKind::MouseEnter(m) => (sys::NHAL_EVENT_MOUSE_ENTER, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseLeave(m) => (sys::NHAL_EVENT_MOUSE_LEAVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::FileDrop { path, x, y, index, count } => (
+                sys::NHAL_EVENT_FILE_DROP,
+                Some(sys::nhal_input_event_data {
+                    drop: sys::nhal_drop_event { path: cstr(path)?, x: *x, y: *y, index: *index, count: *count },
+                }),
+            ),
+            EventKind::Touch(p) => (
+                sys::NHAL_EVENT_TOUCH,
+                Some(sys::nhal_input_event_data {
+                    touch: sys::nhal_touch_event { id: p.id, phase: p.phase.to_raw(), x: p.x, y: p.y, pressure: p.pressure },
+                }),
+            ),
+            EventKind::Pen(p) => (
+                sys::NHAL_EVENT_PEN,
+                Some(sys::nhal_input_event_data {
+                    pen: sys::nhal_pen_event {
+                        id: p.id,
+                        phase: p.phase.to_raw(),
+                        x: p.x,
+                        y: p.y,
+                        pressure: p.pressure,
+                        tilt_x: p.tilt_x,
+                        tilt_y: p.tilt_y,
+                        eraser: p.eraser,
+                        contact: p.contact,
+                        buttons: p.buttons,
+                    },
+                }),
+            ),
+            EventKind::Other(t) => (*t as c_int, None),
+        };
+        raw.type_ = t;
+        if let Some(d) = data {
+            raw.data = d;
+        }
+        let s = unsafe { (self.table.push_event)(&raw) };
+        drop(keep); /* NHAL hat den Text beim Einreihen kopiert */
+        check(s)
+    }
+    /// Ruft `frame` pro Bild auf, bis es false liefert (nativ kehrt run danach zurück).
+    /// Im Web kehrt run sofort zurück; dort ist diese Hülle nicht nutzbar.
+    pub fn run<F: FnMut() -> bool>(&self, frame: F) -> Result<(), Error> {
+        unsafe extern "C" fn tramp<F: FnMut() -> bool>(user: *mut std::ffi::c_void) -> bool {
+            let f = unsafe { &mut *user.cast::<F>() };
+            /* Ein Panic beendet die Schleife statt über die C-Grenze zu laufen. */
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
+        }
+        let mut frame = frame;
+        check(unsafe { (self.table.run)(Some(tramp::<F>), None, (&mut frame as *mut F).cast()) })
+    }
+}
+
+/// Offenes Fenster; `Drop` zerstört es.
+pub struct Window<'a> {
+    table: &'a sys::nhal_window_basic_v1,
+    id: u32,
+}
+
+impl Window<'_> {
+    /// ID wie in `Event::window`.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+    pub fn show(&self, visible: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.show)(self.id, visible) })
+    }
+    pub fn set_title(&self, title: &str) -> Result<(), Error> {
+        let t = c_path(title)?;
+        check(unsafe { (self.table.set_title)(self.id, t.as_ptr()) })
+    }
+    pub fn set_size(&self, width: u32, height: u32) -> Result<(), Error> {
+        check(unsafe { (self.table.set_size)(self.id, width, height) })
+    }
+    pub fn size(&self) -> Result<WindowSize, Error> {
+        let mut s = sys::nhal_window_size::default();
+        check(unsafe { (self.table.size)(self.id, &mut s) })?;
+        Ok(WindowSize { width: s.width, height: s.height, pixel_width: s.pixel_width, pixel_height: s.pixel_height, scale: s.scale })
+    }
+    pub fn focused(&self) -> bool {
+        unsafe { (self.table.focused)(self.id) }
+    }
+    pub fn text_input(&self, enabled: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.text_input)(self.id, enabled) })
+    }
+    pub fn set_cursor_visible(&self, visible: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.set_cursor_visible)(self.id, visible) })
+    }
+    /// Tastendruck durch den Weg der Plattform schicken (prüft auch die Übersetzung).
+    pub fn inject_key(&self, key: Key, down: bool, mods: u32) -> Result<(), Error> {
+        check(unsafe { (self.table.inject_key)(self.id, key.0 as c_int, down, mods) })
+    }
+}
+
+impl Drop for Window<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.destroy)(self.id) };
+    }
+}
+
+impl Context {
+    /// Fenster und Ereignisse aus window.basic, falls aktiv.
+    pub fn windows(&self) -> Option<Windows<'_>> {
+        self.table::<WindowBasic>().map(|t| Windows { table: t })
     }
 }

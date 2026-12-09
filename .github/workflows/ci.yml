@@ -125,16 +125,23 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
+      - name: Linux-Pakete (Fenster unter Xvfb)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev xkb-data xvfb
       - name: Rust
         working-directory: bindings/rust
-        run: cargo test -- --nocapture
+        shell: bash
+        run: |
+          x=""; [ "$RUNNER_OS" = Linux ] && x="xvfb-run -a"
+          $x cargo test -- --nocapture
       - name: C#
         shell: bash
         run: |
           cmake -S . -B build/shared -DNHAL_BUILD_SHARED=ON -DNHAL_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release -DNHAL_MANIFEST="$NHAL_MANIFEST"
           cmake --build build/shared --config Release --target nhal_shared
           lib=build/shared; [ -d build/shared/Release ] && lib=build/shared/Release
-          cd bindings/csharp && NHAL_LIB_DIR="$PWD/../../$lib" dotnet run --project Nhal.Test
+          x=""; [ "$RUNNER_OS" = Linux ] && x="xvfb-run -a"
+          cd bindings/csharp && NHAL_LIB_DIR="$PWD/../../$lib" $x dotnet run --project Nhal.Test
 
   web:
     runs-on: ubuntu-latest
