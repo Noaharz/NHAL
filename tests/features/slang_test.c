@@ -1,6 +1,6 @@
 /*
  * Slang-Shader auf jedem Backend: Die Header in features/slang/gen entstehen
- * mit ./nhal shader aus features/slang/*.slang (MSL, HLSL, SPIR-V, WGSL).
+ * mit ./nhal shader aus den .slang-Dateien in features/slang (MSL, HLSL, SPIR-V, WGSL).
  * Geprüft wie in gfx2_test, mesh_test und raytracing_test:
  *   Compute mit Slot, Gruppe 1 und Push-Konstanten, Workgroup-Größe aus der
  *   Slang-Reflexion; Render mit zwei Farbzielen (Konstanten und Gruppe 0)
