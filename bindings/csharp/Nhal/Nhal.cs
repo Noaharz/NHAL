@@ -1,7 +1,8 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
-// input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg)
+// input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
+// compute.tensor_gpu
 // und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
@@ -96,7 +97,7 @@ public sealed unsafe class Context : IDisposable
         }
     }
 
-    nint Table(string name, uint version)
+    internal nint Table(string name, uint version)
     {
         ObjectDisposedException.ThrowIf(_raw == 0, this);
         return N.Api.Get(_raw, Library.FeatureId(name), version);
@@ -2369,6 +2370,17 @@ public sealed unsafe class Gpu
     internal ulong LastSerial;
     internal Gpu(Context ctx, N.GfxDeviceV2* t) { _ctx = ctx; T = t; }
 
+    /// <summary>compute.tensor_gpu für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
+    public GpuTensors? CreateTensors()
+    {
+        _ctx.EnsureAlive();
+        var t = (N.TensorGpuV1*)_ctx.Table("compute.tensor_gpu", 1);
+        if (t == null) return null;
+        nint c = 0;
+        NhalException.Check(t->Create(T, &c));
+        return new GpuTensors(this, t, c);
+    }
+
     /// <summary>Vor dem Freigeben: abgeschickte Arbeit abwarten (gleiches Verhalten auf allen Backends).</summary>
     internal void Settle()
     {
@@ -2552,7 +2564,7 @@ public sealed unsafe class GpuCommands : IDisposable
     readonly Gpu _gpu;
     nint _c;
     internal GpuCommands(Gpu gpu, nint c) { _gpu = gpu; _c = c; }
-    nint Raw => _c != 0 ? _c : throw new ObjectDisposedException(nameof(GpuCommands));
+    internal nint Raw => _c != 0 ? _c : throw new ObjectDisposedException(nameof(GpuCommands));
 
     /// <summary>Compute-Pass; höchstens einer gleichzeitig.</summary>
     public GpuComputePass BeginComputePass()
@@ -2602,4 +2614,113 @@ public sealed unsafe class GpuComputePass : IDisposable
     }
     public void Dispatch(uint x, uint y = 1, uint z = 1) => _gpu.T->PassDispatch(Raw, x, y, z);
     public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
+}
+
+/* ── compute.tensor_gpu ───────────────────────────────────────────────── */
+
+/// <summary>Tensor-Rechnen auf der GPU; Rechenarten werden in eine Befehlsliste aufgezeichnet.
+/// Ziel und Quelle müssen verschiedene Tensoren sein.</summary>
+public sealed unsafe class GpuTensors : IDisposable
+{
+    readonly Gpu _gpu;
+    internal readonly N.TensorGpuV1* T;
+    nint _c;
+    internal GpuTensors(Gpu gpu, N.TensorGpuV1* t, nint c) { _gpu = gpu; T = t; _c = c; }
+    nint Raw => _c != 0 ? _c : throw new ObjectDisposedException(nameof(GpuTensors));
+
+    void Has(int offset)
+    {
+        if (T->StructSize < offset + sizeof(nint))
+            throw new NhalException(Code.Unsupported, "compute.tensor_gpu", "Diese NHAL-Bibliothek kennt die Rechenart nicht");
+    }
+    static int Off(string field) => (int)Marshal.OffsetOf<N.TensorGpuV1>(field);
+
+    /// <summary>Tensor mit Form shape (Rang 1–4); init leer = Nullen, sonst genau so viele Werte.</summary>
+    public GpuTensor CreateTensor(uint[] shape, ReadOnlySpan<float> init = default)
+    {
+        ulong count = 1;
+        foreach (var d in shape) count *= d;
+        if (shape.Length is < 1 or > 4 || (!init.IsEmpty && (ulong)init.Length != count))
+            throw new NhalException(Code.InvalidArgument, "compute.tensor_gpu", "Rang 1–4 und init mit genau so vielen Werten wie die Form");
+        var s = stackalloc uint[4];
+        for (int i = 0; i < 4; ++i) s[i] = i < shape.Length ? shape[i] : 0;
+        nint t = 0;
+        fixed (float* p = init) NhalException.Check(T->TensorCreate(Raw, (uint)shape.Length, s, init.IsEmpty ? null : p, &t));
+        return new GpuTensor(_gpu, this, t, (uint[])shape.Clone());
+    }
+
+    public void Matmul(GpuCommands c, GpuTensor a, GpuTensor b, GpuTensor o, bool transposeA = false, bool transposeB = false) =>
+        NhalException.Check(T->Matmul(Raw, c.Raw, a.Raw, b.Raw, o.Raw, (transposeA ? 1u : 0) | (transposeB ? 2u : 0)));
+    public void Add(GpuCommands c, GpuTensor a, GpuTensor b, GpuTensor o) => NhalException.Check(T->Add(Raw, c.Raw, a.Raw, b.Raw, o.Raw));
+    public void Mul(GpuCommands c, GpuTensor a, GpuTensor b, GpuTensor o) => NhalException.Check(T->Mul(Raw, c.Raw, a.Raw, b.Raw, o.Raw));
+    public void Sub(GpuCommands c, GpuTensor a, GpuTensor b, GpuTensor o) { Has(Off("Sub")); NhalException.Check(T->Sub(Raw, c.Raw, a.Raw, b.Raw, o.Raw)); }
+    public void Div(GpuCommands c, GpuTensor a, GpuTensor b, GpuTensor o) { Has(Off("Div")); NhalException.Check(T->Div(Raw, c.Raw, a.Raw, b.Raw, o.Raw)); }
+    public void Scale(GpuCommands c, GpuTensor a, float factor, GpuTensor o) => NhalException.Check(T->Scale(Raw, c.Raw, a.Raw, factor, o.Raw));
+    public void Relu(GpuCommands c, GpuTensor a, GpuTensor o) => NhalException.Check(T->Relu(Raw, c.Raw, a.Raw, o.Raw));
+    /// <summary>Über die letzte Achse.</summary>
+    public void Softmax(GpuCommands c, GpuTensor a, GpuTensor o) => NhalException.Check(T->Softmax(Raw, c.Raw, a.Raw, o.Raw));
+    public void SumLast(GpuCommands c, GpuTensor a, GpuTensor o) => NhalException.Check(T->SumLast(Raw, c.Raw, a.Raw, o.Raw));
+    public void Sigmoid(GpuCommands c, GpuTensor a, GpuTensor o) { Has(Off("Sigmoid")); NhalException.Check(T->Sigmoid(Raw, c.Raw, a.Raw, o.Raw)); }
+    public void Tanh(GpuCommands c, GpuTensor a, GpuTensor o) { Has(Off("Tanh")); NhalException.Check(T->Tanh(Raw, c.Raw, a.Raw, o.Raw)); }
+    public void Gelu(GpuCommands c, GpuTensor a, GpuTensor o) { Has(Off("Gelu")); NhalException.Check(T->Gelu(Raw, c.Raw, a.Raw, o.Raw)); }
+    /// <summary>Über die letzte Achse, ohne Gewichte.</summary>
+    public void LayerNorm(GpuCommands c, GpuTensor a, float eps, GpuTensor o) { Has(Off("LayerNorm")); NhalException.Check(T->LayerNorm(Raw, c.Raw, a.Raw, eps, o.Raw)); }
+    public void MaxLast(GpuCommands c, GpuTensor a, GpuTensor o) { Has(Off("MaxLast")); NhalException.Check(T->MaxLast(Raw, c.Raw, a.Raw, o.Raw)); }
+    /// <summary>Tauscht die letzten beiden Achsen.</summary>
+    public void Transpose(GpuCommands c, GpuTensor a, GpuTensor o) { Has(Off("Transpose")); NhalException.Check(T->Transpose(Raw, c.Raw, a.Raw, o.Raw)); }
+
+    public void Dispose()
+    {
+        if (_c == 0) return;
+        _gpu.Settle();
+        T->Destroy(_c);
+        _c = 0;
+    }
+}
+
+/// <summary>float32-Tensor im GPU-Speicher; Dispose wartet die abgeschickte Arbeit ab.</summary>
+public sealed unsafe class GpuTensor : IDisposable
+{
+    readonly Gpu _gpu;
+    readonly GpuTensors _owner;
+    nint _t;
+    public uint[] Shape { get; }
+    internal GpuTensor(Gpu gpu, GpuTensors owner, nint t, uint[] shape) { _gpu = gpu; _owner = owner; _t = t; Shape = shape; }
+    internal nint Raw => _t != 0 ? _t : throw new ObjectDisposedException(nameof(GpuTensor));
+
+    public int Length => (int)_owner.T->ElementCount(Raw);
+
+    /// <summary>Genau Length Werte; wirkt vor allen danach abgeschickten Befehlslisten.</summary>
+    public void Upload(ReadOnlySpan<float> data)
+    {
+        if (data.Length != Length) throw new NhalException(Code.InvalidArgument, "compute.tensor_gpu", "Upload braucht genau so viele Werte wie der Tensor");
+        fixed (float* p = data) NhalException.Check(_owner.T->Upload(Raw, p));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    static void Done(nint user, N.Status s) { var st = (int*)user; st[0] = 1; st[1] = s.Code; }
+
+    /// <summary>Liest nach der bisher abgeschickten Arbeit; blockiert bis dahin.</summary>
+    public float[] Download()
+    {
+        var o = new float[Length];
+        int* st = stackalloc int[2];
+        st[0] = 0;
+        st[1] = 0;
+        fixed (float* p = o)
+        {
+            NhalException.Check(_owner.T->Download(Raw, p, &Done, (nint)st));
+            while (st[0] == 0) { _gpu.T->Poll(); if (st[0] == 0) System.Threading.Thread.Sleep(0); }
+        }
+        if (st[1] != 0) throw new NhalException((Code)st[1], "compute.tensor_gpu", "Download fehlgeschlagen");
+        return o;
+    }
+
+    public void Dispose()
+    {
+        if (_t == 0) return;
+        _gpu.Settle();
+        _owner.T->TensorDestroy(_t);
+        _t = 0;
+    }
 }

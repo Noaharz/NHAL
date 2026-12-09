@@ -13,4 +13,4 @@ optional = ["sys.info", "fs.file", "fs.async_read", "fs.nworld", "compute.tensor
             "window.basic", "input.state",
             "input.gamepad", "input.actions",
             "audio.mixer", "audio.output",
-            "gfx.device"]
+            "gfx.device", "compute.tensor_gpu"]

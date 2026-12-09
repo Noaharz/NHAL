@@ -3519,3 +3519,202 @@ impl Context {
         })
     }
 }
+
+/* ── compute.tensor_gpu ──────────────────────────────────────────────────── */
+
+pub struct TensorGpu;
+impl Feature for TensorGpu {
+    const NAME: &'static str = "compute.tensor_gpu";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_compute_tensor_gpu_v1;
+}
+
+/// Tensor-Rechnen auf der GPU über ein `Gpu`. Rechenarten werden in eine Befehlsliste
+/// aufgezeichnet; Ziel und Quelle müssen verschiedene Tensoren sein.
+pub struct GpuTensors<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_compute_tensor_gpu_v1,
+    raw: sys::TgCtx,
+}
+
+/// float32-Tensor im GPU-Speicher; `Drop` wartet die abgeschickte Arbeit ab.
+pub struct GpuTensor<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_compute_tensor_gpu_v1,
+    raw: sys::TgT,
+    shape: Vec<u32>,
+}
+
+impl<'a> GpuTensors<'a> {
+    fn has(&self, offset: usize) -> Result<(), Error> {
+        if self.table.struct_size as usize >= offset + std::mem::size_of::<usize>() {
+            Ok(())
+        } else {
+            Err(missing(TensorGpu::NAME, "Diese Rechenart"))
+        }
+    }
+    /// Tensor mit Form `shape` (Rang 1–4); `init` = None für Nullen, sonst genau so viele Werte.
+    pub fn tensor(&self, shape: &[u32], init: Option<&[f32]>) -> Result<GpuTensor<'a>, Error> {
+        let count: u64 = shape.iter().map(|&d| d as u64).product();
+        if shape.is_empty() || shape.len() > 4 || init.is_some_and(|d| d.len() as u64 != count) {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(TensorGpu::NAME.to_string()),
+                reason: "Rang 1–4 und init mit genau so vielen Werten wie die Form".to_string(),
+            });
+        }
+        let mut s = [0u32; 4];
+        s[..shape.len()].copy_from_slice(shape);
+        let mut raw = std::ptr::null_mut();
+        let i = init.map_or(std::ptr::null(), |d| d.as_ptr());
+        check(unsafe { (self.table.tensor_create)(self.raw, shape.len() as u32, s.as_ptr(), i, &mut raw) })?;
+        Ok(GpuTensor { shared: self.shared.clone(), table: self.table, raw, shape: shape.to_vec() })
+    }
+    /// out = a · b (Matrizen, Rang 2 oder gestapelt); transpose_* wie in tensor_basic.
+    pub fn matmul<'r>(
+        &self,
+        c: &mut Commands<'r>,
+        a: &'r GpuTensor<'_>,
+        b: &'r GpuTensor<'_>,
+        out: &'r GpuTensor<'_>,
+        transpose_a: bool,
+        transpose_b: bool,
+    ) -> Result<(), Error> {
+        let f = (if transpose_a { sys::NHAL_TENSOR_TRANSPOSE_A } else { 0 })
+            | (if transpose_b { sys::NHAL_TENSOR_TRANSPOSE_B } else { 0 });
+        check(unsafe { (self.table.matmul)(self.raw, c.raw, a.raw, b.raw, out.raw, f) })
+    }
+    fn bin<'r>(&self, f: sys::TgBinary, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, b: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        check(unsafe { f(self.raw, c.raw, a.raw, b.raw, out.raw) })
+    }
+    fn un<'r>(&self, f: sys::TgUnary, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        check(unsafe { f(self.raw, c.raw, a.raw, out.raw) })
+    }
+    /// Elementweise mit Broadcast wie in tensor_basic.
+    pub fn add<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, b: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.bin(self.table.add, c, a, b, out)
+    }
+    pub fn mul<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, b: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.bin(self.table.mul, c, a, b, out)
+    }
+    pub fn sub<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, b: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, sub))?;
+        self.bin(self.table.sub, c, a, b, out)
+    }
+    pub fn div<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, b: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, div))?;
+        self.bin(self.table.div, c, a, b, out)
+    }
+    pub fn scale<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, factor: f32, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        check(unsafe { (self.table.scale)(self.raw, c.raw, a.raw, factor, out.raw) })
+    }
+    pub fn relu<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.un(self.table.relu, c, a, out)
+    }
+    /// Über die letzte Achse.
+    pub fn softmax<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.un(self.table.softmax, c, a, out)
+    }
+    /// Summe über die letzte Achse.
+    pub fn sum_last<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.un(self.table.sum_last, c, a, out)
+    }
+    pub fn sigmoid<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, sigmoid))?;
+        self.un(self.table.sigmoid, c, a, out)
+    }
+    pub fn tanh<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, tanh_op))?;
+        self.un(self.table.tanh_op, c, a, out)
+    }
+    pub fn gelu<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, gelu))?;
+        self.un(self.table.gelu, c, a, out)
+    }
+    /// Über die letzte Achse, ohne Gewichte.
+    pub fn layer_norm<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, eps: f32, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, layer_norm))?;
+        check(unsafe { (self.table.layer_norm)(self.raw, c.raw, a.raw, eps, out.raw) })
+    }
+    pub fn max_last<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, max_last))?;
+        self.un(self.table.max_last, c, a, out)
+    }
+    /// Tauscht die letzten beiden Achsen.
+    pub fn transpose<'r>(&self, c: &mut Commands<'r>, a: &'r GpuTensor<'_>, out: &'r GpuTensor<'_>) -> Result<(), Error> {
+        self.has(std::mem::offset_of!(sys::nhal_compute_tensor_gpu_v1, transpose))?;
+        self.un(self.table.transpose, c, a, out)
+    }
+}
+
+impl Drop for GpuTensors<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}
+
+impl GpuTensor<'_> {
+    pub fn shape(&self) -> &[u32] {
+        &self.shape
+    }
+    pub fn len(&self) -> usize {
+        unsafe { (self.table.element_count)(self.raw) as usize }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Genau `len()` Werte; wirkt vor allen danach abgeschickten Befehlslisten.
+    pub fn upload(&self, data: &[f32]) -> Result<(), Error> {
+        if data.len() != self.len() {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(TensorGpu::NAME.to_string()),
+                reason: "upload braucht genau so viele Werte wie der Tensor".to_string(),
+            });
+        }
+        check(unsafe { (self.table.upload)(self.raw, data.as_ptr()) })
+    }
+    /// Liest nach der bisher abgeschickten Arbeit; blockiert bis dahin.
+    pub fn download(&self) -> Result<Vec<f32>, Error> {
+        let mut out = vec![0f32; self.len()];
+        let mut st = ReadState { done: false, code: 0 };
+        check(unsafe {
+            (self.table.download)(self.raw, out.as_mut_ptr(), Some(read_done), (&mut st as *mut ReadState).cast())
+        })?;
+        while !st.done {
+            unsafe { (self.shared.t().poll)() };
+            if !st.done {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        }
+        if st.code != 0 {
+            return Err(Error {
+                code: Code::from_raw(st.code),
+                feature: Some(TensorGpu::NAME.to_string()),
+                reason: "download fehlgeschlagen".to_string(),
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for GpuTensor<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.table.tensor_destroy)(self.raw) };
+    }
+}
+
+impl<'a> Gpu<'a> {
+    /// compute.tensor_gpu für dieses Gerät (muss bereit sein); None, wenn das Feature nicht aktiv ist.
+    pub fn tensors(&self, ctx: &'a Context) -> Option<Result<GpuTensors<'a>, Error>> {
+        let table = ctx.table::<TensorGpu>()?;
+        let mut raw = std::ptr::null_mut();
+        Some(check(unsafe { (table.create)(self.shared.table, &mut raw) }).map(|_| GpuTensors {
+            shared: self.shared.clone(),
+            table,
+            raw,
+        }))
+    }
+}

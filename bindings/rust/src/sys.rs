@@ -1064,3 +1064,40 @@ const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 176);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_binding_desc>() == 20);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pipeline_desc>() == 72);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_shader_desc>() == 48);
+
+/* compute.tensor_gpu v1 */
+pub enum nhal_tensor_gpu_context {}
+pub enum nhal_gpu_tensor {}
+pub type TgCtx = *mut nhal_tensor_gpu_context;
+pub type TgT = *mut nhal_gpu_tensor;
+pub type TgC = *const nhal_gpu_tensor;
+pub type TgBinary = unsafe extern "C" fn(TgCtx, *mut nhal_gfx_commands, TgC, TgC, TgT) -> nhal_status;
+pub type TgUnary = unsafe extern "C" fn(TgCtx, *mut nhal_gfx_commands, TgC, TgT) -> nhal_status;
+
+#[repr(C)]
+pub struct nhal_compute_tensor_gpu_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*const nhal_gfx_device_v2, *mut TgCtx) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(TgCtx),
+    pub tensor_create: unsafe extern "C" fn(TgCtx, u32, *const u32, *const f32, *mut TgT) -> nhal_status,
+    pub tensor_destroy: unsafe extern "C" fn(TgT),
+    pub element_count: unsafe extern "C" fn(TgC) -> u64,
+    pub upload: unsafe extern "C" fn(TgT, *const f32) -> nhal_status,
+    pub download: unsafe extern "C" fn(TgT, *mut f32, nhal_gfx_read_fn, *mut c_void) -> nhal_status,
+    pub matmul: unsafe extern "C" fn(TgCtx, *mut nhal_gfx_commands, TgC, TgC, TgT, u32) -> nhal_status,
+    pub add: TgBinary,
+    pub mul: TgBinary,
+    pub scale: unsafe extern "C" fn(TgCtx, *mut nhal_gfx_commands, TgC, f32, TgT) -> nhal_status,
+    pub relu: TgUnary,
+    pub softmax: TgUnary,
+    pub sum_last: TgUnary,
+    pub sub: TgBinary,
+    pub div: TgBinary,
+    pub sigmoid: TgUnary,
+    pub tanh_op: TgUnary,
+    pub gelu: TgUnary,
+    pub layer_norm: unsafe extern "C" fn(TgCtx, *mut nhal_gfx_commands, TgC, f32, TgT) -> nhal_status,
+    pub max_last: TgUnary,
+    pub transpose: TgUnary,
+}
+const _: () = assert!(std::mem::size_of::<nhal_compute_tensor_gpu_v1>() == 8 + 22 * 8);

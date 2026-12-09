@@ -31,7 +31,9 @@ Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 der Compute-Weg (Gerät, Puffer, Shader, Compute-Pipelines, Befehlslisten,
 Dispatch, Kopie, Zurücklesen). Ein Shader bekommt die Quelltexte der Sprachen,
 die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte
-Arbeit ab, damit die GPU nie freigegebenen Speicher liest. Weitere
+Arbeit ab, damit die GPU nie freigegebenen Speicher liest. Darauf baut
+`compute.tensor_gpu` auf (Tensoren im GPU-Speicher, Rechenarten werden in eine
+Befehlsliste aufgezeichnet; Ziel und Quelle müssen verschiedene Tensoren sein). Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 

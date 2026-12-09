@@ -749,3 +749,25 @@ public unsafe struct GfxDeviceV2
     public nint CommandsGenerateMipmaps;
     public nint DepthResolveSupport;
 }
+
+// compute.tensor_gpu v1
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TensorGpuV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<GfxDeviceV2*, nint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint*, float*, nint*, Status> TensorCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> TensorDestroy;
+    public delegate* unmanaged[Cdecl]<nint, ulong> ElementCount;
+    public delegate* unmanaged[Cdecl]<nint, float*, Status> Upload;
+    public delegate* unmanaged[Cdecl]<nint, float*, delegate* unmanaged[Cdecl]<nint, Status, void>, nint, Status> Download;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, uint, Status> Matmul;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, Status> Add, Mul;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, float, nint, Status> Scale;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, Status> Relu, Softmax, SumLast;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, nint, Status> Sub, Div;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, Status> Sigmoid, Tanh, Gelu;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, float, nint, Status> LayerNorm;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, Status> MaxLast, Transpose;
+}

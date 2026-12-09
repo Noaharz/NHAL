@@ -30,7 +30,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
-                             Request.Want("gfx.device", 2)))
+                             Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -562,6 +562,37 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 c.Submit();
             }
             Check(BitConverter.ToSingle(data.Read(0, 4)) == 4f && gpu.TakeError() is null, "buffer_write vor der nächsten Liste");
+            using (var tg = gpu.CreateTensors())
+            {
+                if (tg is null) Console.WriteLine("csharp_test: compute.tensor_gpu nicht aktiv");
+                else
+                {
+                    static bool Near(float[] x, float[] y) => x.Length == y.Length && x.Zip(y).All(p => MathF.Abs(p.First - p.Second) <= 1e-4f * MathF.Max(1, MathF.Abs(p.Second)));
+                    using var ta = tg.CreateTensor(new uint[] { 2, 3 }, new float[] { 1, 2, 3, 4, 5, 6 });
+                    using var tb = tg.CreateTensor(new uint[] { 3, 2 }, new float[] { 7, 8, 9, 10, 11, 12 });
+                    using var trow = tg.CreateTensor(new uint[] { 2 }, new float[] { 1, -100 });
+                    using var tm = tg.CreateTensor(new uint[] { 2, 2 });
+                    using var tsh = tg.CreateTensor(new uint[] { 2, 2 });
+                    using var tr = tg.CreateTensor(new uint[] { 2, 2 });
+                    using var tt = tg.CreateTensor(new uint[] { 2, 2 });
+                    using var tsum = tg.CreateTensor(new uint[] { 2 });
+                    using (var c = gpu.BeginCommands())
+                    {
+                        try { tg.Add(c, ta, tb, tm); Check(false, "Formfehler"); }
+                        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Formfehler sofort"); }
+                        tg.Matmul(c, ta, tb, tm);
+                        tg.Add(c, tm, trow, tsh);
+                        tg.Relu(c, tsh, tr);
+                        tg.Transpose(c, tm, tt);
+                        tg.SumLast(c, tm, tsum);
+                        c.Submit();
+                    }
+                    Check(Near(tm.Download(), new float[] { 58, 64, 139, 154 }), "tensor_gpu matmul");
+                    Check(Near(tr.Download(), new float[] { 59, 0, 140, 54 }), "tensor_gpu add mit Broadcast und relu");
+                    Check(Near(tt.Download(), new float[] { 58, 139, 64, 154 }) && Near(tsum.Download(), new float[] { 122, 293 }), "tensor_gpu transpose und sum_last");
+                    Console.WriteLine("csharp_test: compute.tensor_gpu – matmul, add mit Broadcast, relu, transpose, sum_last");
+                }
+            }
             var gi = gpu.Info;
             Console.WriteLine($"csharp_test: gfx.device – {gi.Backend} ({gi.DeviceName}): Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen");
         }
