@@ -1384,3 +1384,139 @@ impl Context {
         self.table::<FsAsyncWrite>().map(|t| Writer { table: t })
     }
 }
+
+/* ── audio.decode ───────────────────────────────────────────────────────── */
+
+pub struct AudioDecode;
+impl Feature for AudioDecode {
+    const NAME: &'static str = "audio.decode";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_audio_decode_v1;
+}
+
+/// Containerformat einer Audiodatei.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    Unknown,
+    Wav,
+    Ogg,
+    Mp3,
+    Flac,
+}
+
+/// Was in einer Audiodatei steckt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioInfo {
+    pub container: Container,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub is_float: bool,
+    pub frames: u64,
+}
+
+impl AudioInfo {
+    fn from_raw(r: &sys::nhal_audio_file_info) -> AudioInfo {
+        let container = match r.container {
+            1 => Container::Wav,
+            2 => Container::Ogg,
+            3 => Container::Mp3,
+            4 => Container::Flac,
+            _ => Container::Unknown,
+        };
+        AudioInfo {
+            container,
+            sample_rate: r.sample_rate,
+            channels: r.channels,
+            bits_per_sample: r.bits_per_sample,
+            is_float: r.is_float,
+            frames: r.frames,
+        }
+    }
+}
+
+fn empty_audio_info() -> sys::nhal_audio_file_info {
+    sys::nhal_audio_file_info { container: 0, sample_rate: 0, channels: 0, bits_per_sample: 0, is_float: false, frames: 0 }
+}
+
+/// WAV, FLAC, MP3 und Ogg Vorbis aus dem Speicher zu float-PCM (Kanäle verschränkt).
+#[derive(Clone, Copy)]
+pub struct Decoder<'a> {
+    table: &'a sys::nhal_audio_decode_v1,
+}
+
+impl<'a> Decoder<'a> {
+    pub fn probe(&self, data: &[u8]) -> Result<AudioInfo, Error> {
+        let mut i = empty_audio_info();
+        check(unsafe { (self.table.probe)(data.as_ptr().cast(), data.len(), &mut i) })?;
+        Ok(AudioInfo::from_raw(&i))
+    }
+    /// Ganze Datei dekodieren; Samples verschränkt (frames × channels).
+    pub fn decode(&self, data: &[u8]) -> Result<(AudioInfo, Vec<f32>), Error> {
+        let info = self.probe(data)?;
+        let channels = info.channels.max(1) as usize;
+        let mut pcm = vec![0f32; info.frames as usize * channels];
+        let mut i = empty_audio_info();
+        let mut written = 0u64;
+        check(unsafe {
+            (self.table.decode)(data.as_ptr().cast(), data.len(), pcm.as_mut_ptr(), info.frames, &mut i, &mut written)
+        })?;
+        pcm.truncate(written as usize * channels);
+        Ok((AudioInfo::from_raw(&i), pcm))
+    }
+    /// Strom über `data` (die Bytes müssen so lange leben wie der Strom).
+    pub fn stream<'d>(&self, data: &'d [u8]) -> Result<AudioStream<'a, 'd>, Error> {
+        let end = std::mem::offset_of!(sys::nhal_audio_decode_v1, stream_close) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing(AudioDecode::NAME, "stream_open"));
+        }
+        let mut i = empty_audio_info();
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.stream_open)(data.as_ptr().cast(), data.len(), &mut i, &mut raw) })?;
+        Ok(AudioStream { table: self.table, raw, info: AudioInfo::from_raw(&i), _data: PhantomData })
+    }
+}
+
+/// Dekodierstrom; `Drop` schließt ihn.
+pub struct AudioStream<'a, 'd> {
+    table: &'a sys::nhal_audio_decode_v1,
+    raw: *mut sys::nhal_audio_stream,
+    info: AudioInfo,
+    _data: PhantomData<&'d [u8]>,
+}
+
+impl AudioStream<'_, '_> {
+    pub fn info(&self) -> AudioInfo {
+        self.info
+    }
+    /// Bis zu `max_frames` Frames; leer = Ende.
+    pub fn read(&mut self, max_frames: usize) -> Result<Vec<f32>, Error> {
+        let channels = self.info.channels.max(1) as usize;
+        let mut pcm = vec![0f32; max_frames * channels];
+        let mut written = 0u64;
+        check(unsafe { (self.table.stream_read)(self.raw, pcm.as_mut_ptr(), max_frames as u64, &mut written) })?;
+        pcm.truncate(written as usize * channels);
+        Ok(pcm)
+    }
+    /// Auf einen Frame springen (hinter dem Ende: Ende).
+    pub fn seek(&mut self, frame: u64) -> Result<(), Error> {
+        check(unsafe { (self.table.stream_seek)(self.raw, frame) })
+    }
+    /// Nächster Frame.
+    pub fn tell(&self) -> u64 {
+        unsafe { (self.table.stream_tell)(self.raw) }
+    }
+}
+
+impl Drop for AudioStream<'_, '_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.stream_close)(self.raw) };
+    }
+}
+
+impl Context {
+    /// Audiodateien dekodieren aus audio.decode, falls aktiv.
+    pub fn decoder(&self) -> Option<Decoder<'_>> {
+        self.table::<AudioDecode>().map(|t| Decoder { table: t })
+    }
+}

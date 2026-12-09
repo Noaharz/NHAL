@@ -450,3 +450,30 @@ pub struct nhal_fs_async_write_v1 {
     /* hinten angehängt; vorhanden, wenn struct_size es abdeckt */
     pub cancel: unsafe extern "C" fn(nhal_fs_request) -> nhal_status,
 }
+
+/* audio.decode v1 */
+pub enum nhal_audio_stream {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_audio_file_info {
+    pub container: c_int,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub bits_per_sample: u32,
+    pub is_float: bool,
+    pub frames: u64,
+}
+
+#[repr(C)]
+pub struct nhal_audio_decode_v1 {
+    pub struct_size: u32,
+    pub probe: unsafe extern "C" fn(*const c_void, usize, *mut nhal_audio_file_info) -> nhal_status,
+    pub decode: unsafe extern "C" fn(*const c_void, usize, *mut f32, u64, *mut nhal_audio_file_info, *mut u64) -> nhal_status,
+    /* hinten angehängt; vorhanden, wenn struct_size sie abdeckt */
+    pub stream_open: unsafe extern "C" fn(*const c_void, usize, *mut nhal_audio_file_info, *mut *mut nhal_audio_stream) -> nhal_status,
+    pub stream_read: unsafe extern "C" fn(*mut nhal_audio_stream, *mut f32, u64, *mut u64) -> nhal_status,
+    pub stream_seek: unsafe extern "C" fn(*mut nhal_audio_stream, u64) -> nhal_status,
+    pub stream_tell: unsafe extern "C" fn(*const nhal_audio_stream) -> u64,
+    pub stream_close: unsafe extern "C" fn(*mut nhal_audio_stream),
+}

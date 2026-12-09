@@ -332,3 +332,27 @@ public unsafe struct FsAsyncWriteV1
     public delegate* unmanaged[Cdecl]<uint> IoThreads;
     public delegate* unmanaged[Cdecl]<ulong, Status> Cancel;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct AudioFileInfo
+{
+    public int Container; // 0 unbekannt, 1 WAV, 2 Ogg, 3 MP3, 4 FLAC
+    public uint SampleRate;
+    public uint Channels;
+    public uint BitsPerSample;
+    public byte IsFloat; // C bool
+    public ulong Frames;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioDecodeV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<void*, nuint, AudioFileInfo*, Status> Probe;
+    public delegate* unmanaged[Cdecl]<void*, nuint, float*, ulong, AudioFileInfo*, ulong*, Status> Decode;
+    public delegate* unmanaged[Cdecl]<void*, nuint, AudioFileInfo*, nint*, Status> StreamOpen;
+    public delegate* unmanaged[Cdecl]<nint, float*, ulong, ulong*, Status> StreamRead;
+    public delegate* unmanaged[Cdecl]<nint, ulong, Status> StreamSeek;
+    public delegate* unmanaged[Cdecl]<nint, ulong> StreamTell;
+    public delegate* unmanaged[Cdecl]<nint, void> StreamClose;
+}

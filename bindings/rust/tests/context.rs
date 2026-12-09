@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, AudioDecode, Container, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -34,6 +34,7 @@ fn context_features_and_errors() {
         Request::optional::<SysShell>(),
         Request::optional::<NetUdp>(),
         Request::optional::<FsAsyncWrite>(),
+        Request::optional::<AudioDecode>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -254,6 +255,41 @@ fn context_features_and_errors() {
         assert_eq!(wr.write(&format!("{path}.ordner/fehlt"), 0, b"a", true, false).err().unwrap().code, Code::NotFound);
         fs.remove(&path).unwrap();
         println!("fs.async_write: anlegen, kürzen, an Stelle schreiben ({} I/O-Thread)", wr.io_threads());
+    }
+    if let Some(dec) = ctx.decoder() {
+        /* WAV, 16 Bit, Stereo, 8000 Hz, 5 Frames: links k * 4096, rechts -k * 4096 */
+        let mut wav = Vec::new();
+        let data_len = 5u32 * 4;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); /* PCM */
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&(8000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for k in 0..5i16 {
+            wav.extend_from_slice(&(k * 4096).to_le_bytes());
+            wav.extend_from_slice(&(-k * 4096).to_le_bytes());
+        }
+        let info = dec.probe(&wav).unwrap();
+        assert_eq!((info.container, info.sample_rate, info.channels, info.bits_per_sample, info.frames), (Container::Wav, 8000, 2, 16, 5));
+        let (_, pcm) = dec.decode(&wav).unwrap();
+        assert_eq!(pcm.len(), 10);
+        assert!((pcm[2] - 0.125).abs() < 1e-6 && (pcm[3] + 0.125).abs() < 1e-6);
+        let bad = dec.probe(b"kein Audio").err().unwrap();
+        assert!(matches!(bad.code, Code::Unsupported | Code::InvalidArgument), "{bad:?}");
+        let mut st = dec.stream(&wav).unwrap();
+        assert_eq!(st.read(2).unwrap(), pcm[..4].to_vec());
+        assert_eq!(st.tell(), 2);
+        st.seek(4).unwrap();
+        assert_eq!(st.read(8).unwrap(), pcm[8..].to_vec());
+        assert!(st.read(8).unwrap().is_empty()); /* Ende */
+        println!("audio.decode: probe, decode, Strom mit read, tell und seek (WAV)");
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

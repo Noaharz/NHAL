@@ -24,7 +24,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
-                             Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1)))
+                             Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -258,6 +258,30 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlender Ordner liefert NotFound"); }
         files2.Remove(path);
         Console.WriteLine($"csharp_test: fs.async_write – anlegen, kürzen, an Stelle schreiben ({aw.IoThreads} I/O-Thread)");
+    }
+    if (ctx.Decoder is { } dec)
+    {
+        // WAV, 16 Bit, Stereo, 8000 Hz, 5 Frames: links k * 4096, rechts -k * 4096
+        var wav = new List<byte>();
+        void U32(uint v) => wav.AddRange(BitConverter.GetBytes(v));
+        void U16(ushort v) => wav.AddRange(BitConverter.GetBytes(v));
+        wav.AddRange("RIFF"u8.ToArray()); U32(36 + 20); wav.AddRange("WAVEfmt "u8.ToArray()); U32(16);
+        U16(1); U16(2); U32(8000); U32(32000); U16(4); U16(16); wav.AddRange("data"u8.ToArray()); U32(20);
+        for (short k = 0; k < 5; ++k) { wav.AddRange(BitConverter.GetBytes((short)(k * 4096))); wav.AddRange(BitConverter.GetBytes((short)(-k * 4096))); }
+        var bytes = wav.ToArray();
+        var probed = dec.Probe(bytes);
+        Check(probed is { Container: Container.Wav, SampleRate: 8000, Channels: 2, BitsPerSample: 16, Frames: 5 }, "audio probe");
+        var (_, pcm) = dec.Decode(bytes);
+        Check(pcm.Length == 10 && Math.Abs(pcm[2] - 0.125f) < 1e-6f && Math.Abs(pcm[3] + 0.125f) < 1e-6f, "audio decode");
+        try { dec.Probe("kein Audio"u8); Check(false, "kein Audio"); }
+        catch (NhalException e) { Check(e.Code is Code.Unsupported or Code.InvalidArgument, "kein Audio liefert Fehler"); }
+        using (var st = dec.Stream(bytes))
+        {
+            Check(st.Read(2).SequenceEqual(pcm[..4]) && st.Tell == 2, "Strom lesen");
+            st.Seek(4);
+            Check(st.Read(8).SequenceEqual(pcm[8..]) && st.Read(8).Length == 0, "Strom seek und Ende");
+        }
+        Console.WriteLine("csharp_test: audio.decode – probe, decode, Strom mit read, tell und seek (WAV)");
     }
     if (ctx.Shell is { } sh)
     {

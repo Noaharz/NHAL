@@ -1,5 +1,5 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
-// fs.async_write, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp und text.truetype.
+// fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -26,6 +26,13 @@ public sealed class NhalException : Exception
         Code = (Code)s.Code;
         Feature = Library.FeatureName(s.Feature);
         Reason = Marshal.PtrToStringUTF8(s.Reason) ?? "";
+    }
+
+    internal NhalException(Code code, string feature, string reason) : base($"{code} ({feature}): {reason}")
+    {
+        Code = code;
+        Feature = feature;
+        Reason = reason;
     }
 
     static string Describe(N.Status s)
@@ -225,6 +232,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("fs.async_write", 1);
             return t == 0 ? null : new Writer(this, (N.FsAsyncWriteV1*)t);
+        }
+    }
+
+    /// <summary>Audiodateien dekodieren aus audio.decode; null, wenn nicht aktiv.</summary>
+    public Decoder? Decoder
+    {
+        get
+        {
+            var t = Table("audio.decode", 1);
+            return t == 0 ? null : new Decoder(this, (N.AudioDecodeV1*)t);
         }
     }
 
@@ -1193,4 +1210,88 @@ public sealed unsafe class Writer
 
     /// <summary>Zahl der Schreib-Threads.</summary>
     public uint IoThreads { get { _ctx.EnsureAlive(); return _t->IoThreads(); } }
+}
+
+/* ── audio.decode ─────────────────────────────────────────────────────── */
+
+public enum Container { Unknown = 0, Wav, Ogg, Mp3, Flac }
+
+public sealed record AudioInfo(Container Container, uint SampleRate, uint Channels, uint BitsPerSample, bool IsFloat, ulong Frames)
+{
+    internal static AudioInfo From(in N.AudioFileInfo i) =>
+        new((Container)i.Container, i.SampleRate, i.Channels, i.BitsPerSample, i.IsFloat != 0, i.Frames);
+}
+
+/// <summary>WAV, FLAC, MP3 und Ogg Vorbis aus dem Speicher zu float-PCM (Kanäle verschränkt).</summary>
+public sealed unsafe class Decoder
+{
+    readonly Context _ctx;
+    readonly N.AudioDecodeV1* _t;
+    internal Decoder(Context ctx, N.AudioDecodeV1* t) { _ctx = ctx; _t = t; }
+
+    public AudioInfo Probe(ReadOnlySpan<byte> data)
+    {
+        _ctx.EnsureAlive();
+        N.AudioFileInfo i;
+        fixed (byte* p = data) NhalException.Check(_t->Probe(p, (nuint)data.Length, &i));
+        return AudioInfo.From(i);
+    }
+
+    /// <summary>Ganze Datei dekodieren; Samples verschränkt (Frames × Kanäle).</summary>
+    public (AudioInfo Info, float[] Samples) Decode(ReadOnlySpan<byte> data)
+    {
+        var probe = Probe(data);
+        int ch = (int)Math.Max(1u, probe.Channels);
+        var pcm = new float[checked((int)probe.Frames * ch)];
+        N.AudioFileInfo i;
+        ulong written = 0;
+        fixed (byte* p = data) fixed (float* o = pcm)
+            NhalException.Check(_t->Decode(p, (nuint)data.Length, o, probe.Frames, &i, &written));
+        return (AudioInfo.From(i), pcm[..((int)written * ch)]);
+    }
+
+    /// <summary>Strom über data; NHAL hält die Bytes fest, bis der Strom geschlossen ist.</summary>
+    public AudioStream Stream(byte[] data)
+    {
+        _ctx.EnsureAlive();
+        if (_t->StructSize < (uint)sizeof(N.AudioDecodeV1))
+            throw new NhalException(Code.Unsupported, "audio.decode", "stream_open fehlt in diesem Backend");
+        var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+        N.AudioFileInfo i;
+        nint s = 0;
+        var st = _t->StreamOpen((void*)pin.AddrOfPinnedObject(), (nuint)data.Length, &i, &s);
+        if (st.Code != 0) { pin.Free(); NhalException.Check(st); }
+        return new AudioStream(_t, s, pin, AudioInfo.From(i));
+    }
+}
+
+/// <summary>Dekodierstrom.</summary>
+public sealed unsafe class AudioStream : IDisposable
+{
+    readonly N.AudioDecodeV1* _t;
+    nint _s;
+    GCHandle _pin;
+    public AudioInfo Info { get; }
+    internal AudioStream(N.AudioDecodeV1* t, nint s, GCHandle pin, AudioInfo info) { _t = t; _s = s; _pin = pin; Info = info; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(AudioStream));
+
+    /// <summary>Bis zu maxFrames Frames; leer = Ende.</summary>
+    public float[] Read(int maxFrames)
+    {
+        int ch = (int)Math.Max(1u, Info.Channels);
+        var pcm = new float[maxFrames * ch];
+        ulong written = 0;
+        fixed (float* o = pcm) NhalException.Check(_t->StreamRead(Handle, o, (ulong)maxFrames, &written));
+        return pcm[..((int)written * ch)];
+    }
+    public void Seek(ulong frame) => NhalException.Check(_t->StreamSeek(Handle, frame));
+    public ulong Tell => _t->StreamTell(Handle);
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->StreamClose(_s);
+        _s = 0;
+        if (_pin.IsAllocated) _pin.Free();
+    }
 }
