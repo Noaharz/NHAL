@@ -1,0 +1,31 @@
+// NHAL-Konventionen für Slang-Shader. Einbinden mit: #include "nhal.slangh"
+// ./nhal shader setzt je Ziel genau eines der Makros NHAL_TARGET_METAL,
+// NHAL_TARGET_SPIRV, NHAL_TARGET_HLSL oder NHAL_TARGET_WGSL.
+//
+// Ressourcen (siehe gfx/device.h, „Bindungen“): Typ, Name, Registerklasse,
+// Slot, Gruppe. Registerklasse: b (Uniform), t (lesen, Textur, TLAS),
+// u (schreiben), s (Sampler).
+//   NHAL_RESOURCE(StructuredBuffer<float>, eingabe, t, 0, 0);
+//   NHAL_RESOURCE(RWStructuredBuffer<float>, ausgabe, u, 1, 1);
+// Slots sind über alle Gruppen eindeutig; Metal nutzt nur den Slot.
+//
+// Push-Konstanten (höchstens NHAL_GFX_MAX_CONSTANTS Bytes, WGSL-Layoutregeln):
+//   NHAL_CONSTANTS(MeineKonstanten, c);
+//
+// Regeln für portable Shader:
+// - Mesh-Ausgaben (vertices, primitives) nur als ganze Struktur zuweisen.
+// - Keine Pufferlänge (GetDimensions) – Metal kennt sie nicht; Größe als
+//   Konstante übergeben.
+// - [numthreads] muss zur workgroup_size der Pipeline passen.
+// - Mesh-Shader und Raytracing gibt es nicht für WebGPU.
+#pragma once
+
+#define NHAL_RESOURCE(T, name, R, S, G) [[vk::binding(S, G)]] T name : register(R##S, space##G)
+
+#if defined(NHAL_TARGET_SPIRV)
+#define NHAL_CONSTANTS(T, name) [[vk::push_constant]] ConstantBuffer<T> name
+#elif defined(NHAL_TARGET_METAL)
+#define NHAL_CONSTANTS(T, name) [[vk::binding(0, 3)]] ConstantBuffer<T> name : register(b30)
+#else
+#define NHAL_CONSTANTS(T, name) [[vk::binding(0, 3)]] ConstantBuffer<T> name : register(b0, space3)
+#endif

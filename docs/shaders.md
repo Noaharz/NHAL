@@ -1,0 +1,63 @@
+# Shader mit Slang
+
+NHAL nimmt Shader als Slang-Quelltext und übersetzt sie **beim Bauen** für
+alle Backends. Zur Laufzeit gibt es keinen Shader-Compiler; das Programm
+bekommt fertige Fassungen für Metal (MSL), D3D12 (HLSL), Vulkan (SPIR-V) und
+WebGPU (WGSL).
+
+## Werkzeug
+
+```sh
+./nhal shader --header-out gen shaders/szene.slang      # C-Header gen/nhal_shader_szene.h
+./nhal shader --files-out assets shaders/szene.slang    # szene.metal/.hlsl/.spv/.wgsl
+./nhal shader --targets msl,spirv shaders/szene.slang   # nur einzelne Ziele
+```
+
+`slangc` kommt aus `--slangc`, der Umgebungsvariable `NHAL_SLANGC` oder dem
+`PATH` (Releases unter github.com/shader-slang/slang). Einstiegspunkte,
+Stufen und Workgroup-Größen liest das Werkzeug aus der Slang-Reflexion
+(`[shader("…")]`, `[numthreads]`).
+
+Ziele, die ein Shader nicht unterstützt, fehlen in der Ausgabe. Mesh-Shader
+und Raytracing gibt es zum Beispiel nicht für WebGPU. Das Backend meldet dann
+beim Anlegen `NHAL_ERR_UNSUPPORTED`.
+
+## Im Programm (C)
+
+```c
+#include "gen/nhal_shader_szene.h"
+
+nhal_gfx_shader_desc d = nhal_shader_szene();
+G->shader_create(&d, &shader);
+/* Einstiegspunkte: nhal_shader_szene_entries[i].name, .stage, .threads */
+```
+
+## Im Shader
+
+```slang
+#include "nhal.slangh"
+
+struct Konstanten { float4 farbe; };
+NHAL_CONSTANTS(Konstanten, k);                            // Push-Konstanten
+NHAL_RESOURCE(StructuredBuffer<float>, eingabe, t, 0, 0); // Slot 0, Gruppe 0
+NHAL_RESOURCE(RWStructuredBuffer<float>, daten, u, 1, 1); // Slot 1, Gruppe 1
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void haupt(uint3 id : SV_DispatchThreadID) { daten[id.x] = eingabe[id.x] * k.farbe.x; }
+```
+
+Die Registerklasse ist `b` für Uniform, `t` für Lesen, Texturen und TLAS,
+`u` für Schreiben und `s` für Sampler. Slots sind über alle Gruppen
+eindeutig, wie in `gfx/device.h` beschrieben.
+
+Regeln für Shader, die überall laufen:
+
+- Mesh-Ausgaben (`vertices`, `primitives`) nur als ganze Struktur zuweisen.
+- Keine Pufferlänge per `GetDimensions`, weil Metal sie nicht kennt. Die
+  Größe als Konstante übergeben.
+- `[numthreads]` muss zur `workgroup_size` der Pipeline passen; der Header
+  liefert sie in `nhal_shader_<name>_entries`.
+
+Beispiele stehen in `tests/features/slang/`; der Test `slang` führt sie auf
+jedem Backend aus.

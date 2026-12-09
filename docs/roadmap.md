@@ -148,10 +148,19 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   `surface_create` mit NSView, HWND oder Canvas-Selektor.
 - ✅ **Tastencodes:** `nhal_key_event.native` ist als reine Diagnose
   gekennzeichnet; Programme werten `key` aus.
-- ✅ **Shader (entschieden 2026-12-09):** Das Produkt liefert weiter pro
-  Grafik-API eine Fassung (MSL, WGSL, HLSL, GLSL bzw. SPIR-V); NHAL wählt beim
-  Erzeugen die passende. Kein eigener Übersetzer und keine eigene
-  Shadersprache.
+- **Shader (entschieden 2026-12-09): Slang als Eingabe, übersetzt zur Bauzeit.**
+  Das Produkt schreibt `.slang`; `./nhal shader` erzeugt mit `slangc` MSL,
+  HLSL, SPIR-V und WGSL samt Einstiegspunkten und Workgroup-Größen aus der
+  Reflexion, als C-Header oder Einzeldateien (siehe docs/shaders.md).
+  Fassungen pro API von Hand bleiben möglich.
+  ✅ Probelauf: Compute, Render mit zwei Farbzielen, Mesh-Shader und Ray
+  Queries aus Slang liefern auf Metal dieselben Ergebnisse wie die
+  handgeschriebenen Shader (Test `slang`). ✅ Metal übersetzt MSL mit
+  `NHAL_ENTRY_`-Abschnitten je Einstiegspunkt (nötig für Mesh-Shader aus Slang).
+  ✅ `include/nhal/shader/nhal.slangh` (Bindungen, Push-Konstanten), ✅
+  `./nhal shader`. Offen: Slang in der CI (Header neu erzeugen und
+  vergleichen), Helfer für Rust (`build.rs`) und C# (MSBuild), Bindungslisten
+  aus der Reflexion.
 
 ## Offene Designfragen
 

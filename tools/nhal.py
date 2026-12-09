@@ -16,11 +16,13 @@ Befehle:
   list                        Plattformen und Features des Katalogs zeigen
   check                       Auswahl gegen alle gewählten Plattformen prüfen
   build                       für jede gewählte Plattform konfigurieren und bauen
+  shader datei.slang …        Slang-Shader für alle Backends übersetzen (braucht slangc)
 
 Beispiele:
   ./nhal check --all --features time.monotonic
   ./nhal build --xernel --macos --features time.monotonic
   ./nhal build --web --manifest examples/minimal/nhal.toml
+  ./nhal shader --header-out gen shaders/szene.slang
 """
 
 from __future__ import annotations
@@ -95,6 +97,13 @@ def build_parser(cat: nhalgen.Catalog) -> argparse.ArgumentParser:
                    help="Link-Time-Optimierung (NHAL_STATIC_* wird zu direkten Aufrufen)")
     b.add_argument("--external-backends", action="append", default=[], type=Path, metavar="ORDNER",
                    help="Ordner mit externen Backends (Katalog-Overlay, z. B. für Konsolen)")
+    sh = sub.add_parser("shader", help="Slang-Shader übersetzen (MSL, HLSL, SPIR-V, WGSL)")
+    sh.add_argument("files", type=Path, nargs="+", metavar="DATEI.slang")
+    sh.add_argument("--header-out", type=Path, metavar="ORDNER", help="C-Header nhal_shader_<name>.h schreiben")
+    sh.add_argument("--files-out", type=Path, metavar="ORDNER", help="Einzeldateien <name>.metal/.hlsl/.spv/.wgsl schreiben")
+    sh.add_argument("--targets", metavar="msl,hlsl,spirv,wgsl", help="nur diese Ziele (Standard: alle)")
+    sh.add_argument("--include", type=Path, action="append", default=[], metavar="ORDNER", help="weiterer Include-Ordner")
+    sh.add_argument("--slangc", help="Pfad zu slangc (sonst NHAL_SLANGC oder PATH)")
     return ap
 
 
@@ -284,6 +293,15 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_list(cat)
         if args.cmd == "check":
             return cmd_check(cat, args)
+        if args.cmd == "shader":
+            import nhal_shader
+            if not (args.header_out or args.files_out):
+                args.header_out = Path.cwd()
+            try:
+                return nhal_shader.main(args)
+            except nhal_shader.ShaderError as exc:
+                print(f"nhal: Fehler: {exc}", file=sys.stderr)
+                return 1
         return cmd_build(cat, args)
     except nhalgen.CatalogError as exc:
         for e in exc.errors:
