@@ -210,7 +210,7 @@ typedef struct drop_files {
 static bool windrop_start(void) {
     nhal_window_native n;
     if (W->native(g_win, &n).code != NHAL_OK) return false;
-    static const wchar_t files[] = L"C:\\nhal test\\ä.txt\0C:\\b\0"; /* doppelt beendet */
+    static const wchar_t files[] = L"C:\\nhal test\\\u00e4.txt\0C:\\b\0"; /* doppelt beendet; ä als \u00e4 (MSVC ohne /utf-8) */
     HGLOBAL h = GlobalAlloc(GHND, sizeof(drop_files) + sizeof files);
     if (!h) return false;
     drop_files* d = (drop_files*)GlobalLock(h);
