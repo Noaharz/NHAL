@@ -194,11 +194,38 @@ def header(res: Result, src_name: str) -> str:
     return "\n".join(o)
 
 
+_SPIRV_BLOCK = re.compile(r"(static const unsigned char nhal_shader_\w+_spirv\[\] = \{)(.*?)(\};)", re.S)
+
+
+def _split_spirv(text: str) -> tuple[str, bytes]:
+    m = _SPIRV_BLOCK.search(text)
+    if not m:
+        return text, b""
+    data = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})", m.group(2)))
+    return text[:m.start(2)] + text[m.end(2):], data
+
+
+def compare_header(new: str, old: str) -> str | None:
+    """Gleich bis auf die Nummerierung im SPIR-V? Liefert None oder den Grund.
+
+    slangc nummeriert SPIR-V-IDs je nach Plattform anders (gleiches Modul,
+    andere Reihenfolge). Verglichen werden daher: aller Text exakt, beim SPIR-V
+    Länge und Kopf (Magic, Version, Generator, ID-Grenze)."""
+    nt, ns = _split_spirv(new)
+    ot, os_ = _split_spirv(old)
+    if nt != ot:
+        return "Text (MSL, HLSL, WGSL oder Einstiegspunkte) weicht ab"
+    if len(ns) != len(os_) or ns[:20] != os_[:20]:
+        return f"SPIR-V weicht ab ({len(os_)} → {len(ns)} Bytes)"
+    return None
+
+
 def main(args) -> int:
     targets = tuple(args.targets.split(",")) if args.targets else TARGETS
     bad = [t for t in targets if t not in TARGETS]
     if bad:
         raise ShaderError(f"unbekannte Ziele: {', '.join(bad)} (erlaubt: {', '.join(TARGETS)})")
+    failed = False
     for src in args.files:
         res = compile_slang(src, targets, args.slangc, args.include)
         if args.files_out:
@@ -209,7 +236,13 @@ def main(args) -> int:
             h = args.header_out / f"nhal_shader_{res.name}.h"
             h.write_text(header(res, src.name))
             print(f"shader: {h}")
+        if args.compare:
+            old = args.compare / f"nhal_shader_{res.name}.h"
+            why = compare_header(header(res, src.name), old.read_text()) if old.exists() else "Header fehlt"
+            if why:
+                print(f"shader: {old.name} veraltet – {why}")
+                failed = True
         ent = ", ".join(f"{e.name} ({e.stage})" for e in res.entries)
         miss = "".join(f"; ohne {t}" for t in res.skipped)
         print(f"shader: {src.name}: {ent} → {', '.join(res.outputs)}{miss}")
-    return 0
+    return 1 if failed else 0

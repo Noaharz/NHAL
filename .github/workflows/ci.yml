@@ -178,10 +178,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/slang"
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/slang"
           echo "NHAL_SLANGC=$RUNNER_TEMP/slang/bin/slangc" >> "$GITHUB_ENV"
-      - name: Header neu erzeugen und vergleichen
+      - name: Header neu erzeugen und vergleichen (SPIR-V ohne ID-Reihenfolge, die je Plattform schwankt)
         run: |
-          ./nhal shader --header-out "$RUNNER_TEMP/gen" tests/features/slang/*.slang
-          diff -ru tests/features/slang/gen "$RUNNER_TEMP/gen" || { echo "Header veraltet: ./nhal shader --header-out tests/features/slang/gen tests/features/slang/*.slang"; exit 1; }
+          ./nhal shader --compare tests/features/slang/gen tests/features/slang/*.slang || { echo "neu erzeugen: ./nhal shader --header-out tests/features/slang/gen tests/features/slang/*.slang"; exit 1; }
 
   check:
     runs-on: ubuntu-latest

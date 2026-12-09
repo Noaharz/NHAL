@@ -101,6 +101,8 @@ def build_parser(cat: nhalgen.Catalog) -> argparse.ArgumentParser:
     sh.add_argument("files", type=Path, nargs="+", metavar="DATEI.slang")
     sh.add_argument("--header-out", type=Path, metavar="ORDNER", help="C-Header nhal_shader_<name>.h schreiben")
     sh.add_argument("--files-out", type=Path, metavar="ORDNER", help="Einzeldateien <name>.metal/.hlsl/.spv/.wgsl schreiben")
+    sh.add_argument("--compare", type=Path, metavar="ORDNER",
+                    help="mit vorhandenen Headern vergleichen statt schreiben (SPIR-V ohne ID-Reihenfolge)")
     sh.add_argument("--targets", metavar="msl,hlsl,spirv,wgsl", help="nur diese Ziele (Standard: alle)")
     sh.add_argument("--include", type=Path, action="append", default=[], metavar="ORDNER", help="weiterer Include-Ordner")
     sh.add_argument("--slangc", help="Pfad zu slangc (sonst NHAL_SLANGC oder PATH)")
@@ -295,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_check(cat, args)
         if args.cmd == "shader":
             import nhal_shader
-            if not (args.header_out or args.files_out):
+            if not (args.header_out or args.files_out or args.compare):
                 args.header_out = Path.cwd()
             try:
                 return nhal_shader.main(args)
