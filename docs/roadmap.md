@@ -148,9 +148,10 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   `surface_create` mit NSView, HWND oder Canvas-Selektor.
 - ✅ **Tastencodes:** `nhal_key_event.native` ist als reine Diagnose
   gekennzeichnet; Programme werten `key` aus.
-- **Shader:** Noch liefert das Produkt pro Grafik-API eine Fassung (MSL, WGSL,
-  HLSL, GLSL). Offen ist, ob NHAL eine Sprache selbst übersetzt (Vorschlag:
-  WGSL als einzige Eingabe) oder eine eigene kleine Shadersprache bekommt.
+- ✅ **Shader (entschieden 2026-12-09):** Das Produkt liefert weiter pro
+  Grafik-API eine Fassung (MSL, WGSL, HLSL, GLSL bzw. SPIR-V); NHAL wählt beim
+  Erzeugen die passende. Kein eigener Übersetzer und keine eigene
+  Shadersprache.
 
 ## Offene Designfragen
 
