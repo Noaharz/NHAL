@@ -58,7 +58,8 @@ jobs:
             libx11-dev libasound2-dev xvfb xauth libwayland-dev libxkbcommon-dev xkb-data weston openssl \
             libdecor-0-0 libdecor-0-plugin-1-gtk"
           inst() { DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pk; }
-          apt-get update && { inst || { sleep 30; apt-get update && inst; }; }
+          # Spiegel können gerade synchronisieren: bis zu drei Versuche.
+          for i in 1 2 3; do apt-get update && inst && exit 0; sleep 30; done; exit 1
       - name: Konfigurieren
         run: cmake -S . -B build -DNHAL_WERROR=ON
       - name: Bauen
