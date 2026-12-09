@@ -93,8 +93,21 @@ int main(void) {
     free(a);
     free(b);
 
+    /* Senden und sofort schließen (ein Thread): close() darf nicht warten, bis
+     * die Gegenstelle liest, und die Bytes müssen danach noch ankommen. */
+    CHECK_OK(L->send(cli, "tschau", 6, &n));
+    CHECK(n == 6);
     L->close(cli);
-    CHECK_OK(L->wait(con, NHAL_IPC_READABLE, 1000000000ull, &ready));
+    char last[16];
+    size_t have = 0;
+    nhal_status rs = { 0 };
+    for (int i = 0; i < 1000 && have < sizeof last; ++i) {
+        CHECK_OK(L->wait(con, NHAL_IPC_READABLE, 1000000000ull, &ready));
+        rs = L->recv(con, last + have, sizeof last - have, &n);
+        if (rs.code) break;
+        have += n;
+    }
+    CHECK(rs.code == NHAL_ERR_UNAVAILABLE && have == 6 && memcmp(last, "tschau", 6) == 0);
     CHECK(L->recv(con, buf, sizeof buf, &n).code == NHAL_ERR_UNAVAILABLE);
     CHECK(L->send(con, "x", 1, &n).code == NHAL_ERR_UNAVAILABLE); /* kein SIGPIPE */
     L->close(con);

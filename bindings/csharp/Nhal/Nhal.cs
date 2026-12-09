@@ -1,6 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket und text.truetype.
+// ipc.local_socket, sys.crash_report und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -263,6 +263,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("net.websocket", 1);
             return t == 0 ? null : new WebSockets(this, (N.NetWebsocketV1*)t);
+        }
+    }
+
+    /// <summary>Absturzberichte aus sys.crash_report; null, wenn nicht aktiv.</summary>
+    public CrashReports? CrashReports
+    {
+        get
+        {
+            var t = Table("sys.crash_report", 1);
+            return t == 0 ? null : new CrashReports(this, (N.SysCrashReportV1*)t);
         }
     }
 
@@ -1467,5 +1477,87 @@ public sealed unsafe class WebSocket : IDisposable
     {
         if (_w != 0) _t->Destroy(_w);
         _w = 0;
+    }
+}
+
+/* ── sys.crash_report ─────────────────────────────────────────────────── */
+
+public enum CoreDump { System = 0, Off, On }
+
+/// <summary>
+/// Absturzberichte schreiben und beim nächsten Start finden. Hinweis: Die
+/// .NET-Laufzeit fängt Speicherfehler selbst (NullReferenceException). Nach
+/// Install schreibt NHAL dafür zuerst einen Bericht und reicht das Signal dann
+/// an .NET weiter; für reine .NET-Ausnahmen ist Install darum meist nicht das
+/// Richtige, WriteReport und Previous schon.
+/// </summary>
+public sealed unsafe class CrashReports
+{
+    const int PathMax = 4096;
+    readonly Context _ctx;
+    readonly N.SysCrashReportV1* _t;
+    internal CrashReports(Context ctx, N.SysCrashReportV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Ab jetzt schreibt ein Absturz einen Bericht nach directory (muss existieren).</summary>
+    public void Install(string directory, string appName, string? appVersion = null)
+    {
+        _ctx.EnsureAlive();
+        fixed (byte* d = Encoding.UTF8.GetBytes(directory + "\0"))
+        fixed (byte* n = Encoding.UTF8.GetBytes(appName + "\0"))
+        fixed (byte* v = appVersion is null ? null : Encoding.UTF8.GetBytes(appVersion + "\0"))
+        {
+            var desc = new N.CrashDesc { Directory = d, AppName = n, AppVersion = v };
+            NhalException.Check(_t->Install(&desc));
+        }
+    }
+
+    public void Uninstall() { _ctx.EnsureAlive(); _t->Uninstall(); }
+
+    /// <summary>Schreibt sofort einen Bericht, ohne zu beenden; liefert seinen Pfad.</summary>
+    public string WriteReport(string reason)
+    {
+        _ctx.EnsureAlive();
+        var buf = new byte[PathMax];
+        fixed (byte* r = Encoding.UTF8.GetBytes(reason + "\0")) fixed (byte* p = buf)
+        {
+            NhalException.Check(_t->WriteReport(r, p, PathMax));
+            return Marshal.PtrToStringUTF8((nint)p) ?? "";
+        }
+    }
+
+    /// <summary>Neuester Bericht eines früheren Laufs; null = keiner.</summary>
+    public string? Previous()
+    {
+        _ctx.EnsureAlive();
+        var buf = new byte[PathMax];
+        fixed (byte* p = buf)
+        {
+            var s = _t->Previous(p, PathMax);
+            if (s.Code == (int)Code.NotFound) return null;
+            NhalException.Check(s);
+            return Marshal.PtrToStringUTF8((nint)p);
+        }
+    }
+
+    void HasCoreDump()
+    {
+        _ctx.EnsureAlive();
+        if (_t->StructSize < (uint)sizeof(N.SysCrashReportV1))
+            throw new NhalException(Code.Unsupported, "sys.crash_report", "set_core_dump fehlt in diesem Backend");
+    }
+
+    public void SetCoreDump(CoreDump mode) { HasCoreDump(); NhalException.Check(_t->SetCoreDump((int)mode)); }
+
+    /// <summary>Würde ein Absturz jetzt einen Abzug schreiben, und wohin (leer, wenn unbekannt).</summary>
+    public (bool Enabled, string Location) CoreDumpInfo()
+    {
+        HasCoreDump();
+        byte on = 0;
+        var buf = new byte[PathMax];
+        fixed (byte* p = buf)
+        {
+            NhalException.Check(_t->CoreDumpInfo(&on, p, PathMax));
+            return (on != 0, Marshal.PtrToStringUTF8((nint)p) ?? "");
+        }
     }
 }

@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -37,6 +37,7 @@ fn context_features_and_errors() {
         Request::optional::<AudioDecode>(),
         Request::optional::<IpcLocal>(),
         Request::optional::<NetWebSocket>(),
+        Request::optional::<SysCrashReport>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -363,6 +364,23 @@ fn context_features_and_errors() {
         assert_eq!((ws.state(), ws.close_code()), (WsState::Closed, 1006));
         assert_eq!(ws.recv(64).err().unwrap().code, Code::Unavailable);
         println!("net.websocket: falsches Schema, Handshake-Anfrage, Abbruch ohne Close (1006)");
+    }
+    if let Some(cr) = ctx.crash_reports() {
+        let dir = std::env::temp_dir().join(format!("nhal-rust-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap();
+        assert_eq!(cr.install(dir_s, "kein/name", None).err().unwrap().code, Code::InvalidArgument);
+        cr.install(dir_s, "nhal-rust", Some("1.0")).unwrap();
+        let report = cr.write_report("sollte nie passieren").unwrap();
+        let body = std::fs::read_to_string(&report).unwrap();
+        assert!(body.contains("sollte nie passieren") && body.contains("nhal-rust"), "{body}");
+        assert_eq!(cr.previous().unwrap(), None); /* nur Berichte früherer Läufe */
+        cr.set_core_dump(CoreDump::Off).unwrap();
+        assert!(!cr.core_dump_info().unwrap().0);
+        cr.set_core_dump(CoreDump::System).unwrap();
+        cr.uninstall();
+        std::fs::remove_dir_all(&dir).unwrap();
+        println!("sys.crash_report: install, Bericht ohne Absturz, previous, Speicherabzug aus");
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

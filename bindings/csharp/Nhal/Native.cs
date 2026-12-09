@@ -398,3 +398,23 @@ public unsafe struct NetWebsocketV1
     public delegate* unmanaged[Cdecl]<nint, void> Destroy;
     public delegate* unmanaged[Cdecl]<byte*, WsOptions*, nint*, Status> ConnectEx;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct CrashDesc
+{
+    public byte* Directory;
+    public byte* AppName;
+    public byte* AppVersion;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysCrashReportV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<CrashDesc*, Status> Install;
+    public delegate* unmanaged[Cdecl]<void> Uninstall;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, Status> WriteReport;
+    public delegate* unmanaged[Cdecl]<byte*, nuint, Status> Previous;
+    public delegate* unmanaged[Cdecl]<int, Status> SetCoreDump;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, Status> CoreDumpInfo; // byte* = C bool*
+}

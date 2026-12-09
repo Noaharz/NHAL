@@ -109,6 +109,7 @@ jobs:
         run: ./nhal build --xernel --werror --test
 
   bindings:
+    timeout-minutes: 30 # ein hängender Test soll nicht Stunden laufen
     strategy:
       fail-fast: false
       matrix:

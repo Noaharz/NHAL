@@ -160,10 +160,18 @@ static nhal_status ls_recv(nhal_ipc_socket* s, void* buf, size_t cap, size_t* go
     if (got) *got = 0;
     if (!s || s->server || !buf || !cap) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Verbindung oder Puffer fehlen");
     DWORD avail = 0;
-    if (!PeekNamedPipe(s->pipe, NULL, 0, NULL, &avail, NULL)) return closed(s);
-    if (!avail) return nhal_status_error(NHAL_ERR_BUSY, "Gerade nichts da");
+    const DWORD big = cap > 0x7fffffffu ? 0x7fffffffu : (DWORD)cap;
     DWORD n = 0;
-    const DWORD want = cap > avail ? avail : (DWORD)(cap > 0x7fffffffu ? 0x7fffffffu : cap);
+    if (!PeekNamedPipe(s->pipe, NULL, 0, NULL, &avail, NULL)) {
+        /* Gegenstelle weg: übrig gebliebene Bytes trotzdem noch abholen. */
+        if (ReadFile(s->pipe, buf, big, &n, NULL) && n) {
+            if (got) *got = n;
+            return nhal_status_ok();
+        }
+        return closed(s);
+    }
+    if (!avail) return nhal_status_error(NHAL_ERR_BUSY, "Gerade nichts da");
+    const DWORD want = big > avail ? avail : big;
     if (!ReadFile(s->pipe, buf, want, &n, NULL)) {
         const DWORD e = GetLastError();
         if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) return closed(s);
@@ -206,7 +214,9 @@ static nhal_status ls_wait(nhal_ipc_socket* s, uint32_t events, uint64_t timeout
 
 static void ls_close(nhal_ipc_socket* s) {
     if (!s) return;
-    if (!s->server) FlushFileBuffers(s->pipe);
+    /* Kein FlushFileBuffers: das wartet, bis die Gegenstelle alles gelesen hat,
+     * und blockiert ewig, wenn sie im selben Thread erst danach liest. Was schon
+     * geschrieben ist, bleibt im Puffer der Pipe und kann noch gelesen werden. */
     CloseHandle(s->pipe);
     g_alloc->free(g_alloc->user, s, sizeof *s);
 }

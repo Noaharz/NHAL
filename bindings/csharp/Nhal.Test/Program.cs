@@ -25,7 +25,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
                              Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
-                             Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1)))
+                             Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
+                             Request.Want("sys.crash_report", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -334,6 +335,24 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         try { ws.Recv(64); Check(false, "geschlossen und leer"); }
         catch (NhalException e) { Check(e.Code == Code.Unavailable, "geschlossen und leer liefert Unavailable"); }
         Console.WriteLine("csharp_test: net.websocket – falsches Schema, Handshake-Anfrage, Abbruch ohne Close (1006)");
+    }
+    if (ctx.CrashReports is { } cr)
+    {
+        var crashDir = Path.Combine(Path.GetTempPath(), $"nhal-cs-crash-{Environment.ProcessId}");
+        Directory.CreateDirectory(crashDir);
+        try { cr.Install(crashDir, "kein/name"); Check(false, "falscher App-Name"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "falscher App-Name liefert InvalidArgument"); }
+        cr.Install(crashDir, "nhal-cs", "1.0");
+        var report = cr.WriteReport("sollte nie passieren");
+        var body = File.ReadAllText(report);
+        Check(body.Contains("sollte nie passieren") && body.Contains("nhal-cs"), "Bericht ohne Absturz");
+        Check(cr.Previous() is null, "nur Berichte früherer Läufe");
+        cr.SetCoreDump(CoreDump.Off);
+        Check(!cr.CoreDumpInfo().Enabled, "Speicherabzug aus");
+        cr.SetCoreDump(CoreDump.System);
+        cr.Uninstall();
+        Directory.Delete(crashDir, true);
+        Console.WriteLine("csharp_test: sys.crash_report – install, Bericht ohne Absturz, previous, Speicherabzug aus");
     }
     if (ctx.Shell is { } sh)
     {

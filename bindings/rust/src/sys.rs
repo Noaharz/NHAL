@@ -529,3 +529,27 @@ pub struct nhal_net_websocket_v1 {
     /* hinten angehängt; vorhanden, wenn struct_size es abdeckt */
     pub connect_ex: unsafe extern "C" fn(*const c_char, *const nhal_ws_options, *mut *mut nhal_ws) -> nhal_status,
 }
+
+/* sys.crash_report v1 */
+pub const NHAL_CRASH_CORE_DUMP_SYSTEM: c_int = 0;
+pub const NHAL_CRASH_CORE_DUMP_OFF: c_int = 1;
+pub const NHAL_CRASH_CORE_DUMP_ON: c_int = 2;
+
+#[repr(C)]
+pub struct nhal_crash_desc {
+    pub directory: *const c_char,
+    pub app_name: *const c_char,
+    pub app_version: *const c_char,
+}
+
+#[repr(C)]
+pub struct nhal_sys_crash_report_v1 {
+    pub struct_size: u32,
+    pub install: unsafe extern "C" fn(*const nhal_crash_desc) -> nhal_status,
+    pub uninstall: unsafe extern "C" fn(),
+    pub write_report: unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> nhal_status,
+    pub previous: unsafe extern "C" fn(*mut c_char, usize) -> nhal_status,
+    /* hinten angehängt; vorhanden, wenn struct_size sie abdeckt */
+    pub set_core_dump: unsafe extern "C" fn(c_int) -> nhal_status,
+    pub core_dump_info: unsafe extern "C" fn(*mut bool, *mut c_char, usize) -> nhal_status,
+}

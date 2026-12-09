@@ -1707,3 +1707,94 @@ impl Context {
         self.table::<NetWebSocket>().map(|t| WebSockets { table: t })
     }
 }
+
+/* ── sys.crash_report ───────────────────────────────────────────────────── */
+
+pub struct SysCrashReport;
+impl Feature for SysCrashReport {
+    const NAME: &'static str = "sys.crash_report";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_crash_report_v1;
+}
+
+/// Speicherabzug des Systems beim Absturz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreDump {
+    /// Zustand vom Programmstart.
+    System,
+    Off,
+    On,
+}
+
+/// Absturzberichte schreiben und beim nächsten Start finden.
+#[derive(Clone, Copy)]
+pub struct CrashReports<'a> {
+    table: &'a sys::nhal_sys_crash_report_v1,
+}
+
+const CRASH_PATH_MAX: usize = 4096;
+
+impl CrashReports<'_> {
+    /// Ab jetzt schreibt ein Absturz einen Bericht nach `directory` (muss existieren).
+    pub fn install(&self, directory: &str, app_name: &str, app_version: Option<&str>) -> Result<(), Error> {
+        let d = c_path(directory)?;
+        let n = c_path(app_name)?;
+        let v = app_version.map(c_path).transpose()?;
+        let desc = sys::nhal_crash_desc {
+            directory: d.as_ptr(),
+            app_name: n.as_ptr(),
+            app_version: v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+        };
+        check(unsafe { (self.table.install)(&desc) })
+    }
+    pub fn uninstall(&self) {
+        unsafe { (self.table.uninstall)() }
+    }
+    /// Schreibt sofort einen Bericht, ohne zu beenden; liefert seinen Pfad.
+    pub fn write_report(&self, reason: &str) -> Result<String, Error> {
+        let r = c_path(reason)?;
+        let mut buf = vec![0 as c_char; CRASH_PATH_MAX];
+        check(unsafe { (self.table.write_report)(r.as_ptr(), buf.as_mut_ptr(), buf.len()) })?;
+        Ok(text(buf.as_ptr()))
+    }
+    /// Neuester Bericht eines früheren Laufs; `None` = keiner.
+    pub fn previous(&self) -> Result<Option<String>, Error> {
+        let mut buf = vec![0 as c_char; CRASH_PATH_MAX];
+        match check(unsafe { (self.table.previous)(buf.as_mut_ptr(), buf.len()) }) {
+            Ok(()) => Ok(Some(text(buf.as_ptr()))),
+            Err(e) if e.code == Code::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn has_core_dump(&self) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_sys_crash_report_v1, core_dump_info) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing(SysCrashReport::NAME, "set_core_dump"));
+        }
+        Ok(())
+    }
+    pub fn set_core_dump(&self, mode: CoreDump) -> Result<(), Error> {
+        self.has_core_dump()?;
+        let m = match mode {
+            CoreDump::System => sys::NHAL_CRASH_CORE_DUMP_SYSTEM,
+            CoreDump::Off => sys::NHAL_CRASH_CORE_DUMP_OFF,
+            CoreDump::On => sys::NHAL_CRASH_CORE_DUMP_ON,
+        };
+        check(unsafe { (self.table.set_core_dump)(m) })
+    }
+    /// (würde ein Absturz jetzt einen Abzug schreiben, Muster oder Ordner – leer, wenn unbekannt)
+    pub fn core_dump_info(&self) -> Result<(bool, String), Error> {
+        self.has_core_dump()?;
+        let mut on = false;
+        let mut buf = vec![0 as c_char; CRASH_PATH_MAX];
+        check(unsafe { (self.table.core_dump_info)(&mut on, buf.as_mut_ptr(), buf.len()) })?;
+        Ok((on, text(buf.as_ptr())))
+    }
+}
+
+impl Context {
+    /// Absturzberichte aus sys.crash_report, falls aktiv.
+    pub fn crash_reports(&self) -> Option<CrashReports<'_>> {
+        self.table::<SysCrashReport>().map(|t| CrashReports { table: t })
+    }
+}
