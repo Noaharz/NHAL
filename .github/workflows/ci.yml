@@ -52,10 +52,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pakete
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake python3 git \
-            libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools libx11-dev libasound2-dev xvfb xauth \
-            libwayland-dev libxkbcommon-dev xkb-data weston openssl libdecor-0-0 libdecor-0-plugin-1-gtk
+          # Ohne empfohlene Zusatzpakete (z. B. Bild-Plugins der GTK-Kette): weniger
+          # Downloads und keine Abhängigkeit von Paketen, die der Spiegel gerade nicht hat.
+          pk="build-essential cmake python3 git libvulkan-dev mesa-vulkan-drivers glslang-dev spirv-tools \
+            libx11-dev libasound2-dev xvfb xauth libwayland-dev libxkbcommon-dev xkb-data weston openssl \
+            libdecor-0-0 libdecor-0-plugin-1-gtk"
+          inst() { DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pk; }
+          apt-get update && { inst || { sleep 30; apt-get update && inst; }; }
       - name: Konfigurieren
         run: cmake -S . -B build -DNHAL_WERROR=ON
       - name: Bauen
