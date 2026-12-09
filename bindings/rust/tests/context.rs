@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -38,6 +38,7 @@ fn context_features_and_errors() {
         Request::optional::<IpcLocal>(),
         Request::optional::<NetWebSocket>(),
         Request::optional::<SysCrashReport>(),
+        Request::optional::<ThreadScheduler>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -381,6 +382,30 @@ fn context_features_and_errors() {
         cr.uninstall();
         std::fs::remove_dir_all(&dir).unwrap();
         println!("sys.crash_report: install, Bericht ohne Absturz, previous, Speicherabzug aus");
+    }
+    if let Some(sch) = ctx.scheduler() {
+        use std::sync::{Arc, Mutex};
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (l1, l2, l3) = (log.clone(), log.clone(), log.clone());
+        let a = sch.submit(Priority::Normal, &[], move || l1.lock().unwrap().push("a")).unwrap();
+        let b = sch.submit(Priority::Low, &[a], move || l2.lock().unwrap().push("b")).unwrap();
+        let c = sch.submit(Priority::High, &[a, b, Task::NONE], move || l3.lock().unwrap().push("c")).unwrap();
+        sch.wait(c);
+        assert!(sch.is_done(a) && sch.is_done(b) && sch.is_done(c) && sch.is_done(Task::NONE));
+        assert_eq!(*log.lock().unwrap(), ["a", "b", "c"]); /* Reihenfolge durch Abhängigkeiten */
+        let sum = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        for i in 1..=100u64 {
+            let s = sum.clone();
+            sch.submit(Priority::Normal, &[], move || {
+                s.fetch_add(i, std::sync::atomic::Ordering::Relaxed);
+            })
+            .unwrap();
+        }
+        sch.submit(Priority::Normal, &[], || panic!("absichtlich")).unwrap();
+        sch.wait_all();
+        assert_eq!(sum.load(std::sync::atomic::Ordering::Relaxed), 5050);
+        assert!(sch.capacity() >= 100);
+        println!("thread.scheduler: Abhängigkeiten, 100 Aufgaben, Panic abgefangen ({} Worker)", sch.worker_count());
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

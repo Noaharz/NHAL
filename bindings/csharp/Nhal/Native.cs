@@ -418,3 +418,22 @@ public unsafe struct SysCrashReportV1
     public delegate* unmanaged[Cdecl]<int, Status> SetCoreDump;
     public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, Status> CoreDumpInfo; // byte* = C bool*
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct NhalTask
+{
+    public uint Index;
+    public uint Generation; // 0 = ungültig (zählt als fertig)
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct ThreadSchedulerV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<nint, void>, nint, int, NhalTask*, uint, NhalTask*, Status> Submit;
+    public delegate* unmanaged[Cdecl]<NhalTask, byte> IsDone; // C bool
+    public delegate* unmanaged[Cdecl]<NhalTask, void> Wait;
+    public delegate* unmanaged[Cdecl]<void> WaitAll;
+    public delegate* unmanaged[Cdecl]<uint> WorkerCount;
+    public delegate* unmanaged[Cdecl]<uint> Capacity;
+}

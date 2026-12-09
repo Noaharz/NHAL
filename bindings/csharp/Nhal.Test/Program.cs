@@ -26,7 +26,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
                              Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
                              Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
-                             Request.Want("sys.crash_report", 1)))
+                             Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -353,6 +353,22 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         cr.Uninstall();
         Directory.Delete(crashDir, true);
         Console.WriteLine("csharp_test: sys.crash_report – install, Bericht ohne Absturz, previous, Speicherabzug aus");
+    }
+    if (ctx.Scheduler is { } sch)
+    {
+        var order = new List<string>();
+        var ta = sch.Submit(() => { lock (order) order.Add("a"); });
+        var tb = sch.Submit(() => { lock (order) order.Add("b"); }, Priority.Low, ta);
+        var tc = sch.Submit(() => { lock (order) order.Add("c"); }, Priority.High, ta, tb, TaskHandle.None);
+        sch.Wait(tc);
+        Check(sch.IsDone(ta) && sch.IsDone(tb) && sch.IsDone(tc) && sch.IsDone(TaskHandle.None), "Aufgaben fertig");
+        Check(string.Join("", order) == "abc", "Reihenfolge durch Abhängigkeiten");
+        long sum = 0;
+        for (int i = 1; i <= 100; ++i) { int k = i; sch.Submit(() => Interlocked.Add(ref sum, k)); }
+        sch.Submit(() => throw new InvalidOperationException("absichtlich"));
+        sch.WaitAll();
+        Check(Interlocked.Read(ref sum) == 5050 && sch.Capacity >= 100, "100 Aufgaben");
+        Console.WriteLine($"csharp_test: thread.scheduler – Abhängigkeiten, 100 Aufgaben, Ausnahme abgefangen ({sch.WorkerCount} Worker)");
     }
     if (ctx.Shell is { } sh)
     {

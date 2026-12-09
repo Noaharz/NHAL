@@ -1798,3 +1798,90 @@ impl Context {
         self.table::<SysCrashReport>().map(|t| CrashReports { table: t })
     }
 }
+
+/* ── thread.scheduler ───────────────────────────────────────────────────── */
+
+pub struct ThreadScheduler;
+impl Feature for ThreadScheduler {
+    const NAME: &'static str = "thread.scheduler";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_thread_scheduler_v1;
+}
+
+/// Priorität einer Aufgabe: bereite Aufgaben laufen High vor Normal vor Low.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    High,
+    Normal,
+    Low,
+}
+
+/// Handle einer Aufgabe (ein Wert; nach Abschluss meldet es weiter "fertig").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Task(sys::nhal_task);
+
+impl Task {
+    /// Ungültiges Handle; zählt als fertig.
+    pub const NONE: Task = Task(sys::nhal_task { index: 0, generation: 0 });
+}
+
+/// Task-Scheduler mit Abhängigkeiten und Prioritäten aus thread.scheduler.
+#[derive(Clone, Copy)]
+pub struct Scheduler<'a> {
+    table: &'a sys::nhal_thread_scheduler_v1,
+}
+
+type Job = Box<dyn FnOnce() + Send + 'static>;
+
+unsafe extern "C" fn run_job(user: *mut std::ffi::c_void) {
+    let job = unsafe { Box::from_raw(user.cast::<Job>()) };
+    /* Ein Panic darf nicht über die C-Grenze laufen. */
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(*job)).is_err() {
+        eprintln!("nhal: Aufgabe im thread.scheduler ist abgebrochen (panic)");
+    }
+}
+
+impl Scheduler<'_> {
+    /// Reiht `job` ein; er startet, wenn alle `deps` fertig sind. `Code::Busy` = Tabelle voll.
+    pub fn submit<F: FnOnce() + Send + 'static>(&self, priority: Priority, deps: &[Task], job: F) -> Result<Task, Error> {
+        let p = match priority {
+            Priority::High => sys::NHAL_TASK_HIGH,
+            Priority::Normal => sys::NHAL_TASK_NORMAL,
+            Priority::Low => sys::NHAL_TASK_LOW,
+        };
+        let raw: Vec<sys::nhal_task> = deps.iter().map(|t| t.0).collect();
+        let user = Box::into_raw(Box::new(Box::new(job) as Job));
+        let mut out = Task::NONE.0;
+        let s = unsafe { (self.table.submit)(Some(run_job), user.cast(), p, raw.as_ptr(), raw.len() as u32, &mut out) };
+        if let Err(e) = check(s) {
+            drop(unsafe { Box::from_raw(user) }); /* nicht eingereiht: selbst freigeben */
+            return Err(e);
+        }
+        Ok(Task(out))
+    }
+    pub fn is_done(&self, task: Task) -> bool {
+        unsafe { (self.table.is_done)(task.0) }
+    }
+    /// Wartet auf `task` und führt währenddessen selbst bereite Aufgaben aus.
+    pub fn wait(&self, task: Task) {
+        unsafe { (self.table.wait)(task.0) }
+    }
+    pub fn wait_all(&self) {
+        unsafe { (self.table.wait_all)() }
+    }
+    /// Eigene Worker-Threads; 0 = Aufgaben laufen sofort im aufrufenden Thread.
+    pub fn worker_count(&self) -> u32 {
+        unsafe { (self.table.worker_count)() }
+    }
+    /// Größe der Task-Tabelle.
+    pub fn capacity(&self) -> u32 {
+        unsafe { (self.table.capacity)() }
+    }
+}
+
+impl Context {
+    /// Task-Scheduler aus thread.scheduler, falls aktiv.
+    pub fn scheduler(&self) -> Option<Scheduler<'_>> {
+        self.table::<ThreadScheduler>().map(|t| Scheduler { table: t })
+    }
+}

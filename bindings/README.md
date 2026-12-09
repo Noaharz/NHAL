@@ -13,7 +13,10 @@ auch die später angehängten Rechenarten – geprüft über `struct_size`),
 (TCP-Server und -Verbindungen, nicht blockierend mit `wait`),
 `net.socket_udp` (Datagramme), `net.websocket` (Client, ws:// und wss://),
 `ipc.local_socket` (lokale Verbindungen zwischen Prozessen), `sys.crash_report`
-(Berichte schreiben und finden, Speicherabzüge), `audio.decode` (WAV, FLAC, MP3 und Ogg
+(Berichte schreiben und finden, Speicherabzüge), `thread.scheduler`
+(Aufgaben mit Abhängigkeiten und Prioritäten; Rust-Closures bzw.
+C#-`Action`, ein Panic bzw. eine Ausnahme bleibt in der Aufgabe),
+`audio.decode` (WAV, FLAC, MP3 und Ogg
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;

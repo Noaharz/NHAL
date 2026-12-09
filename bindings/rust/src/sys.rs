@@ -553,3 +553,26 @@ pub struct nhal_sys_crash_report_v1 {
     pub set_core_dump: unsafe extern "C" fn(c_int) -> nhal_status,
     pub core_dump_info: unsafe extern "C" fn(*mut bool, *mut c_char, usize) -> nhal_status,
 }
+
+/* thread.scheduler v1 */
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct nhal_task {
+    pub index: u32,
+    pub generation: u32,
+}
+pub const NHAL_TASK_HIGH: c_int = 0;
+pub const NHAL_TASK_NORMAL: c_int = 1;
+pub const NHAL_TASK_LOW: c_int = 2;
+pub type nhal_task_fn = Option<unsafe extern "C" fn(*mut c_void)>;
+
+#[repr(C)]
+pub struct nhal_thread_scheduler_v1 {
+    pub struct_size: u32,
+    pub submit: unsafe extern "C" fn(nhal_task_fn, *mut c_void, c_int, *const nhal_task, u32, *mut nhal_task) -> nhal_status,
+    pub is_done: unsafe extern "C" fn(nhal_task) -> bool,
+    pub wait: unsafe extern "C" fn(nhal_task),
+    pub wait_all: unsafe extern "C" fn(),
+    pub worker_count: unsafe extern "C" fn() -> u32,
+    pub capacity: unsafe extern "C" fn() -> u32,
+}

@@ -1,6 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket, sys.crash_report und text.truetype.
+// ipc.local_socket, sys.crash_report, thread.scheduler und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -273,6 +273,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("sys.crash_report", 1);
             return t == 0 ? null : new CrashReports(this, (N.SysCrashReportV1*)t);
+        }
+    }
+
+    /// <summary>Task-Scheduler aus thread.scheduler; null, wenn nicht aktiv.</summary>
+    public Scheduler? Scheduler
+    {
+        get
+        {
+            var t = Table("thread.scheduler", 1);
+            return t == 0 ? null : new Scheduler(this, (N.ThreadSchedulerV1*)t);
         }
     }
 
@@ -1560,4 +1570,57 @@ public sealed unsafe class CrashReports
             return (on != 0, Marshal.PtrToStringUTF8((nint)p) ?? "");
         }
     }
+}
+
+/* ── thread.scheduler ─────────────────────────────────────────────────── */
+
+public enum Priority { High = 0, Normal, Low }
+
+/// <summary>Handle einer Aufgabe (ein Wert; nach Abschluss meldet es weiter "fertig").</summary>
+public readonly record struct TaskHandle(uint Index, uint Generation)
+{
+    public static readonly TaskHandle None = default;
+    internal N.NhalTask Raw => new() { Index = Index, Generation = Generation };
+}
+
+/// <summary>Task-Scheduler mit Abhängigkeiten und Prioritäten.</summary>
+public sealed unsafe class Scheduler
+{
+    readonly Context _ctx;
+    readonly N.ThreadSchedulerV1* _t;
+    internal Scheduler(Context ctx, N.ThreadSchedulerV1* t) { _ctx = ctx; _t = t; }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    static void Run(nint user)
+    {
+        var h = GCHandle.FromIntPtr(user);
+        var job = (Action)h.Target!;
+        h.Free();
+        // Eine Ausnahme darf nicht über die C-Grenze laufen.
+        try { job(); }
+        catch (Exception e) { Console.Error.WriteLine($"nhal: Aufgabe im thread.scheduler ist abgebrochen ({e.GetType().Name})"); }
+    }
+
+    /// <summary>Reiht job ein; er startet, wenn alle deps fertig sind. Busy = Tabelle voll.</summary>
+    public TaskHandle Submit(Action job, Priority priority = Priority.Normal, params TaskHandle[] deps)
+    {
+        _ctx.EnsureAlive();
+        var raw = new N.NhalTask[deps.Length];
+        for (int i = 0; i < deps.Length; ++i) raw[i] = deps[i].Raw;
+        var h = GCHandle.Alloc(job);
+        N.NhalTask outTask;
+        N.Status s;
+        fixed (N.NhalTask* d = raw)
+            s = _t->Submit(&Run, GCHandle.ToIntPtr(h), (int)priority, d, (uint)raw.Length, &outTask);
+        if (s.Code != 0) { h.Free(); NhalException.Check(s); }
+        return new TaskHandle(outTask.Index, outTask.Generation);
+    }
+
+    public bool IsDone(TaskHandle task) => _t->IsDone(task.Raw) != 0;
+    /// <summary>Wartet auf task und führt währenddessen selbst bereite Aufgaben aus.</summary>
+    public void Wait(TaskHandle task) => _t->Wait(task.Raw);
+    public void WaitAll() => _t->WaitAll();
+    /// <summary>Eigene Worker-Threads; 0 = Aufgaben laufen sofort im aufrufenden Thread.</summary>
+    public uint WorkerCount => _t->WorkerCount();
+    public uint Capacity => _t->Capacity();
 }
