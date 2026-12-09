@@ -160,8 +160,9 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   ✅ `include/nhal/shader/nhal.slangh` (Bindungen, Push-Konstanten), ✅
   `./nhal shader`. ✅ CI-Job `shaders`: feste Slang-Version mit Prüfsumme,
   Header neu erzeugen und vergleichen. ✅ Rust `ShaderSource::from_files`, C#
-  `ShaderSource.FromFiles` für die Ausgaben von `--files-out`. Offen:
-  Bindungslisten aus der Reflexion.
+  `ShaderSource.FromFiles` für die Ausgaben von `--files-out`. ✅ Bindungslisten
+  (Gruppe, Slot, Art, Dimension) und Konstanten-Größe aus der Reflexion im
+  Header; der Test `slang` baut seine Pipelines damit.
 
 ## Offene Designfragen
 

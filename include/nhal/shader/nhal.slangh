@@ -20,6 +20,10 @@
 // - Mesh-Shader und Raytracing gibt es nicht für WebGPU.
 #pragma once
 
+// Tiefentextur (Bindung DEPTH_TEXTURE, mit SamplerComparisonState abtasten):
+//   NHAL_RESOURCE(NHAL_DEPTH_TEXTURE, schatten, t, 2, 0);
+#define NHAL_DEPTH_TEXTURE DepthTexture2D
+
 #define NHAL_RESOURCE(T, name, R, S, G) [[vk::binding(S, G)]] T name : register(R##S, space##G)
 
 #if defined(NHAL_TARGET_SPIRV)

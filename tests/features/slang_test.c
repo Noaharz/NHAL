@@ -5,6 +5,7 @@
  *   Compute mit Slot, Gruppe 1 und Push-Konstanten, Workgroup-Größe aus der
  *   Slang-Reflexion; Render mit zwei Farbzielen (Konstanten und Gruppe 0)
  *   und einem Dreieck; – wo vorhanden – Mesh-Shader und Ray Queries.
+ *   Bindungen, Konstanten-Größen und Workgroup-Größen kommen aus den Headern.
  * Zustandsmaschine, weil im Browser Gerät und Lesen erst in der
  * Ereignisschleife ankommen.
  */
@@ -135,24 +136,34 @@ static bool setup_basic(void) {
     g_render_sh = make_shader(nhal_shader_render(), "render");
     if (!g_scale_sh || !g_render_sh) return false;
 
-    const nhal_gfx_binding_desc data_b = { 1, NHAL_GFX_BIND_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, 0 };
-    const nhal_gfx_group_layout_desc dl = { 1, &data_b };
+    /* Bindungen aus der Reflexion: Gruppe 0 als Slot-Bindung, Gruppe 1 als Layout. */
+    nhal_gfx_binding_desc slot_b[4], group_b[4];
+    uint32_t ns = 0, ng = 0;
+    for (uint32_t i = 0; i < NHAL_SHADER_SCALE_BINDING_COUNT; ++i) {
+        const nhal_shader_binding* b = &nhal_shader_scale_bindings[i];
+        if (b->group == 0) slot_b[ns++] = b->desc;
+        else if (b->group == 1) group_b[ng++] = b->desc;
+    }
+    CHECK(ns == 1 && ng == 1 && slot_b[0].kind == NHAL_GFX_BIND_READ_STORAGE_BUFFER && group_b[0].kind == NHAL_GFX_BIND_STORAGE_BUFFER);
+    const nhal_gfx_group_layout_desc dl = { ng, group_b };
     CHECK_OK(G->group_layout_create(&dl, &g_data_layout));
-    const nhal_gfx_binding_desc add_b = { 0, NHAL_GFX_BIND_READ_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, 0 };
     const nhal_shader_entry* e = &nhal_shader_scale_entries[0];
     nhal_gfx_compute_pipeline_desc cp;
     memset(&cp, 0, sizeof cp);
     cp.shader = g_scale_sh;
     cp.entry = e->name;
-    cp.binding_count = 1;
-    cp.bindings = &add_b;
+    cp.binding_count = ns;
+    cp.bindings = slot_b;
     cp.groups[1] = g_data_layout;
-    cp.constants_size = 16;
+    cp.constants_size = NHAL_SHADER_SCALE_CONSTANTS_SIZE;
     memcpy(cp.workgroup_size, e->threads, sizeof cp.workgroup_size); /* aus [numthreads] */
     CHECK_OK(G->compute_pipeline_create(&cp, &g_scale));
 
-    const nhal_gfx_binding_desc tint_b = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_FRAGMENT, NHAL_GFX_FORMAT_NONE, 0 };
-    const nhal_gfx_group_layout_desc tl = { 1, &tint_b };
+    /* Die Slot-Bindungen von render (Gruppe 0) als Gruppen-Layout 0 */
+    nhal_gfx_binding_desc tint_b[1];
+    CHECK(NHAL_SHADER_RENDER_BINDING_COUNT == 1 && nhal_shader_render_bindings[0].desc.kind == NHAL_GFX_BIND_UNIFORM_BUFFER);
+    tint_b[0] = nhal_shader_render_bindings[0].desc;
+    const nhal_gfx_group_layout_desc tl = { 1, tint_b };
     CHECK_OK(G->group_layout_create(&tl, &g_tint_layout));
     nhal_gfx_render_pipeline_desc rp;
     memset(&rp, 0, sizeof rp);
@@ -160,7 +171,7 @@ static bool setup_basic(void) {
     rp.vertex_entry = "tri";
     rp.fragment_entry = "mrt";
     rp.groups[0] = g_tint_layout;
-    rp.constants_size = 16;
+    rp.constants_size = NHAL_SHADER_RENDER_CONSTANTS_SIZE;
     rp.color_count = 2;
     rp.colors[0].format = rp.colors[1].format = NHAL_GFX_FORMAT_RGBA8_UNORM;
     CHECK_OK(G->render_pipeline_create(&rp, &g_mrt));
@@ -241,7 +252,7 @@ static void record_basic(void) {
 static void run_mesh(void) {
     g_mesh_sh = make_shader(nhal_shader_mesh(), "mesh");
     if (!g_mesh_sh) return;
-    const nhal_gfx_binding_desc ub = { 0, NHAL_GFX_BIND_UNIFORM_BUFFER, NHAL_GFX_STAGE_OBJECT, NHAL_GFX_FORMAT_NONE, 0 };
+    const nhal_gfx_binding_desc ub = nhal_shader_mesh_bindings[0].desc; /* Stufen Object, Mesh, Fragment */
     nhal_gfx_mesh_pipeline_desc pd;
     memset(&pd, 0, sizeof pd);
     pd.shader = g_mesh_sh;
@@ -306,10 +317,7 @@ static void run_raytracing(void) {
     CHECK_OK(R->blas_create(&bd, &g_blas));
     const nhal_gfx_tlas_desc td = { 4, false };
     CHECK_OK(R->tlas_create(&td, &g_tlas));
-    const nhal_gfx_binding_desc binds[2] = {
-        { 0, NHAL_GFX_BIND_ACCELERATION_STRUCTURE, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, 0 },
-        { 1, NHAL_GFX_BIND_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE, NHAL_GFX_FORMAT_NONE, 0 },
-    };
+    const nhal_gfx_binding_desc binds[2] = { nhal_shader_trace_bindings[0].desc, nhal_shader_trace_bindings[1].desc };
     nhal_gfx_compute_pipeline_desc cp;
     memset(&cp, 0, sizeof cp);
     cp.shader = g_trace_sh;

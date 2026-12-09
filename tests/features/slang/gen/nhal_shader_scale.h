@@ -197,6 +197,23 @@ typedef struct nhal_shader_entry {
 } nhal_shader_entry;
 #endif
 
+#ifndef NHAL_SHADER_BINDING_DEFINED
+#define NHAL_SHADER_BINDING_DEFINED
+typedef struct nhal_shader_binding {
+    uint32_t group;             /* 0 = Slot-Bindung der Pipeline, 1–2 = Gruppen-Layout */
+    nhal_gfx_binding_desc desc; /* Storage-Texturen: storage_format selbst setzen */
+    const char* name;
+} nhal_shader_binding;
+#endif
+
+/* Bindungen aus der Slang-Reflexion; Stufen: alle des Moduls (4). */
+#define NHAL_SHADER_SCALE_BINDING_COUNT 2u
+static const nhal_shader_binding nhal_shader_scale_bindings[2] = {
+    { 0u, { 0u, NHAL_GFX_BIND_READ_STORAGE_BUFFER, 4u, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT }, "addv" },
+    { 1u, { 1u, NHAL_GFX_BIND_STORAGE_BUFFER, 4u, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT }, "data" }
+};
+#define NHAL_SHADER_SCALE_CONSTANTS_SIZE 16u /* Push-Konstanten in Bytes */
+
 static const nhal_shader_entry nhal_shader_scale_entries[1] = {
     { "scale", 4u, { 64u, 1u, 1u } }
 };

@@ -45,9 +45,20 @@ class Entry:
 
 
 @dataclass
+class Binding:
+    name: str
+    group: int
+    slot: int
+    kind: str       # NHAL_GFX_BIND_*
+    dimension: str  # NHAL_GFX_DIM_*
+
+
+@dataclass
 class Result:
     name: str
     entries: list[Entry]
+    bindings: list[Binding] = field(default_factory=list)
+    constants_size: int = 0
     outputs: dict[str, bytes] = field(default_factory=dict)  # Ziel → Inhalt
     skipped: dict[str, str] = field(default_factory=dict)    # Ziel → Grund
 
@@ -73,6 +84,51 @@ def _run(slangc: str, src: Path, target: str, extra: list[str], out: Path, inclu
     return None
 
 
+_DECL = re.compile(r"NHAL_RESOURCE\(\s*([^,]+?)\s*,\s*(\w+)\s*,")
+
+
+def _binding_kind(p: dict, declared: dict[str, str]) -> tuple[str, str] | None:
+    """(Art, Dimension) einer Slot-Bindung aus der Reflexion; None = keine Bindung."""
+    t = p["type"]
+    decl = declared.get(p["name"], "")
+    if t["kind"] == "constantBuffer":
+        return "NHAL_GFX_BIND_UNIFORM_BUFFER", "NHAL_GFX_DIM_DEFAULT"
+    if t["kind"] == "samplerState":
+        cmp = decl.startswith("SamplerComparisonState")
+        return ("NHAL_GFX_BIND_COMPARISON_SAMPLER" if cmp else "NHAL_GFX_BIND_SAMPLER"), "NHAL_GFX_DIM_DEFAULT"
+    if t["kind"] != "resource":
+        return None
+    shape, rw = t.get("baseShape"), t.get("access") == "readWrite"
+    if shape in ("structuredBuffer", "byteAddressBuffer"):
+        return ("NHAL_GFX_BIND_STORAGE_BUFFER" if rw else "NHAL_GFX_BIND_READ_STORAGE_BUFFER"), "NHAL_GFX_DIM_DEFAULT"
+    if shape == "accelerationStructure":
+        return "NHAL_GFX_BIND_ACCELERATION_STRUCTURE", "NHAL_GFX_DIM_DEFAULT"
+    if shape in ("texture2D", "textureCube"):
+        if rw:
+            return "NHAL_GFX_BIND_STORAGE_TEXTURE", "NHAL_GFX_DIM_DEFAULT"
+        dim = "NHAL_GFX_DIM_CUBE" if shape == "textureCube" else "NHAL_GFX_DIM_2D_ARRAY" if t.get("array") else "NHAL_GFX_DIM_DEFAULT"
+        kind = "NHAL_GFX_BIND_DEPTH_TEXTURE" if decl.startswith("NHAL_DEPTH_TEXTURE") else "NHAL_GFX_BIND_SAMPLED_TEXTURE"
+        return kind, dim
+    raise ShaderError(f"Ressource {p['name']} ({shape}) kennt NHAL nicht")
+
+
+def _bindings(data: dict, src: Path) -> tuple[list[Binding], int]:
+    declared = {m.group(2): m.group(1) for m in _DECL.finditer(src.read_text())}
+    out, constants = [], 0
+    for p in data.get("parameters", []):
+        b = p.get("binding", {})
+        if b.get("kind") == "pushConstantBuffer":
+            sizes = p["type"].get("elementType", {}).get("sizes", [])
+            constants = next((x["value"] for x in sizes if x.get("kind") == "uniform"), 0)
+            continue
+        if b.get("kind") != "descriptorTableSlot":
+            continue
+        k = _binding_kind(p, declared)
+        if k:
+            out.append(Binding(p["name"], b.get("space", 0), b["index"], *k))
+    return sorted(out, key=lambda x: (x.group, x.slot)), constants
+
+
 def reflect(slangc: str, src: Path, includes: list[Path]) -> list[Entry]:
     with tempfile.TemporaryDirectory() as tmp:
         js = Path(tmp) / "r.json"
@@ -80,6 +136,7 @@ def reflect(slangc: str, src: Path, includes: list[Path]) -> list[Entry]:
         if err or not js.exists():
             raise ShaderError(f"{src.name}: Reflexion fehlgeschlagen\n{err}")
         data = json.loads(js.read_text())
+    reflect.last = data  # für _bindings
     entries = []
     for e in data.get("entryPoints", []):
         if e["stage"] not in _STAGE:
@@ -97,6 +154,7 @@ def compile_slang(src: Path, targets: tuple[str, ...] = TARGETS, slangc: str | N
     includes = includes or []
     entries = reflect(slangc, src, includes)
     res = Result(re.sub(r"\W", "_", src.stem), entries)
+    res.bindings, res.constants_size = _bindings(reflect.last, src)
     with tempfile.TemporaryDirectory() as tmp:
         for t in targets:
             if t in ("msl", "hlsl"):
@@ -160,6 +218,34 @@ def _c_bytes(data: bytes, ctype: str) -> str:
     return f"static const {ctype}[] = {{\n    " + ",\n    ".join(rows) + "\n};\n"
 
 
+def _binding_stages(res: Result) -> int:
+    """Nur Compute → COMPUTE (verlangen die Backends); sonst alle Render- bzw. Mesh-Stufen."""
+    other = {_STAGE[e.stage] for e in res.entries if e.stage != "compute"}
+    return sum(other) if other else _STAGE["compute"]
+
+
+def _binding_table(res: Result) -> list[str]:
+    n = res.name
+    o = ["#ifndef NHAL_SHADER_BINDING_DEFINED", "#define NHAL_SHADER_BINDING_DEFINED",
+         "typedef struct nhal_shader_binding {",
+         "    uint32_t group;             /* 0 = Slot-Bindung der Pipeline, 1–2 = Gruppen-Layout */",
+         "    nhal_gfx_binding_desc desc; /* Storage-Texturen: storage_format selbst setzen */",
+         "    const char* name;",
+         "} nhal_shader_binding;", "#endif", ""]
+    st = _binding_stages(res)
+    rows = [f'    {{ {b.group}u, {{ {b.slot}u, {b.kind}, {st}u, NHAL_GFX_FORMAT_NONE, {b.dimension} }}, "{b.name}" }}'
+            for b in res.bindings]
+    count = len(rows)
+    if not rows:  # C kennt keine leeren Felder
+        rows = ['    { 0u, { 0u, NHAL_GFX_BIND_UNIFORM_BUFFER, 0u, NHAL_GFX_FORMAT_NONE, NHAL_GFX_DIM_DEFAULT }, NULL }']
+    o.append(f"/* Bindungen aus der Slang-Reflexion; Stufen: alle des Moduls ({st}). */")
+    o.append(f"#define NHAL_SHADER_{n.upper()}_BINDING_COUNT {count}u")
+    o.append(f"static const nhal_shader_binding nhal_shader_{n}_bindings[{max(count, 1)}] = {{\n" + ",\n".join(rows) + "\n};")
+    o.append(f"#define NHAL_SHADER_{n.upper()}_CONSTANTS_SIZE {res.constants_size}u /* Push-Konstanten in Bytes */")
+    o.append("")
+    return o
+
+
 def header(res: Result, src_name: str) -> str:
     n = res.name
     g = f"NHAL_SHADER_{n.upper()}_H"
@@ -182,6 +268,7 @@ def header(res: Result, src_name: str) -> str:
           "    uint32_t stage;      /* NHAL_GFX_STAGE_* */",
           "    uint32_t threads[3]; /* aus [numthreads]; 0 bei Vertex und Fragment */",
           "} nhal_shader_entry;", "#endif", ""]
+    o += _binding_table(res)
     rows = ",\n".join(f'    {{ "{e.name}", {_STAGE[e.stage]}u, {{ {e.threads[0]}u, {e.threads[1]}u, {e.threads[2]}u }} }}'
                       for e in res.entries)
     o.append(f"static const nhal_shader_entry nhal_shader_{n}_entries[{len(res.entries)}] = {{\n{rows}\n}};\n")

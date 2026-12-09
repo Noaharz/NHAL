@@ -30,7 +30,22 @@ beim Anlegen `NHAL_ERR_UNSUPPORTED`.
 nhal_gfx_shader_desc d = nhal_shader_szene();
 G->shader_create(&d, &shader);
 /* Einstiegspunkte: nhal_shader_szene_entries[i].name, .stage, .threads */
+
+/* Bindungen aus der Reflexion: group 0 = Slot-Bindungen der Pipeline,
+ * 1–2 = Gruppen-Layouts; desc passt direkt in nhal_gfx_binding_desc. */
+for (uint32_t i = 0; i < NHAL_SHADER_SZENE_BINDING_COUNT; ++i) {
+    const nhal_shader_binding* b = &nhal_shader_szene_bindings[i];
+    /* b->group, b->desc, b->name */
+}
+pipeline_desc.constants_size = NHAL_SHADER_SZENE_CONSTANTS_SIZE;
 ```
+
+Die Stufen der Bindungen hängen vom Modul ab. Enthält es nur
+Compute-Einstiegspunkte, steht dort `COMPUTE`; sonst stehen alle Render- bzw.
+Mesh-Stufen des Moduls darin. Vergleichs-Sampler (`SamplerComparisonState`)
+und Tiefentexturen (`NHAL_DEPTH_TEXTURE`) erkennt das Werkzeug an der
+Deklaration. Bei Storage-Texturen muss das Programm `storage_format` selbst
+setzen.
 
 ## In Rust und C#
 
