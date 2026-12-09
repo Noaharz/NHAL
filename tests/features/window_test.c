@@ -199,18 +199,26 @@ static void raw_key(uint32_t native_or_index, const char* code) {
 /* ── Datei-Drop über WM_DROPFILES (Windows) ────────────────────────────── */
 
 #ifdef _WIN32
+/* Aufbau wie DROPFILES aus shlobj.h (ohne den COM-Unterbau einzubinden). */
+typedef struct drop_files {
+    DWORD pFiles;
+    POINT pt;
+    BOOL fNC;
+    BOOL fWide;
+} drop_files;
+
 static bool windrop_start(void) {
     nhal_window_native n;
     if (W->native(g_win, &n).code != NHAL_OK) return false;
     static const wchar_t files[] = L"C:\\nhal test\\ä.txt\0C:\\b\0"; /* doppelt beendet */
-    HGLOBAL h = GlobalAlloc(GHND, sizeof(DROPFILES) + sizeof files);
+    HGLOBAL h = GlobalAlloc(GHND, sizeof(drop_files) + sizeof files);
     if (!h) return false;
-    DROPFILES* d = (DROPFILES*)GlobalLock(h);
-    d->pFiles = sizeof(DROPFILES);
+    drop_files* d = (drop_files*)GlobalLock(h);
+    d->pFiles = sizeof(drop_files);
     d->pt.x = 10;
     d->pt.y = 20;
     d->fWide = TRUE;
-    memcpy((char*)d + sizeof(DROPFILES), files, sizeof files);
+    memcpy((char*)d + sizeof(drop_files), files, sizeof files);
     GlobalUnlock(h);
     if (!PostMessageW((HWND)n.handle, WM_DROPFILES, (WPARAM)h, 0)) { /* DragFinish gibt h frei */
         GlobalFree(h);
