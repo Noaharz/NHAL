@@ -3322,7 +3322,7 @@ impl<'a> Gpu<'a> {
         let mut raw = std::ptr::null_mut();
         let init = initial.map_or(std::ptr::null(), |d| d.as_ptr().cast());
         check(unsafe { (self.t().buffer_create)(&desc, init, &mut raw) })?;
-        Ok(Buffer { shared: self.shared.clone(), raw, size, _ctx: PhantomData })
+        Ok(Buffer { shared: self.shared.clone(), raw, size, owned: true, _ctx: PhantomData })
     }
     /// Bequem: Puffer aus f32-Werten.
     pub fn buffer_f32(&self, data: &[f32], usage: u32) -> Result<Buffer<'a>, Error> {
@@ -3407,6 +3407,8 @@ pub struct Buffer<'a> {
     shared: std::rc::Rc<GpuShared>,
     raw: *mut sys::nhal_gfx_buffer,
     size: u64,
+    /// false = Block eines Heaps oder Rings (gehört dem Allokator)
+    owned: bool,
     _ctx: PhantomData<&'a Context>,
 }
 
@@ -3462,8 +3464,10 @@ impl Buffer<'_> {
 
 impl Drop for Buffer<'_> {
     fn drop(&mut self) {
-        self.shared.settle();
-        unsafe { (self.shared.t().buffer_destroy)(self.raw) };
+        if self.owned {
+            self.shared.settle();
+            unsafe { (self.shared.t().buffer_destroy)(self.raw) };
+        }
     }
 }
 
@@ -5423,5 +5427,130 @@ impl<'a> Surface<'a, '_> {
             texture: Texture { shared: self.shared.clone(), raw: t, owned: false, width: self.size.0, height: self.size.1, _ctx: PhantomData },
             _s: PhantomData,
         })
+    }
+}
+
+/* ── gfx.allocator ───────────────────────────────────────────────────────── */
+
+pub struct GfxAllocator;
+impl Feature for GfxAllocator {
+    const NAME: &'static str = "gfx.allocator";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx_allocator_v1;
+}
+
+pub type HeapStats = sys::nhal_gfx_heap_stats;
+
+/// Bereich (Puffer, Offset, Größe) aus einem Heap oder Ring; leiht seinen Allokator.
+pub struct GpuRange<'h, 'a> {
+    buffer: Buffer<'a>,
+    raw: sys::nhal_gfx_range,
+    _owner: PhantomData<&'h ()>,
+}
+
+impl<'a> GpuRange<'_, 'a> {
+    /// Der Puffer dahinter; zusammen mit `offset` und `size` nutzen.
+    pub fn buffer(&self) -> &Buffer<'a> {
+        &self.buffer
+    }
+    pub fn offset(&self) -> u64 {
+        self.raw.offset
+    }
+    pub fn size(&self) -> u64 {
+        self.raw.size
+    }
+    /// Schreibt in den Bereich (Usage COPY_DST); data höchstens `size` Bytes.
+    pub fn write(&self, data: &[u8]) -> Result<(), Error> {
+        if data.len() as u64 > self.raw.size {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(GfxAllocator::NAME.to_string()), reason: "größer als der Bereich".to_string() });
+        }
+        self.buffer.write(self.raw.offset, data)
+    }
+}
+
+fn range_buffer<'a>(shared: &std::rc::Rc<GpuShared>, r: &sys::nhal_gfx_range) -> Buffer<'a> {
+    Buffer { shared: shared.clone(), raw: r.buffer, size: r.offset + r.size, owned: false, _ctx: PhantomData }
+}
+
+/// Heap für langlebige Bereiche; `Drop` wartet die GPU ab und gibt alle Blöcke frei.
+pub struct GpuHeap<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_gfx_allocator_v1,
+    raw: *mut sys::nhal_gfx_heap,
+}
+
+impl<'a> GpuHeap<'a> {
+    /// align: Zweierpotenz 4..65536 (256 für Uniform-/Storage-Bindungen).
+    pub fn alloc(&self, size: u64, align: u64) -> Result<GpuRange<'_, 'a>, Error> {
+        let mut r = sys::nhal_gfx_range { buffer: std::ptr::null_mut(), offset: 0, size: 0, id: 0 };
+        check(unsafe { (self.table.heap_alloc)(self.raw, size, align, &mut r) })?;
+        Ok(GpuRange { buffer: range_buffer(&self.shared, &r), raw: r, _owner: PhantomData })
+    }
+    /// Sofort freigeben (die GPU darf den Bereich nicht mehr benutzen).
+    pub fn free(&self, range: GpuRange<'_, 'a>) {
+        unsafe { (self.table.heap_free)(self.raw, &range.raw) }
+    }
+    /// Freigeben, sobald die GPU `serial` erreicht hat.
+    pub fn free_after(&self, range: GpuRange<'_, 'a>, serial: u64) {
+        unsafe { (self.table.heap_free_after)(self.raw, &range.raw, serial) }
+    }
+    pub fn stats(&self) -> HeapStats {
+        let mut s = HeapStats::default();
+        unsafe { (self.table.heap_stats)(self.raw, &mut s) };
+        s
+    }
+}
+
+impl Drop for GpuHeap<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.table.heap_destroy)(self.raw) };
+    }
+}
+
+/// Ring für Daten pro Frame.
+pub struct GpuRing<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_gfx_allocator_v1,
+    raw: *mut sys::nhal_gfx_ring,
+}
+
+impl<'a> GpuRing<'a> {
+    /// `Code::Busy` = Ring voll (zu viele Frames in Flight oder zu klein).
+    pub fn alloc(&self, size: u64, align: u64) -> Result<GpuRange<'_, 'a>, Error> {
+        let mut r = sys::nhal_gfx_range { buffer: std::ptr::null_mut(), offset: 0, size: 0, id: 0 };
+        check(unsafe { (self.table.ring_alloc)(self.raw, size, align, &mut r) })?;
+        Ok(GpuRange { buffer: range_buffer(&self.shared, &r), raw: r, _owner: PhantomData })
+    }
+    /// Schließt den Frame ab; serial = Nummer des submit, das seine Daten nutzt.
+    pub fn end_frame(&self, serial: u64) {
+        unsafe { (self.table.ring_end_frame)(self.raw, serial) }
+    }
+    pub fn used(&self) -> u64 {
+        unsafe { (self.table.ring_used)(self.raw) }
+    }
+}
+
+impl Drop for GpuRing<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.table.ring_destroy)(self.raw) };
+    }
+}
+
+impl<'a> Gpu<'a> {
+    /// Heap aus gfx.allocator; block_size 0 = 4 MiB, max_blocks 0 = unbegrenzt. None ohne das Feature.
+    pub fn heap(&self, ctx: &'a Context, block_size: u64, usage: u32, max_blocks: u32) -> Option<Result<GpuHeap<'a>, Error>> {
+        let table = ctx.table::<GfxAllocator>()?;
+        let d = sys::nhal_gfx_heap_desc { block_size, usage, max_blocks };
+        let mut raw = std::ptr::null_mut();
+        Some(check(unsafe { (table.heap_create)(self.shared.table, &d, &mut raw) }).map(|_| GpuHeap { shared: self.shared.clone(), table, raw }))
+    }
+    /// Ring aus gfx.allocator; size Vielfaches von 256. None ohne das Feature.
+    pub fn ring(&self, ctx: &'a Context, size: u64, usage: u32) -> Option<Result<GpuRing<'a>, Error>> {
+        let table = ctx.table::<GfxAllocator>()?;
+        let d = sys::nhal_gfx_ring_desc { size, usage };
+        let mut raw = std::ptr::null_mut();
+        Some(check(unsafe { (table.ring_create)(self.shared.table, &d, &mut raw) }).map(|_| GpuRing { shared: self.shared.clone(), table, raw }))
     }
 }

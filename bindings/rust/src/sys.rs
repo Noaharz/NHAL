@@ -1498,3 +1498,59 @@ const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, stenci
 const _: () = assert!(std::mem::size_of::<nhal_gfx_vertex_buffer_layout>() == 108);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_sampler_desc>() == 24);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pass_desc>() == 24);
+
+/* gfx.allocator v1 */
+pub enum nhal_gfx_heap {}
+pub enum nhal_gfx_ring {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_gfx_range {
+    pub buffer: *mut nhal_gfx_buffer,
+    pub offset: u64,
+    pub size: u64,
+    pub id: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_heap_desc {
+    pub block_size: u64,
+    pub usage: u32,
+    pub max_blocks: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct nhal_gfx_heap_stats {
+    pub blocks: u32,
+    pub allocations: u32,
+    pub pending_frees: u32,
+    pub reserved: u64,
+    pub used: u64,
+    pub largest_free: u64,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_ring_desc {
+    pub size: u64,
+    pub usage: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_allocator_v1 {
+    pub struct_size: u32,
+    pub heap_create: unsafe extern "C" fn(*const nhal_gfx_device_v2, *const nhal_gfx_heap_desc, *mut *mut nhal_gfx_heap) -> nhal_status,
+    pub heap_destroy: unsafe extern "C" fn(*mut nhal_gfx_heap),
+    pub heap_alloc: unsafe extern "C" fn(*mut nhal_gfx_heap, u64, u64, *mut nhal_gfx_range) -> nhal_status,
+    pub heap_free: unsafe extern "C" fn(*mut nhal_gfx_heap, *const nhal_gfx_range),
+    pub heap_free_after: unsafe extern "C" fn(*mut nhal_gfx_heap, *const nhal_gfx_range, u64),
+    pub heap_stats: unsafe extern "C" fn(*mut nhal_gfx_heap, *mut nhal_gfx_heap_stats),
+    pub ring_create: unsafe extern "C" fn(*const nhal_gfx_device_v2, *const nhal_gfx_ring_desc, *mut *mut nhal_gfx_ring) -> nhal_status,
+    pub ring_destroy: unsafe extern "C" fn(*mut nhal_gfx_ring),
+    pub ring_alloc: unsafe extern "C" fn(*mut nhal_gfx_ring, u64, u64, *mut nhal_gfx_range) -> nhal_status,
+    pub ring_end_frame: unsafe extern "C" fn(*mut nhal_gfx_ring, u64),
+    pub ring_used: unsafe extern "C" fn(*mut nhal_gfx_ring) -> u64,
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_range>() == 32);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_heap_stats>() == 40);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_allocator_v1>() == 96);

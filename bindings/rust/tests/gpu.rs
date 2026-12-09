@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{window_flags, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{window_flags, GfxAllocator, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -28,6 +28,7 @@ fn main() {
         Request::optional::<Gfx2dBatch>(),
         Request::optional::<UiBasic>(),
         Request::optional::<WindowBasic>(),
+        Request::optional::<GfxAllocator>(),
     ]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
@@ -92,6 +93,7 @@ fn main() {
     render(&gpu);
     groups_fences_mips(&gpu);
     advanced(&gpu);
+    allocator(&ctx, &gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -837,4 +839,46 @@ fn advanced(gpu: &nhal::Gpu<'_>) {
     let _cmp = gpu.sampler_ex(&SamplerDesc { linear: true, compare: Some(Compare::LessEqual), ..Default::default() }).unwrap();
     assert!(gpu.sampler_ex(&SamplerDesc { max_anisotropy: 8, ..Default::default() }).is_err()); /* braucht linear + Mip linear */
     println!("gpu: MRT, Schreibmaske, additiv, MSAA-Resolve, Scissor, Occlusion, Zeitstempel ({ts_text}), Indirect, Drehsinn, Gruppen-Pool, Stencil, Puffer {mapped}, Vergleichs-Sampler");
+}
+
+/// gfx.allocator: Heap mit Bereichen (schreiben, kopieren, freigeben, freigeben nach Seriennummer), Ring pro Frame.
+fn allocator(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    let Some(heap) = gpu.heap(ctx, 4096, buffer_usage::STORAGE | buffer_usage::COPY_DST | buffer_usage::COPY_SRC, 0) else {
+        println!("gpu: gfx.allocator nicht aktiv");
+        return;
+    };
+    let heap = heap.unwrap();
+    let a = heap.alloc(256, 256).unwrap();
+    let b = heap.alloc(100, 4).unwrap();
+    assert!(a.offset() % 256 == 0 && (b.offset() >= a.offset() + 256 || b.offset() + 100 <= a.offset()));
+    a.write(&[7u8; 256]).unwrap();
+    b.write(&[9u8; 100]).unwrap();
+    assert!(a.write(&[0u8; 300]).is_err());
+    let rb = gpu.buffer(512, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let mut c = gpu.commands().unwrap();
+    c.copy_buffer(a.buffer(), a.offset(), &rb, 0, 256);
+    c.copy_buffer(b.buffer(), b.offset(), &rb, 256, 100);
+    let serial = c.submit().unwrap();
+    let got = rb.read(0, 356).unwrap();
+    assert!(got[..256].iter().all(|&v| v == 7) && got[256..].iter().all(|&v| v == 9));
+    let st = heap.stats();
+    assert!(st.blocks == 1 && st.allocations == 2 && st.used >= 356, "{st:?}");
+    heap.free(a);
+    heap.free_after(b, serial + 1); /* noch nicht erreicht */
+    let st = heap.stats();
+    assert_eq!((st.allocations, st.pending_frees), (1, 1), "{st:?}");
+
+    let ring = gpu.ring(ctx, 1024, buffer_usage::UNIFORM | buffer_usage::COPY_DST | buffer_usage::COPY_SRC).unwrap().unwrap();
+    let r1 = ring.alloc(512, 256).unwrap();
+    let _r2 = ring.alloc(512, 256).unwrap();
+    assert_eq!(ring.alloc(256, 256).err().map(|e| e.code), Some(nhal::Code::Busy));
+    r1.write(&[1u8; 16]).unwrap();
+    let mut c = gpu.commands().unwrap();
+    c.copy_buffer(r1.buffer(), r1.offset(), &rb, 0, 16);
+    let s2 = c.submit().unwrap();
+    ring.end_frame(s2);
+    gpu.wait(s2, u64::MAX).unwrap();
+    assert_eq!(rb.read(0, 16).unwrap(), [1u8; 16]);
+    assert!(ring.alloc(256, 256).is_ok(), "nach end_frame und Abschluss wieder frei");
+    println!("gpu: gfx.allocator – Heap (Ausrichtung, schreiben, kopieren, free, free_after, Statistik), Ring pro Frame");
 }

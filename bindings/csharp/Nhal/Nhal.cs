@@ -2,7 +2,7 @@
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
 // input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
-// compute.tensor_gpu, gfx2d.batch, ui.basic
+// compute.tensor_gpu, gfx2d.batch, ui.basic, gfx.allocator
 // und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
@@ -2474,6 +2474,30 @@ public sealed unsafe class Gpu
         ? new N.GfxStencilFace { Compare = (int)x.Compare, FailOp = (int)x.FailOp, DepthFailOp = (int)x.DepthFailOp, PassOp = (int)x.PassOp }
         : default;
 
+    /// <summary>Heap aus gfx.allocator; blockSize 0 = 4 MiB, maxBlocks 0 = unbegrenzt. null ohne das Feature.</summary>
+    public GpuHeap? CreateHeap(BufferUsage usage, ulong blockSize = 0, uint maxBlocks = 0)
+    {
+        _ctx.EnsureAlive();
+        var t = (N.GfxAllocatorV1*)_ctx.Table("gfx.allocator", 1);
+        if (t == null) return null;
+        var d = new N.GfxHeapDesc { BlockSize = blockSize, Usage = (uint)usage, MaxBlocks = maxBlocks };
+        nint h = 0;
+        NhalException.Check(t->HeapCreate(T, &d, &h));
+        return new GpuHeap(this, t, h);
+    }
+
+    /// <summary>Ring aus gfx.allocator; size Vielfaches von 256. null ohne das Feature.</summary>
+    public GpuRing? CreateRing(ulong size, BufferUsage usage)
+    {
+        _ctx.EnsureAlive();
+        var t = (N.GfxAllocatorV1*)_ctx.Table("gfx.allocator", 1);
+        if (t == null) return null;
+        var d = new N.GfxRingDesc { Size = size, Usage = (uint)usage };
+        nint r = 0;
+        NhalException.Check(t->RingCreate(T, &d, &r));
+        return new GpuRing(this, t, r);
+    }
+
     /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
     public Batch2d? CreateBatch2d(Format colorFormat = Format.Rgba8Unorm, uint sampleCount = 1, bool linear = false,
                                   uint maxVertices = 0, uint maxIndices = 0)
@@ -2720,6 +2744,7 @@ public sealed unsafe class GpuBuffer : IDisposable
 {
     readonly Gpu _gpu;
     nint _b;
+    internal bool Owned = true; // false = Block eines Heaps oder Rings
     public ulong Size { get; }
     internal GpuBuffer(Gpu gpu, nint b, ulong size) { _gpu = gpu; _b = b; Size = size; }
     internal nint Raw => _b != 0 ? _b : throw new ObjectDisposedException(nameof(GpuBuffer));
@@ -2784,8 +2809,7 @@ public sealed unsafe class GpuBuffer : IDisposable
     public void Dispose()
     {
         if (_b == 0) return;
-        _gpu.Settle();
-        _gpu.T->BufferDestroy(_b);
+        if (Owned) { _gpu.Settle(); _gpu.T->BufferDestroy(_b); }
         _b = 0;
     }
 }
@@ -3733,4 +3757,69 @@ public sealed unsafe class GpuGroupPool : IDisposable
     /// <summary>Gibt alle Gruppen des Pools frei; danach werfen sie ObjectDisposedException.</summary>
     public void Reset() { _gpu.Settle(); _gpu.T->GroupPoolReset(Raw); ++Generation; }
     public void Dispose() { if (_p == 0) return; _gpu.Settle(); _gpu.T->GroupPoolDestroy(_p); _p = 0; ++Generation; }
+}
+
+/* ── gfx.allocator ────────────────────────────────────────────────────── */
+
+[StructLayout(LayoutKind.Sequential)]
+public struct HeapStats { public uint Blocks, Allocations, PendingFrees; public ulong Reserved, Used, LargestFree; }
+
+/// <summary>Bereich (Puffer, Offset, Größe) aus einem Heap oder Ring; gilt bis Free bzw. bis der Allokator geht.</summary>
+public sealed unsafe class GpuRange
+{
+    internal N.GfxRange RawRange;
+    public GpuBuffer Buffer { get; }
+    public ulong Offset => RawRange.Offset;
+    public ulong Size => RawRange.Size;
+    internal GpuRange(GpuBuffer b, N.GfxRange r) { Buffer = b; RawRange = r; }
+    /// <summary>Schreibt in den Bereich (Usage CopyDst); höchstens Size Bytes.</summary>
+    public void Write(ReadOnlySpan<byte> data)
+    {
+        if ((ulong)data.Length > Size) throw new NhalException(Code.InvalidArgument, "gfx.allocator", "größer als der Bereich");
+        Buffer.Write(Offset, data);
+    }
+}
+
+public sealed unsafe class GpuHeap : IDisposable
+{
+    readonly Gpu _gpu;
+    readonly N.GfxAllocatorV1* _t;
+    nint _h;
+    internal GpuHeap(Gpu gpu, N.GfxAllocatorV1* t, nint h) { _gpu = gpu; _t = t; _h = h; }
+    nint Raw => _h != 0 ? _h : throw new ObjectDisposedException(nameof(GpuHeap));
+    /// <summary>align: Zweierpotenz 4..65536 (256 für Uniform-/Storage-Bindungen).</summary>
+    public GpuRange Alloc(ulong size, ulong align)
+    {
+        N.GfxRange r;
+        NhalException.Check(_t->HeapAlloc(Raw, size, align, &r));
+        return new GpuRange(new GpuBuffer(_gpu, r.Buffer, r.Offset + r.Size) { Owned = false }, r);
+    }
+    /// <summary>Sofort freigeben (die GPU darf den Bereich nicht mehr benutzen).</summary>
+    public void Free(GpuRange r) { var x = r.RawRange; _t->HeapFree(Raw, &x); }
+    /// <summary>Freigeben, sobald die GPU serial erreicht hat.</summary>
+    public void FreeAfter(GpuRange r, ulong serial) { var x = r.RawRange; _t->HeapFreeAfter(Raw, &x, serial); }
+    public HeapStats Stats { get { HeapStats s; _t->HeapStats(Raw, &s); return s; } }
+    public void Dispose() { if (_h == 0) return; _gpu.Settle(); _t->HeapDestroy(_h); _h = 0; }
+}
+
+public sealed unsafe class GpuRing : IDisposable
+{
+    readonly Gpu _gpu;
+    readonly N.GfxAllocatorV1* _t;
+    nint _r;
+    internal GpuRing(Gpu gpu, N.GfxAllocatorV1* t, nint r) { _gpu = gpu; _t = t; _r = r; }
+    nint Raw => _r != 0 ? _r : throw new ObjectDisposedException(nameof(GpuRing));
+    /// <summary>null = Ring voll (zu viele Frames in Flight oder zu klein).</summary>
+    public GpuRange? Alloc(ulong size, ulong align)
+    {
+        N.GfxRange r;
+        var s = _t->RingAlloc(Raw, size, align, &r);
+        if (s.Code == (int)Code.Busy) return null;
+        NhalException.Check(s);
+        return new GpuRange(new GpuBuffer(_gpu, r.Buffer, r.Offset + r.Size) { Owned = false }, r);
+    }
+    /// <summary>Schließt den Frame ab; serial = Nummer des Submit, das seine Daten nutzt.</summary>
+    public void EndFrame(ulong serial) => _t->RingEndFrame(Raw, serial);
+    public ulong Used => _t->RingUsed(Raw);
+    public void Dispose() { if (_r == 0) return; _gpu.Settle(); _t->RingDestroy(_r); _r = 0; }
 }

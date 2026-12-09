@@ -944,3 +944,30 @@ public struct GfxQuerySetDesc { public int Kind; public uint Count; }
 
 [StructLayout(LayoutKind.Sequential)]
 public struct GfxComputePassDesc { public nint TsSet; public uint TsBegin, TsEnd; public byte ManualBarriers; }
+
+// gfx.allocator v1
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxRange { public nint Buffer; public ulong Offset, Size; public uint Id; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxHeapDesc { public ulong BlockSize; public uint Usage, MaxBlocks; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxRingDesc { public ulong Size; public uint Usage; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxAllocatorV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<GfxDeviceV2*, GfxHeapDesc*, nint*, Status> HeapCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> HeapDestroy;
+    public delegate* unmanaged[Cdecl]<nint, ulong, ulong, GfxRange*, Status> HeapAlloc;
+    public delegate* unmanaged[Cdecl]<nint, GfxRange*, void> HeapFree;
+    public delegate* unmanaged[Cdecl]<nint, GfxRange*, ulong, void> HeapFreeAfter;
+    public delegate* unmanaged[Cdecl]<nint, Nhal.HeapStats*, void> HeapStats;
+    public delegate* unmanaged[Cdecl]<GfxDeviceV2*, GfxRingDesc*, nint*, Status> RingCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> RingDestroy;
+    public delegate* unmanaged[Cdecl]<nint, ulong, ulong, GfxRange*, Status> RingAlloc;
+    public delegate* unmanaged[Cdecl]<nint, ulong, void> RingEndFrame;
+    public delegate* unmanaged[Cdecl]<nint, ulong> RingUsed;
+}

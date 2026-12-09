@@ -31,7 +31,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
                              Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1),
-                             Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1)))
+                             Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1),
+                             Request.Want("gfx.allocator", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -900,6 +901,42 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 try { arb0.WriteMapped(0, new byte[4]); Check(false, "Mapping ohne HostVisible"); } catch (NhalException e) { Check(e.Code == Code.Unsupported, "Mapping ohne HostVisible abgelehnt"); }
                 using var cmpS = gpu.CreateSampler(new SamplerDesc { Linear = true, Compare = Compare.LessEqual });
                 Console.WriteLine("csharp_test: MRT, Schreibmaske, additiv, MSAA-Resolve, Scissor, Occlusion, Zeitstempel, Indirect, Drehsinn, Gruppen-Pool, Stencil, Mapping, Vergleichs-Sampler");
+            }
+            using (var heap = gpu.CreateHeap(BufferUsage.Storage | BufferUsage.CopyDst | BufferUsage.CopySrc, 4096))
+            {
+                if (heap is null) Console.WriteLine("csharp_test: gfx.allocator nicht aktiv");
+                else
+                {
+                    var ra = heap.Alloc(256, 256);
+                    var rbR = heap.Alloc(100, 4);
+                    Check(ra.Offset % 256 == 0 && (rbR.Offset >= ra.Offset + 256 || rbR.Offset + 100 <= ra.Offset), "Heap-Ausrichtung");
+                    ra.Write(Enumerable.Repeat((byte)7, 256).ToArray());
+                    rbR.Write(Enumerable.Repeat((byte)9, 100).ToArray());
+                    using var hrb = gpu.CreateBuffer(512, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                    ulong hs;
+                    using (var c = gpu.BeginCommands())
+                    {
+                        c.CopyBuffer(ra.Buffer, ra.Offset, hrb, 0, 256);
+                        c.CopyBuffer(rbR.Buffer, rbR.Offset, hrb, 256, 100);
+                        hs = c.Submit();
+                    }
+                    var hgot = hrb.Read(0, 356);
+                    Check(hgot.Take(256).All(v => v == 7) && hgot.Skip(256).All(v => v == 9), "Heap-Bereiche kopiert");
+                    Check(heap.Stats is { Blocks: 1, Allocations: 2 }, "Heap-Statistik");
+                    heap.Free(ra);
+                    heap.FreeAfter(rbR, hs + 1);
+                    Check(heap.Stats is { Allocations: 1, PendingFrees: 1 }, "free und free_after");
+                    using var ring = gpu.CreateRing(1024, BufferUsage.Uniform | BufferUsage.CopyDst | BufferUsage.CopySrc)!;
+                    var q1 = ring.Alloc(512, 256)!;
+                    Check(ring.Alloc(512, 256) is not null && ring.Alloc(256, 256) is null, "Ring voll");
+                    q1.Write(Enumerable.Repeat((byte)1, 16).ToArray());
+                    ulong rs;
+                    using (var c = gpu.BeginCommands()) { c.CopyBuffer(q1.Buffer, q1.Offset, hrb, 0, 16); rs = c.Submit(); }
+                    ring.EndFrame(rs);
+                    gpu.Wait(rs, ulong.MaxValue);
+                    Check(hrb.Read(0, 16).All(v => v == 1) && ring.Alloc(256, 256) is not null, "Ring nach end_frame frei");
+                    Console.WriteLine("csharp_test: gfx.allocator – Heap (Ausrichtung, schreiben, kopieren, free, free_after, Statistik), Ring pro Frame");
+                }
             }
             if (ctx.Windows is { } swins)
             {
