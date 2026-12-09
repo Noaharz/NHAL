@@ -971,3 +971,71 @@ public unsafe struct GfxAllocatorV1
     public delegate* unmanaged[Cdecl]<nint, ulong, void> RingEndFrame;
     public delegate* unmanaged[Cdecl]<nint, ulong> RingUsed;
 }
+
+// gfx.mesh_shader v1
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxMeshPipelineDesc
+{
+    public nint Shader;
+    public byte* ObjectEntry, MeshEntry, FragmentEntry;
+    public uint BindingCount;
+    public GfxBindingDesc* Bindings;
+    public nint Group0, Group1, Group2;
+    public uint ConstantsSize, ColorCount;
+    public GfxColorTarget Color0, Color1, Color2, Color3;
+    public int DepthFormat;
+    public byte DepthTest, DepthWrite;
+    public int DepthCompare, Cull, FrontFace;
+    public uint SampleCount;
+    public uint ObjectThreadsX, ObjectThreadsY, ObjectThreadsZ;
+    public uint MeshThreadsX, MeshThreadsY, MeshThreadsZ;
+    public uint PayloadBytes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxMeshShaderV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<GfxMeshPipelineDesc*, nint*, Status> PipelineCreate;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, void> Draw;
+}
+
+// gfx.raytracing v1
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxBlasDesc
+{
+    public nint Vertices;
+    public ulong VertexOffset;
+    public uint VertexStride, VertexCount;
+    public nint Indices;
+    public ulong IndexOffset;
+    public int IndexFormat;
+    public uint TriangleCount;
+    public byte Opaque, AllowUpdate;
+    public nint Aabbs;
+    public ulong AabbOffset;
+    public uint AabbStride, AabbCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxTlasDesc { public uint MaxInstances; public byte AllowUpdate; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxInstance { public nint Blas; public fixed float Transform[12]; public uint Mask; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxTlasBuild { public uint StructSize; public GfxInstance* Instances; public uint Count; public uint* InstanceIds; public byte Refit; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxRaytracingV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<GfxBlasDesc*, nint*, Status> BlasCreate;
+    public delegate* unmanaged[Cdecl]<GfxTlasDesc*, nint*, Status> TlasCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> AccelDestroy;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsBuildBlas;
+    public delegate* unmanaged[Cdecl]<nint, nint, GfxInstance*, uint, void> CommandsBuildTlas;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetTlas;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsRefitBlas;
+    public delegate* unmanaged[Cdecl]<nint, nint, GfxTlasBuild*, void> CommandsBuildTlasEx;
+}

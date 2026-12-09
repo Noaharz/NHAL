@@ -3203,6 +3203,8 @@ pub enum BindingKind {
     DepthTexture,
     /// Sampler mit Vergleich (`SamplerDesc::compare`)
     ComparisonSampler,
+    /// TLAS aus gfx.raytracing (`Raytracing::set_tlas*`)
+    AccelerationStructure,
 }
 
 impl BindingKind {
@@ -3216,6 +3218,7 @@ impl BindingKind {
             BindingKind::Sampler => 6,
             BindingKind::DepthTexture => 8,
             BindingKind::ComparisonSampler => 9,
+            BindingKind::AccelerationStructure => 7,
         }
     }
     fn desc(self, slot: u32, stages: u32) -> sys::nhal_gfx_binding_desc {
@@ -5552,5 +5555,317 @@ impl<'a> Gpu<'a> {
         let d = sys::nhal_gfx_ring_desc { size, usage };
         let mut raw = std::ptr::null_mut();
         Some(check(unsafe { (table.ring_create)(self.shared.table, &d, &mut raw) }).map(|_| GpuRing { shared: self.shared.clone(), table, raw }))
+    }
+}
+
+/// Shader-Stufen für Bindungen (`NHAL_GFX_STAGE_*`).
+pub mod stage {
+    pub const VERTEX: u32 = 1 << 0;
+    pub const FRAGMENT: u32 = 1 << 1;
+    pub const COMPUTE: u32 = 1 << 2;
+    /// nur mit gfx.mesh_shader
+    pub const OBJECT: u32 = 1 << 3;
+    /// nur mit gfx.mesh_shader
+    pub const MESH: u32 = 1 << 4;
+}
+
+/* ── gfx.mesh_shader ─────────────────────────────────────────────────────── */
+
+pub struct MeshShader;
+impl Feature for MeshShader {
+    const NAME: &'static str = "gfx.mesh_shader";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx_mesh_shader_v1;
+}
+
+/// Mesh-Pipeline: optional Object-(Task-)Stufe, Mesh-Stufe, Fragment.
+#[derive(Clone, Copy)]
+pub struct MeshPipelineDesc<'d> {
+    /// None = ohne Object-Stufe
+    pub object_entry: Option<&'d str>,
+    pub mesh_entry: &'d str,
+    pub fragment_entry: &'d str,
+    /// (Slot, Art, Stufen aus `stage`)
+    pub bindings: &'d [(u32, BindingKind, u32)],
+    pub groups: [Option<&'d GroupLayout<'d>>; 3],
+    pub constants_size: u32,
+    /// leer = ein Ziel Rgba8Unorm
+    pub colors: &'d [ColorTarget],
+    /// None oder Depth32Float
+    pub depth_format: Option<Format>,
+    pub depth_write: bool,
+    pub depth_compare: Compare,
+    pub cull: Cull,
+    pub front_face_cw: bool,
+    pub sample_count: u32,
+    pub object_threads: [u32; 3],
+    pub mesh_threads: [u32; 3],
+    /// Nutzlast von Object an Mesh, höchstens 16384
+    pub payload_bytes: u32,
+}
+
+impl Default for MeshPipelineDesc<'_> {
+    fn default() -> Self {
+        MeshPipelineDesc {
+            object_entry: None,
+            mesh_entry: "msh",
+            fragment_entry: "frag",
+            bindings: &[],
+            groups: [None, None, None],
+            constants_size: 0,
+            colors: &[],
+            depth_format: None,
+            depth_write: true,
+            depth_compare: Compare::Less,
+            cull: Cull::None,
+            front_face_cw: false,
+            sample_count: 1,
+            object_threads: [1, 1, 1],
+            mesh_threads: [1, 1, 1],
+            payload_bytes: 0,
+        }
+    }
+}
+
+/// Zugang zu gfx.mesh_shader; Pipelines sind normale `Pipeline`s (in einem Render-Pass setzen).
+pub struct GpuMesh<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_gfx_mesh_shader_v1,
+}
+
+impl<'a> GpuMesh<'a> {
+    pub fn pipeline(&self, shader: &Shader<'_>, d: &MeshPipelineDesc<'_>) -> Result<Pipeline<'a>, Error> {
+        if d.colors.len() > 4 {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(MeshShader::NAME.to_string()), reason: "höchstens 4 Farbziele".to_string() });
+        }
+        let b: Vec<sys::nhal_gfx_binding_desc> = d.bindings.iter().map(|(slot, k, st)| k.desc(*slot, *st)).collect();
+        let oe = d.object_entry.map(c_path).transpose()?;
+        let (me, fe) = (c_path(d.mesh_entry)?, c_path(d.fragment_entry)?);
+        let mut colors = [sys::nhal_gfx_color_target::default(); 4];
+        colors[0].format = Format::Rgba8Unorm as c_int;
+        for (i, c) in d.colors.iter().enumerate() {
+            colors[i] = sys::nhal_gfx_color_target { format: c.format as c_int, blend: c.blend as c_int, write_mask: c.write_mask };
+        }
+        let raw_desc = sys::nhal_gfx_mesh_pipeline_desc {
+            shader: shader.raw,
+            object_entry: oe.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            mesh_entry: me.as_ptr(),
+            fragment_entry: fe.as_ptr(),
+            binding_count: b.len() as u32,
+            bindings: b.as_ptr(),
+            groups: d.groups.map(|g| g.map_or(std::ptr::null(), |g| g.inner.raw.cast_const().cast())),
+            constants_size: d.constants_size,
+            color_count: d.colors.len().max(1) as u32,
+            colors,
+            depth_format: d.depth_format.map_or(0, |f| f as c_int),
+            depth_test: d.depth_format.is_some(),
+            depth_write: d.depth_format.is_some() && d.depth_write,
+            depth_compare: d.depth_compare as c_int,
+            cull: d.cull as c_int,
+            front_face: d.front_face_cw as c_int,
+            sample_count: d.sample_count,
+            object_threads: d.object_threads,
+            mesh_threads: d.mesh_threads,
+            payload_bytes: d.payload_bytes,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.pipeline_create)(&raw_desc, &mut raw) })?;
+        let layouts = d.groups.iter().flatten().map(|g| g.inner.clone()).collect();
+        Ok(Pipeline { shared: self.shared.clone(), raw, _layouts: layouts, _ctx: PhantomData })
+    }
+    /// Mit Object-Stufe: Object-Gruppen; ohne: Mesh-Gruppen. Mesh-Pipeline vorher setzen.
+    pub fn draw(&self, pass: &mut RenderPass<'_, '_>, x: u32, y: u32, z: u32) {
+        unsafe { (self.table.draw)(pass.raw, x, y, z) }
+    }
+}
+
+/* ── gfx.raytracing ──────────────────────────────────────────────────────── */
+
+pub struct Raytracing;
+impl Feature for Raytracing {
+    const NAME: &'static str = "gfx.raytracing";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx_raytracing_v1;
+}
+
+struct AccelInner {
+    shared: std::rc::Rc<GpuShared>,
+    table: *const sys::nhal_gfx_raytracing_v1,
+    raw: *mut sys::nhal_gfx_accel,
+}
+
+impl Drop for AccelInner {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { ((*self.table).accel_destroy)(self.raw) };
+    }
+}
+
+/// BLAS oder TLAS. Eine BLAS leiht ihre Puffer ('b); eine TLAS hält die BLAS ihres letzten Baus am Leben.
+pub struct Accel<'b> {
+    inner: std::rc::Rc<AccelInner>,
+    tlas: bool,
+    built_from: std::cell::RefCell<Vec<std::rc::Rc<AccelInner>>>,
+    _buffers: PhantomData<&'b ()>,
+}
+
+impl std::fmt::Debug for Accel<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.tlas { "Accel(TLAS)" } else { "Accel(BLAS)" })
+    }
+}
+
+/// Geometrie einer BLAS.
+pub enum BlasGeometry<'b> {
+    /// je Vertex drei f32 (x, y, z); indices None = je drei Vertices ein Dreieck
+    Triangles {
+        vertices: &'b Buffer<'b>,
+        vertex_offset: u64,
+        vertex_stride: u32,
+        vertex_count: u32,
+        /// (Puffer, Offset, uint32)
+        indices: Option<(&'b Buffer<'b>, u64, bool)>,
+        triangle_count: u32,
+    },
+    /// je Box sechs f32 (min x, y, z, max x, y, z); Usage VERTEX
+    Aabbs { buffer: &'b Buffer<'b>, offset: u64, stride: u32, count: u32 },
+}
+
+/// Instanz einer TLAS: BLAS, 3×4-Transformation zeilenweise, Maske (0 = 0xFF).
+#[derive(Clone, Copy)]
+pub struct Instance<'r> {
+    pub blas: &'r Accel<'r>,
+    pub transform: [f32; 12],
+    pub mask: u32,
+}
+
+impl Instance<'_> {
+    pub const IDENTITY: [f32; 12] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+}
+
+/// Zugang zu gfx.raytracing.
+pub struct GpuRaytracing<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_gfx_raytracing_v1,
+}
+
+impl<'a> GpuRaytracing<'a> {
+    fn accel<'b>(&self, raw: *mut sys::nhal_gfx_accel, tlas: bool) -> Accel<'b> {
+        Accel {
+            inner: std::rc::Rc::new(AccelInner { shared: self.shared.clone(), table: self.table, raw }),
+            tlas,
+            built_from: Default::default(),
+            _buffers: PhantomData,
+        }
+    }
+    fn has_ex(&self) -> Result<(), Error> {
+        if (self.table.struct_size as usize) < std::mem::size_of::<sys::nhal_gfx_raytracing_v1>() {
+            return Err(Error { code: Code::Unsupported, feature: Some(Raytracing::NAME.to_string()), reason: "Refit und eigene IDs fehlen in dieser Version".to_string() });
+        }
+        Ok(())
+    }
+    /// Legt eine BLAS an; ihr Inhalt kommt mit `build_blas`. opaque: keine Any-Hit-Prüfung.
+    pub fn blas<'b>(&self, geometry: &BlasGeometry<'b>, opaque: bool, allow_update: bool) -> Result<Accel<'b>, Error> {
+        let mut d = sys::nhal_gfx_blas_desc {
+            vertices: std::ptr::null_mut(),
+            vertex_offset: 0,
+            vertex_stride: 0,
+            vertex_count: 0,
+            indices: std::ptr::null_mut(),
+            index_offset: 0,
+            index_format: 0,
+            triangle_count: 0,
+            opaque,
+            allow_update,
+            aabbs: std::ptr::null_mut(),
+            aabb_offset: 0,
+            aabb_stride: 0,
+            aabb_count: 0,
+        };
+        match *geometry {
+            BlasGeometry::Triangles { vertices, vertex_offset, vertex_stride, vertex_count, indices, triangle_count } => {
+                d.vertices = vertices.raw;
+                d.vertex_offset = vertex_offset;
+                d.vertex_stride = vertex_stride;
+                d.vertex_count = vertex_count;
+                d.triangle_count = triangle_count;
+                if let Some((b, o, u32_)) = indices {
+                    d.indices = b.raw;
+                    d.index_offset = o;
+                    d.index_format = u32_ as c_int;
+                }
+            }
+            BlasGeometry::Aabbs { buffer, offset, stride, count } => {
+                d.aabbs = buffer.raw;
+                d.aabb_offset = offset;
+                d.aabb_stride = stride;
+                d.aabb_count = count;
+            }
+        }
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.blas_create)(&d, &mut raw) })?;
+        Ok(self.accel(raw, false))
+    }
+    /// TLAS für bis zu max_instances (1..65536) Instanzen.
+    pub fn tlas(&self, max_instances: u32, allow_update: bool) -> Result<Accel<'static>, Error> {
+        let d = sys::nhal_gfx_tlas_desc { max_instances, allow_update };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.tlas_create)(&d, &mut raw) })?;
+        Ok(self.accel(raw, true))
+    }
+    /// Baut die BLAS (außerhalb eines Passes; Fehler kommen beim Submit).
+    pub fn build_blas<'r>(&self, c: &mut Commands<'r>, blas: &'r Accel<'_>) {
+        unsafe { (self.table.commands_build_blas)(c.raw, blas.inner.raw) }
+    }
+    /// Liest die Vertices neu (nur mit allow_update, nach dem ersten Bau).
+    pub fn refit_blas<'r>(&self, c: &mut Commands<'r>, blas: &'r Accel<'_>) -> Result<(), Error> {
+        self.has_ex()?;
+        unsafe { (self.table.commands_refit_blas)(c.raw, blas.inner.raw) };
+        Ok(())
+    }
+    fn instances(tlas: &Accel<'_>, instances: &[Instance<'_>]) -> Vec<sys::nhal_gfx_instance> {
+        *tlas.built_from.borrow_mut() = instances.iter().map(|i| i.blas.inner.clone()).collect();
+        instances.iter().map(|i| sys::nhal_gfx_instance { blas: i.blas.inner.raw, transform: i.transform, mask: i.mask }).collect()
+    }
+    /// Baut die TLAS aus Instanzen; Instanz-ID = Position.
+    pub fn build_tlas<'r>(&self, c: &mut Commands<'r>, tlas: &'r Accel<'_>, instances: &[Instance<'_>]) {
+        let v = Self::instances(tlas, instances);
+        unsafe { (self.table.commands_build_tlas)(c.raw, tlas.inner.raw, v.as_ptr(), v.len() as u32) }
+    }
+    /// Wie `build_tlas`, mit eigenen IDs (je 0..0xFFFFFF) und/oder Refit (allow_update, gleiche Zahl und BLAS).
+    pub fn build_tlas_ex<'r>(&self, c: &mut Commands<'r>, tlas: &'r Accel<'_>, instances: &[Instance<'_>], ids: Option<&[u32]>, refit: bool) -> Result<(), Error> {
+        self.has_ex()?;
+        if ids.is_some_and(|i| i.len() != instances.len()) {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(Raytracing::NAME.to_string()), reason: "je Instanz eine ID".to_string() });
+        }
+        let v = Self::instances(tlas, instances);
+        let b = sys::nhal_gfx_tlas_build {
+            struct_size: std::mem::size_of::<sys::nhal_gfx_tlas_build>() as u32,
+            instances: v.as_ptr(),
+            count: v.len() as u32,
+            instance_ids: ids.map_or(std::ptr::null(), |i| i.as_ptr()),
+            refit,
+        };
+        unsafe { (self.table.commands_build_tlas_ex)(c.raw, tlas.inner.raw, &b) };
+        Ok(())
+    }
+    /// TLAS im Compute-Pass binden (Slot mit `BindingKind::AccelerationStructure`).
+    pub fn set_tlas<'r>(&self, pass: &mut ComputePass<'_, 'r>, slot: u32, tlas: &'r Accel<'_>) {
+        unsafe { (self.table.pass_set_tlas)(pass.raw, slot, tlas.inner.raw) }
+    }
+    /// TLAS im Render-Pass binden.
+    pub fn set_tlas_render<'r>(&self, pass: &mut RenderPass<'_, 'r>, slot: u32, tlas: &'r Accel<'_>) {
+        unsafe { (self.table.pass_set_tlas)(pass.raw, slot, tlas.inner.raw) }
+    }
+}
+
+impl<'a> Gpu<'a> {
+    /// gfx.mesh_shader, falls aktiv (die GPU muss Mesh-Shader können).
+    pub fn mesh(&self, ctx: &'a Context) -> Option<GpuMesh<'a>> {
+        ctx.table::<MeshShader>().map(|table| GpuMesh { shared: self.shared.clone(), table })
+    }
+    /// gfx.raytracing, falls aktiv (die GPU muss Raytracing können).
+    pub fn raytracing(&self, ctx: &'a Context) -> Option<GpuRaytracing<'a>> {
+        ctx.table::<Raytracing>().map(|table| GpuRaytracing { shared: self.shared.clone(), table })
     }
 }

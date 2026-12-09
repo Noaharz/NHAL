@@ -32,7 +32,9 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
                              Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1),
                              Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1),
-                             Request.Want("gfx.allocator", 1)))
+                             Request.Want("gfx.allocator", 1),
+                             Request.Want("gfx.mesh_shader", 1),
+                             Request.Want("gfx.raytracing", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -937,6 +939,85 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                     Check(hrb.Read(0, 16).All(v => v == 1) && ring.Alloc(256, 256) is not null, "Ring nach end_frame frei");
                     Console.WriteLine("csharp_test: gfx.allocator – Heap (Ausrichtung, schreiben, kopieren, free, free_after, Statistik), Ring pro Frame");
                 }
+            }
+            // gfx.mesh_shader wie in tests/features/mesh_test.c
+            if (gpu.Mesh is not { } mesh) Console.WriteLine($"csharp_test: keine Mesh-Shader – {ctx.Query("gfx.mesh_shader")?.Reason ?? "nicht verfügbar"}");
+            else
+            {
+                using var msh = gpu.CreateShader(new ShaderSource { Msl = "#include <metal_stdlib>\nusing namespace metal;\nstruct Payload { float4 color; };\nstruct VOut { float4 pos [[position]]; };\nstruct POut { float4 color; };\nusing Mesh = metal::mesh<VOut, POut, 4, 2, topology::triangle>;\nconstant float2 kPos[4] = { float2(-1, -1), float2(0, -1), float2(0, 1), float2(-1, 1) };\nconstant ushort kIdx[6] = { 0, 1, 2, 0, 2, 3 };\n[[object]] void obj(object_data Payload& payload [[payload]], mesh_grid_properties grid,\n                    constant float4& color [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {\n    if (tid == 0) { payload.color = color; grid.set_threadgroups_per_grid(uint3(1, 1, 1)); }\n}\n[[mesh]] void msh(Mesh m, const object_data Payload& payload [[payload]],\n                  uint tid [[thread_index_in_threadgroup]]) {\n    if (tid < 4) { VOut v; v.pos = float4(kPos[tid], 0.0, 1.0); m.set_vertex(tid, v); }\n    if (tid < 6) m.set_index(tid, kIdx[tid]);\n    if (tid < 2) { POut p; p.color = payload.color; m.set_primitive(tid, p); }\n    if (tid == 0) m.set_primitive_count(2);\n}\nstruct FIn { VOut v; POut p; };\nfragment float4 frag(FIn in [[stage_in]]) { return in.p.color; }\n", Hlsl = "struct Payload { float4 color; };\n#ifdef NHAL_ENTRY_obj\ncbuffer U : register(b0) { float4 color; };\ngroupshared Payload payload;\n[numthreads(NHAL_WORKGROUP_SIZE)] void obj(uint t : SV_GroupIndex) {\n    if (t == 0) payload.color = color;\n    DispatchMesh(1, 1, 1, payload);\n}\n#endif\n#ifdef NHAL_ENTRY_msh\nstruct VOut { float4 pos : SV_Position; };\nstruct POut { float4 color : COLOR0; };\nstatic const float2 kPos[4] = { float2(-1, -1), float2(0, -1), float2(0, 1), float2(-1, 1) };\n[outputtopology(\"triangle\")] [numthreads(NHAL_WORKGROUP_SIZE)]\nvoid msh(uint t : SV_GroupIndex, in payload Payload p, out vertices VOut v[4], out indices uint3 tri[2],\n         out primitives POut prim[2]) {\n    SetMeshOutputCounts(4, 2);\n    if (t < 4) v[t].pos = float4(kPos[t], 0.0, 1.0);\n    if (t < 2) { tri[t] = t == 0 ? uint3(0, 1, 2) : uint3(0, 2, 3); prim[t].color = p.color; }\n}\n#endif\n#ifdef NHAL_ENTRY_frag\nfloat4 frag(float4 pos : SV_Position, float4 color : COLOR0) : SV_Target { return color; }\n#endif\n", Glsl = "#ifdef NHAL_STAGE_FRAGMENT\n#extension GL_EXT_mesh_shader : require\n#endif\nstruct Payload { vec4 color; };\n#ifdef NHAL_ENTRY_obj\nlayout(set = 0, binding = 0) uniform U { vec4 color; } u;\ntaskPayloadSharedEXT Payload payload;\nvoid obj() { if (gl_LocalInvocationIndex == 0u) payload.color = u.color; EmitMeshTasksEXT(1u, 1u, 1u); }\n#endif\n#ifdef NHAL_ENTRY_msh\nlayout(max_vertices = 4, max_primitives = 2, triangles) out;\ntaskPayloadSharedEXT Payload payload;\nlayout(location = 0) perprimitiveEXT out vec4 pcolor[];\nconst vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 1.0));\nvoid msh() {\n    uint t = gl_LocalInvocationIndex;\n    SetMeshOutputsEXT(4u, 2u);\n    if (t < 4u) gl_MeshVerticesEXT[t].gl_Position = vec4(kPos[t], 0.0, 1.0);\n    if (t < 2u) {\n        gl_PrimitiveTriangleIndicesEXT[t] = t == 0u ? uvec3(0u, 1u, 2u) : uvec3(0u, 2u, 3u);\n        pcolor[t] = payload.color;\n    }\n}\n#endif\n#ifdef NHAL_ENTRY_frag\nlayout(location = 0) perprimitiveEXT in vec4 pcolor;\nlayout(location = 0) out vec4 o;\nvoid frag() { o = pcolor; }\n#endif\n" });
+                var mdesc = new MeshPipelineDesc
+                {
+                    ObjectEntry = "obj", Bindings = new[] { (0u, BindingKind.UniformBuffer, ShaderStage.Object) },
+                    Cull = Cull.Back, MeshThreads = (6, 1, 1), PayloadBytes = 16,
+                };
+                using var mpipe = mesh.CreatePipeline(msh, mdesc);
+                try { mesh.CreatePipeline(msh, mdesc with { MeshThreads = (0, 1, 1) }).Dispose(); Check(false, "Mesh-Threads 0"); }
+                catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Mesh-Threads 0 abgelehnt"); }
+                using var mtarget = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                var mgreen = new float[64]; mgreen[1] = 1; mgreen[3] = 1;
+                using var mub = gpu.CreateBuffer(mgreen, BufferUsage.Uniform);
+                using var mrb = gpu.CreateBuffer(256 * 64, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(mtarget, (0, 0, 0, 1))) { p.SetPipeline(mpipe); p.SetBuffer(0, mub, 0, 16); p.Draw(3); }
+                    try { c.Submit(); Check(false, "Draw mit Mesh-Pipeline"); } catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Draw mit Mesh-Pipeline abgelehnt"); }
+                }
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(mtarget, (0, 0, 0, 1))) { p.SetPipeline(mpipe); p.SetBuffer(0, mub, 0, 16); mesh.Draw(p, 1); }
+                    c.CopyTextureToBuffer(mtarget, mrb, 0, 256);
+                    c.Submit();
+                }
+                var mpx = mrb.Read(0, 256 * 64);
+                Check(mpx.Skip(32 * 256 + 8 * 4).Take(4).SequenceEqual(new byte[] { 0, 255, 0, 255 }) &&
+                      mpx.Skip(32 * 256 + 56 * 4).Take(4).SequenceEqual(new byte[] { 0, 0, 0, 255 }), "Mesh-Pixel");
+                Console.WriteLine("csharp_test: gfx.mesh_shader – Object → Mesh → Fragment, Draw ohne Mesh-Weg abgelehnt");
+            }
+            // gfx.raytracing wie in tests/features/raytracing_test.c
+            var rinfo = gpu.Info;
+            if (gpu.Raytracing is not { } rt) Console.WriteLine($"csharp_test: kein Raytracing – {ctx.Query("gfx.raytracing")?.Reason ?? "nicht verfügbar"}");
+            else if (rinfo.Backend == "vulkan" && rinfo.DeviceName.Contains("llvmpipe")) Console.WriteLine("csharp_test: Raytracing auf lavapipe übersprungen (Treiberfehler beim BLAS-Bau, wie im C-Test)");
+            else
+            {
+                var rtri = new float[] { -0.4f, -0.4f, 0, 0.4f, -0.4f, 0, 0, 0.4f, 0 };
+                using var rverts = gpu.CreateBuffer(rtri, BufferUsage.Vertex | BufferUsage.CopyDst);
+                using var rout = gpu.CreateBuffer(32 * 32 * 4, BufferUsage.Storage | BufferUsage.CopySrc);
+                try { rt.CreateBlas(rout, 3, 1).Dispose(); Check(false, "BLAS ohne Usage Vertex"); } catch (NhalException) { }
+                try { rt.CreateTlas(70000).Dispose(); Check(false, "TLAS zu groß"); } catch (NhalException) { }
+                using var blas = rt.CreateBlas(rverts, 3, 1, allowUpdate: true);
+                using var tlas = rt.CreateTlas(4, allowUpdate: true);
+                using var rsh = gpu.CreateShader(new ShaderSource { Msl = "#include <metal_stdlib>\nusing namespace metal;\nusing namespace raytracing;\nkernel void trace(instance_acceleration_structure as [[buffer(0)]], device uint* out [[buffer(1)]],\n                  uint2 id [[thread_position_in_grid]]) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id) + 0.5) / 16.0 - 1.0;\n    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n    intersector<triangle_data, instancing> isect;\n    intersection_result<triangle_data, instancing> res = isect.intersect(r, as);\n    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ?\n        (res.instance_id + 1) | ((res.user_instance_id + 1) << 8) : 0;\n}\nkernel void trace_aabb(instance_acceleration_structure as [[buffer(0)]], device uint* out [[buffer(1)]],\n                       uint2 id [[thread_position_in_grid]]) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id) + 0.5) / 16.0 - 1.0;\n    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n    intersection_query<instancing> q(r, as);\n    while (q.next()) {\n        if (q.get_candidate_intersection_type() != intersection_type::bounding_box) continue;\n        float3 o = q.get_candidate_ray_origin(), d = q.get_candidate_ray_direction();\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= 0.0) q.commit_bounding_box_intersection(t);\n    }\n    out[id.y * 32 + id.x] = q.get_committed_intersection_type() == intersection_type::bounding_box ?\n        (q.get_committed_instance_id() + 1) | ((q.get_committed_user_instance_id() + 1) << 8) : 0;\n}\n", Hlsl = "RaytracingAccelerationStructure as : register(t0);\nRWStructuredBuffer<uint> outv : register(u1);\n[numthreads(NHAL_WORKGROUP_SIZE)] void trace(uint3 id : SV_DispatchThreadID) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;\n    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n    q.Proceed();\n    uint res = 0;\n    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)\n        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n    outv[id.y * 32 + id.x] = res;\n}\n[numthreads(NHAL_WORKGROUP_SIZE)] void trace_aabb(uint3 id : SV_DispatchThreadID) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n    RayQuery<RAY_FLAG_NONE> q;\n    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n    while (q.Proceed()) {\n        if (q.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE) continue;\n        float3 o = q.CandidateObjectRayOrigin(), d = q.CandidateObjectRayDirection();\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= q.RayTMin() && t <= q.CommittedRayT()) q.CommitProceduralPrimitiveHit(t);\n    }\n    uint res = 0;\n    if (q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT)\n        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n    outv[id.y * 32 + id.x] = res;\n}\n", Glsl = "#extension GL_EXT_ray_query : require\nlayout(set = 0, binding = 0) uniform accelerationStructureEXT as;\nlayout(set = 0, binding = 1) buffer O { uint outv[]; };\nvoid trace() {\n    uvec2 id = gl_GlobalInvocationID.xy;\n    if (id.x >= 32u || id.y >= 32u) return;\n    vec2 p = (vec2(id) + 0.5) / 16.0 - 1.0;\n    rayQueryEXT rq;\n    rayQueryInitializeEXT(rq, as, gl_RayFlagsOpaqueEXT, 0xFFu, vec3(p.x, -p.y, 1.0), 0.0, vec3(0.0, 0.0, -1.0), 10.0);\n    while (rayQueryProceedEXT(rq)) {}\n    uint r = 0u;\n    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT)\n        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n    outv[id.y * 32u + id.x] = r;\n}\nvoid trace_aabb() {\n    uvec2 id = gl_GlobalInvocationID.xy;\n    if (id.x >= 32u || id.y >= 32u) return;\n    vec2 p = (vec2(id) + 0.5) / 16.0 - 1.0;\n    rayQueryEXT rq;\n    rayQueryInitializeEXT(rq, as, gl_RayFlagsNoneEXT, 0xFFu, vec3(p.x, -p.y, 1.0), 0.0, vec3(0.0, 0.0, -1.0), 10.0);\n    while (rayQueryProceedEXT(rq)) {\n        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionAABBEXT) continue;\n        vec3 o = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);\n        vec3 d = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= 0.0) rayQueryGenerateIntersectionEXT(rq, t);\n    }\n    uint r = 0u;\n    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionGeneratedEXT)\n        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n    outv[id.y * 32u + id.x] = r;\n}\n" });
+                using var rpipe = gpu.CreateComputePipeline(rsh, "trace", new[] { (0u, BindingKind.AccelerationStructure), (1u, BindingKind.StorageBuffer) }, 0, 8, 8);
+                uint[] Trace(GpuCommands c)
+                {
+                    using (var p = c.BeginComputePass()) { p.SetPipeline(rpipe); rt.SetTlas(p, 0, tlas); p.SetBuffer(1, rout); p.Dispatch(4, 4, 1); }
+                    c.Submit();
+                    return MemoryMarshal.Cast<byte, uint>(rout.Read(0, 32 * 32 * 4)).ToArray();
+                }
+                uint Hit(uint index, uint id) => (index + 1) | ((id + 1) << 8);
+                var left = new AccelInstance(blas, AccelInstance.Translation(-0.5f, 0, 0));
+                var right = new AccelInstance(blas, AccelInstance.Translation(0.5f, 0, 0));
+                using (var c = gpu.BeginCommands())
+                {
+                    rt.BuildTlas(c, tlas, new[] { left });
+                    try { c.Submit(); Check(false, "TLAS vor BLAS"); } catch (NhalException) { }
+                }
+                uint[] rv;
+                using (var c = gpu.BeginCommands()) { rt.BuildBlas(c, blas); rt.BuildTlas(c, tlas, new[] { left, right }); rv = Trace(c); }
+                Check(rv[19 * 32 + 8] == Hit(0, 0) && rv[19 * 32 + 23] == Hit(1, 1) && rv[0] == 0, "Ray Queries");
+                int nl = rv.Count(x => x == Hit(0, 0)), nr = rv.Count(x => x == Hit(1, 1));
+                Check(nl > 0 && nl == nr, "links und rechts gleich viele Treffer");
+                var ids = new uint[] { 7, 9 };
+                using (var c = gpu.BeginCommands()) { rt.BuildTlas(c, tlas, new[] { left, right }, ids); rv = Trace(c); }
+                Check(rv[19 * 32 + 8] == Hit(0, 7) && rv[19 * 32 + 23] == Hit(1, 9), "eigene IDs");
+                var swappedI = new[] { left with { Transform = AccelInstance.Translation(0.5f, 0, 0) }, right with { Transform = AccelInstance.Translation(-0.5f, 0, 0) } };
+                using (var c = gpu.BeginCommands()) { rt.BuildTlas(c, tlas, swappedI, ids, refit: true); rv = Trace(c); }
+                Check(rv[19 * 32 + 8] == Hit(1, 9) && rv[19 * 32 + 23] == Hit(0, 7), "TLAS-Refit tauscht");
+                for (int k = 1; k < 9; k += 3) rtri[k] += 0.6f;
+                rverts.Write(0, MemoryMarshal.AsBytes<float>(rtri));
+                using (var c = gpu.BeginCommands()) { rt.RefitBlas(c, blas); rt.BuildTlas(c, tlas, swappedI, ids, refit: true); rv = Trace(c); }
+                Check(rv[19 * 32 + 8] == 0 && rv[7 * 32 + 8] == Hit(1, 9) && rv[7 * 32 + 23] == Hit(0, 7), "BLAS-Refit verschiebt");
+                Console.WriteLine($"csharp_test: gfx.raytracing – BLAS, TLAS, Ray Queries (links {nl}, rechts {nr} Pixel), eigene IDs, TLAS- und BLAS-Refit");
             }
             if (ctx.Windows is { } swins)
             {

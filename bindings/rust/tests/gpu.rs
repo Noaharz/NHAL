@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{window_flags, GfxAllocator, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{window_flags, GfxAllocator, MeshShader, Raytracing, BlasGeometry, Instance, MeshPipelineDesc, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -29,6 +29,8 @@ fn main() {
         Request::optional::<UiBasic>(),
         Request::optional::<WindowBasic>(),
         Request::optional::<GfxAllocator>(),
+        Request::optional::<MeshShader>(),
+        Request::optional::<Raytracing>(),
     ]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
@@ -94,6 +96,8 @@ fn main() {
     groups_fences_mips(&gpu);
     advanced(&gpu);
     allocator(&ctx, &gpu);
+    mesh(&ctx, &gpu);
+    raytracing(&ctx, &gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -881,4 +885,147 @@ fn allocator(ctx: &Context, gpu: &nhal::Gpu<'_>) {
     assert_eq!(rb.read(0, 16).unwrap(), [1u8; 16]);
     assert!(ring.alloc(256, 256).is_ok(), "nach end_frame und Abschluss wieder frei");
     println!("gpu: gfx.allocator – Heap (Ausrichtung, schreiben, kopieren, free, free_after, Statistik), Ring pro Frame");
+}
+
+/* Shader aus tests/features/mesh_test.c und raytracing_test.c. */
+const M_MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\nstruct Payload { float4 color; };\nstruct VOut { float4 pos [[position]]; };\nstruct POut { float4 color; };\nusing Mesh = metal::mesh<VOut, POut, 4, 2, topology::triangle>;\nconstant float2 kPos[4] = { float2(-1, -1), float2(0, -1), float2(0, 1), float2(-1, 1) };\nconstant ushort kIdx[6] = { 0, 1, 2, 0, 2, 3 };\n[[object]] void obj(object_data Payload& payload [[payload]], mesh_grid_properties grid,\n                    constant float4& color [[buffer(0)]], uint tid [[thread_index_in_threadgroup]]) {\n    if (tid == 0) { payload.color = color; grid.set_threadgroups_per_grid(uint3(1, 1, 1)); }\n}\n[[mesh]] void msh(Mesh m, const object_data Payload& payload [[payload]],\n                  uint tid [[thread_index_in_threadgroup]]) {\n    if (tid < 4) { VOut v; v.pos = float4(kPos[tid], 0.0, 1.0); m.set_vertex(tid, v); }\n    if (tid < 6) m.set_index(tid, kIdx[tid]);\n    if (tid < 2) { POut p; p.color = payload.color; m.set_primitive(tid, p); }\n    if (tid == 0) m.set_primitive_count(2);\n}\nstruct FIn { VOut v; POut p; };\nfragment float4 frag(FIn in [[stage_in]]) { return in.p.color; }\n";
+const M_HLSL: &str = "struct Payload { float4 color; };\n#ifdef NHAL_ENTRY_obj\ncbuffer U : register(b0) { float4 color; };\ngroupshared Payload payload;\n[numthreads(NHAL_WORKGROUP_SIZE)] void obj(uint t : SV_GroupIndex) {\n    if (t == 0) payload.color = color;\n    DispatchMesh(1, 1, 1, payload);\n}\n#endif\n#ifdef NHAL_ENTRY_msh\nstruct VOut { float4 pos : SV_Position; };\nstruct POut { float4 color : COLOR0; };\nstatic const float2 kPos[4] = { float2(-1, -1), float2(0, -1), float2(0, 1), float2(-1, 1) };\n[outputtopology(\"triangle\")] [numthreads(NHAL_WORKGROUP_SIZE)]\nvoid msh(uint t : SV_GroupIndex, in payload Payload p, out vertices VOut v[4], out indices uint3 tri[2],\n         out primitives POut prim[2]) {\n    SetMeshOutputCounts(4, 2);\n    if (t < 4) v[t].pos = float4(kPos[t], 0.0, 1.0);\n    if (t < 2) { tri[t] = t == 0 ? uint3(0, 1, 2) : uint3(0, 2, 3); prim[t].color = p.color; }\n}\n#endif\n#ifdef NHAL_ENTRY_frag\nfloat4 frag(float4 pos : SV_Position, float4 color : COLOR0) : SV_Target { return color; }\n#endif\n";
+const M_GLSL: &str = "#ifdef NHAL_STAGE_FRAGMENT\n#extension GL_EXT_mesh_shader : require\n#endif\nstruct Payload { vec4 color; };\n#ifdef NHAL_ENTRY_obj\nlayout(set = 0, binding = 0) uniform U { vec4 color; } u;\ntaskPayloadSharedEXT Payload payload;\nvoid obj() { if (gl_LocalInvocationIndex == 0u) payload.color = u.color; EmitMeshTasksEXT(1u, 1u, 1u); }\n#endif\n#ifdef NHAL_ENTRY_msh\nlayout(max_vertices = 4, max_primitives = 2, triangles) out;\ntaskPayloadSharedEXT Payload payload;\nlayout(location = 0) perprimitiveEXT out vec4 pcolor[];\nconst vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 1.0));\nvoid msh() {\n    uint t = gl_LocalInvocationIndex;\n    SetMeshOutputsEXT(4u, 2u);\n    if (t < 4u) gl_MeshVerticesEXT[t].gl_Position = vec4(kPos[t], 0.0, 1.0);\n    if (t < 2u) {\n        gl_PrimitiveTriangleIndicesEXT[t] = t == 0u ? uvec3(0u, 1u, 2u) : uvec3(0u, 2u, 3u);\n        pcolor[t] = payload.color;\n    }\n}\n#endif\n#ifdef NHAL_ENTRY_frag\nlayout(location = 0) perprimitiveEXT in vec4 pcolor;\nlayout(location = 0) out vec4 o;\nvoid frag() { o = pcolor; }\n#endif\n";
+const RT_MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\nusing namespace raytracing;\nkernel void trace(instance_acceleration_structure as [[buffer(0)]], device uint* out [[buffer(1)]],\n                  uint2 id [[thread_position_in_grid]]) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id) + 0.5) / 16.0 - 1.0;\n    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n    intersector<triangle_data, instancing> isect;\n    intersection_result<triangle_data, instancing> res = isect.intersect(r, as);\n    out[id.y * 32 + id.x] = res.type == intersection_type::triangle ?\n        (res.instance_id + 1) | ((res.user_instance_id + 1) << 8) : 0;\n}\nkernel void trace_aabb(instance_acceleration_structure as [[buffer(0)]], device uint* out [[buffer(1)]],\n                       uint2 id [[thread_position_in_grid]]) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id) + 0.5) / 16.0 - 1.0;\n    ray r(float3(p.x, -p.y, 1.0), float3(0.0, 0.0, -1.0), 0.0, 10.0);\n    intersection_query<instancing> q(r, as);\n    while (q.next()) {\n        if (q.get_candidate_intersection_type() != intersection_type::bounding_box) continue;\n        float3 o = q.get_candidate_ray_origin(), d = q.get_candidate_ray_direction();\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= 0.0) q.commit_bounding_box_intersection(t);\n    }\n    out[id.y * 32 + id.x] = q.get_committed_intersection_type() == intersection_type::bounding_box ?\n        (q.get_committed_instance_id() + 1) | ((q.get_committed_user_instance_id() + 1) << 8) : 0;\n}\n";
+const RT_HLSL: &str = "RaytracingAccelerationStructure as : register(t0);\nRWStructuredBuffer<uint> outv : register(u1);\n[numthreads(NHAL_WORKGROUP_SIZE)] void trace(uint3 id : SV_DispatchThreadID) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;\n    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n    q.Proceed();\n    uint res = 0;\n    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)\n        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n    outv[id.y * 32 + id.x] = res;\n}\n[numthreads(NHAL_WORKGROUP_SIZE)] void trace_aabb(uint3 id : SV_DispatchThreadID) {\n    if (id.x >= 32 || id.y >= 32) return;\n    float2 p = (float2(id.xy) + 0.5) / 16.0 - 1.0;\n    RayDesc r; r.Origin = float3(p.x, -p.y, 1.0); r.Direction = float3(0.0, 0.0, -1.0); r.TMin = 0.0; r.TMax = 10.0;\n    RayQuery<RAY_FLAG_NONE> q;\n    q.TraceRayInline(as, RAY_FLAG_NONE, 0xFF, r);\n    while (q.Proceed()) {\n        if (q.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE) continue;\n        float3 o = q.CandidateObjectRayOrigin(), d = q.CandidateObjectRayDirection();\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= q.RayTMin() && t <= q.CommittedRayT()) q.CommitProceduralPrimitiveHit(t);\n    }\n    uint res = 0;\n    if (q.CommittedStatus() == COMMITTED_PROCEDURAL_PRIMITIVE_HIT)\n        res = (q.CommittedInstanceIndex() + 1) | ((q.CommittedInstanceID() + 1) << 8);\n    outv[id.y * 32 + id.x] = res;\n}\n";
+const RT_GLSL: &str = "#extension GL_EXT_ray_query : require\nlayout(set = 0, binding = 0) uniform accelerationStructureEXT as;\nlayout(set = 0, binding = 1) buffer O { uint outv[]; };\nvoid trace() {\n    uvec2 id = gl_GlobalInvocationID.xy;\n    if (id.x >= 32u || id.y >= 32u) return;\n    vec2 p = (vec2(id) + 0.5) / 16.0 - 1.0;\n    rayQueryEXT rq;\n    rayQueryInitializeEXT(rq, as, gl_RayFlagsOpaqueEXT, 0xFFu, vec3(p.x, -p.y, 1.0), 0.0, vec3(0.0, 0.0, -1.0), 10.0);\n    while (rayQueryProceedEXT(rq)) {}\n    uint r = 0u;\n    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT)\n        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n    outv[id.y * 32u + id.x] = r;\n}\nvoid trace_aabb() {\n    uvec2 id = gl_GlobalInvocationID.xy;\n    if (id.x >= 32u || id.y >= 32u) return;\n    vec2 p = (vec2(id) + 0.5) / 16.0 - 1.0;\n    rayQueryEXT rq;\n    rayQueryInitializeEXT(rq, as, gl_RayFlagsNoneEXT, 0xFFu, vec3(p.x, -p.y, 1.0), 0.0, vec3(0.0, 0.0, -1.0), 10.0);\n    while (rayQueryProceedEXT(rq)) {\n        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionAABBEXT) continue;\n        vec3 o = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);\n        vec3 d = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);\n        float a = dot(d, d), b = dot(o, d), c = dot(o, o) - 0.09, disc = b * b - a * c;\n        if (disc < 0.0) continue;\n        float t = (-b - sqrt(disc)) / a;\n        if (t >= 0.0) rayQueryGenerateIntersectionEXT(rq, t);\n    }\n    uint r = 0u;\n    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionGeneratedEXT)\n        r = (uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)) + 1u) |\n            ((uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)) + 1u) << 8);\n    outv[id.y * 32u + id.x] = r;\n}\n";
+
+fn feature_reason(ctx: &Context, name: &str) -> String {
+    ctx.query(name).and_then(|i| i.reason).unwrap_or_else(|| "nicht verfügbar".to_string())
+}
+
+/// gfx.mesh_shader: Object → Mesh → Fragment, Rechteck aus zwei Dreiecken in der linken Hälfte.
+fn mesh(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    let Some(m) = gpu.mesh(ctx) else {
+        println!("gpu: keine Mesh-Shader – {}", feature_reason(ctx, "gfx.mesh_shader"));
+        return;
+    };
+    let sh = gpu.shader(&ShaderSource { msl: Some(M_MSL.into()), hlsl: Some(M_HLSL.into()), glsl: Some(M_GLSL.into()), wgsl: None, spirv: None }).unwrap();
+    let desc = MeshPipelineDesc {
+        object_entry: Some("obj"),
+        mesh_entry: "msh",
+        fragment_entry: "frag",
+        bindings: &[(0, BindingKind::UniformBuffer, nhal::stage::OBJECT)],
+        cull: Cull::Back,
+        mesh_threads: [6, 1, 1],
+        payload_bytes: 16,
+        ..Default::default()
+    };
+    let pipe = m.pipeline(&sh, &desc).unwrap();
+    assert_eq!(m.pipeline(&sh, &MeshPipelineDesc { mesh_threads: [0, 1, 1], ..desc }).err().map(|e| e.code), Some(nhal::Code::InvalidArgument));
+    let target = gpu.texture(64, 64, Format::Rgba8Unorm, texture_usage::RENDER_TARGET | texture_usage::COPY_SRC).unwrap();
+    let mut green = vec![0f32; 64];
+    green[1] = 1.0;
+    green[3] = 1.0;
+    let uniform = gpu.buffer_f32(&green, buffer_usage::UNIFORM).unwrap();
+    let rb = gpu.buffer(256 * 64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    {
+        let mut c = gpu.commands().unwrap();
+        {
+            let mut p = c.render_pass(&target, None, Some([0., 0., 0., 1.])).unwrap();
+            p.set_pipeline(&pipe);
+            p.set_buffer(0, &uniform, 0, 16);
+            p.draw(3, 1, 0, 0); /* Mesh-Pipeline mit normalem Draw */
+        }
+        assert_eq!(c.submit().err().map(|e| e.code), Some(nhal::Code::InvalidArgument));
+    }
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&target, None, Some([0., 0., 0., 1.])).unwrap();
+        p.set_pipeline(&pipe);
+        p.set_buffer(0, &uniform, 0, 16);
+        m.draw(&mut p, 1, 1, 1);
+    }
+    c.copy_texture_to_buffer(&target, &rb, 0, 256);
+    c.submit().unwrap();
+    let px = rb.read(0, 256 * 64).unwrap();
+    let at = |x: usize, y: usize| &px[y * 256 + x * 4..y * 256 + x * 4 + 4];
+    assert_eq!(at(8, 32), [0, 255, 0, 255]);
+    assert_eq!(at(56, 32), [0, 0, 0, 255]);
+    println!("gpu: gfx.mesh_shader – Object → Mesh → Fragment, Draw ohne Mesh-Weg abgelehnt");
+}
+
+/// gfx.raytracing: zwei Instanzen eines Dreiecks, Ray Queries im Compute-Shader, eigene IDs, Refit.
+fn raytracing(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    let Some(r) = gpu.raytracing(ctx) else {
+        println!("gpu: kein Raytracing – {}", feature_reason(ctx, "gfx.raytracing"));
+        return;
+    };
+    let info = gpu.info();
+    if info.backend == "vulkan" && info.device_name.contains("llvmpipe") {
+        println!("gpu: Raytracing auf lavapipe übersprungen (Treiberfehler beim BLAS-Bau, wie im C-Test)");
+        return;
+    }
+    const S: usize = 32;
+    let mut tri = [-0.4f32, -0.4, 0.0, 0.4, -0.4, 0.0, 0.0, 0.4, 0.0];
+    let verts = gpu.buffer_f32(&tri, buffer_usage::VERTEX | buffer_usage::COPY_DST).unwrap();
+    let out = gpu.buffer((S * S * 4) as u64, buffer_usage::STORAGE | buffer_usage::COPY_SRC, None).unwrap();
+    let geo = BlasGeometry::Triangles { vertices: &verts, vertex_offset: 0, vertex_stride: 12, vertex_count: 3, indices: None, triangle_count: 1 };
+    let bad = BlasGeometry::Triangles { vertices: &out, vertex_offset: 0, vertex_stride: 12, vertex_count: 3, indices: None, triangle_count: 1 };
+    assert!(r.blas(&bad, true, false).is_err(), "Usage VERTEX fehlt");
+    assert!(r.tlas(70000, false).is_err());
+    let blas = r.blas(&geo, true, true).unwrap();
+    let tlas = r.tlas(4, true).unwrap();
+    let sh = gpu.shader(&ShaderSource { msl: Some(RT_MSL.into()), hlsl: Some(RT_HLSL.into()), glsl: Some(RT_GLSL.into()), wgsl: None, spirv: None }).unwrap();
+    let pipe = gpu.compute_pipeline(&sh, "trace", &[(0, BindingKind::AccelerationStructure), (1, BindingKind::StorageBuffer)], 0, [8, 8, 1]).unwrap();
+    let place = |x: f32| {
+        let mut t = Instance::IDENTITY;
+        t[3] = x;
+        t
+    };
+    let hit = |index: u32, id: u32| (index + 1) | ((id + 1) << 8);
+    let at = |v: &[u32], x: usize, y: usize| v[y * S + x];
+
+    /* TLAS vor der BLAS: Fehler beim Submit. */
+    {
+        let mut c = gpu.commands().unwrap();
+        r.build_tlas(&mut c, &tlas, &[Instance { blas: &blas, transform: place(-0.5), mask: 0 }]);
+        assert!(c.submit().is_err());
+    }
+    let mut c = gpu.commands().unwrap();
+    r.build_blas(&mut c, &blas);
+    r.build_tlas(&mut c, &tlas, &[Instance { blas: &blas, transform: place(-0.5), mask: 0 }, Instance { blas: &blas, transform: place(0.5), mask: 0 }]);
+    let v = trace(&r, c, &pipe, &tlas, &out);
+    assert!(at(&v, 8, 19) == hit(0, 0) && at(&v, 23, 19) == hit(1, 1) && at(&v, 0, 0) == 0, "{} {}", at(&v, 8, 19), at(&v, 23, 19));
+    let left = v.iter().filter(|&&x| x == hit(0, 0)).count();
+    let right = v.iter().filter(|&&x| x == hit(1, 1)).count();
+    assert!(left > 0 && left == right);
+    let ids = [7u32, 9];
+    let mut c = gpu.commands().unwrap();
+    r.build_tlas_ex(&mut c, &tlas, &[Instance { blas: &blas, transform: place(-0.5), mask: 0 }, Instance { blas: &blas, transform: place(0.5), mask: 0 }], Some(&ids), false).unwrap();
+    let v = trace(&r, c, &pipe, &tlas, &out);
+    assert!(at(&v, 8, 19) == hit(0, 7) && at(&v, 23, 19) == hit(1, 9), "eigene IDs");
+    let swapped = [Instance { blas: &blas, transform: place(0.5), mask: 0 }, Instance { blas: &blas, transform: place(-0.5), mask: 0 }];
+    let mut c = gpu.commands().unwrap();
+    r.build_tlas_ex(&mut c, &tlas, &swapped, Some(&ids), true).unwrap();
+    let v = trace(&r, c, &pipe, &tlas, &out);
+    assert!(at(&v, 8, 19) == hit(1, 9) && at(&v, 23, 19) == hit(0, 7), "TLAS-Refit tauscht");
+    for k in (1..9).step_by(3) {
+        tri[k] += 0.6;
+    }
+    verts.write(0, &f32s(&tri)).unwrap();
+    let mut c = gpu.commands().unwrap();
+    r.refit_blas(&mut c, &blas).unwrap();
+    r.build_tlas_ex(&mut c, &tlas, &swapped, Some(&ids), true).unwrap();
+    let v = trace(&r, c, &pipe, &tlas, &out);
+    assert!(at(&v, 8, 19) == 0 && at(&v, 8, 7) == hit(1, 9) && at(&v, 23, 7) == hit(0, 7), "BLAS-Refit verschiebt");
+    println!("gpu: gfx.raytracing – BLAS, TLAS, Ray Queries (links {left}, rechts {right} Pixel), eigene IDs, TLAS- und BLAS-Refit");
+}
+
+/// Schießt Strahlen in die TLAS (32×32) und liest das Bild zurück.
+fn trace<'r>(r: &nhal::GpuRaytracing<'_>, mut c: nhal::Commands<'r>, pipe: &'r nhal::Pipeline<'_>, tlas: &'r nhal::Accel<'_>, out: &'r nhal::Buffer<'_>) -> Vec<u32> {
+    {
+        let mut p = c.compute_pass().unwrap();
+        p.set_pipeline(pipe);
+        r.set_tlas(&mut p, 0, tlas);
+        p.set_buffer(1, out, 0, 0);
+        p.dispatch(4, 4, 1);
+    }
+    c.submit().unwrap();
+    out.read(0, 32 * 32 * 4).unwrap().chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
 }

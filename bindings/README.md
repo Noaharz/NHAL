@@ -39,7 +39,12 @@ geht erst, wenn keine mehr lebt), Stencil, MRT mit Schreibmaske, Vergleichs-
 und anisotrope Sampler, gemappte Puffer und Tiefentexturen der Oberfläche.
 Damit ist die ganze Funktionstabelle von `gfx.device` verpackt. `gfx.allocator` liefert Heaps und
 Ringe; ihre Bereiche (`GpuRange`) zeigen auf Blockpuffer, die dem Allokator
-gehören, und lassen sich wie normale Puffer kopieren und binden. Eine Oberfläche entsteht direkt aus einem
+gehören, und lassen sich wie normale Puffer kopieren und binden. `gfx.mesh_shader`
+erzeugt normale Pipelines und zeichnet mit `draw` im Render-Pass;
+`gfx.raytracing` baut BLAS und TLAS (Dreiecke oder Boxen, eigene IDs, Refit)
+und bindet die TLAS in Compute- oder Render-Pässe. Eine TLAS hält die BLAS
+ihres letzten Baus am Leben. Beide sind optional: ohne fähige GPU fehlen sie,
+und die Tests melden den Grund. Eine Oberfläche entsteht direkt aus einem
 NHAL-Fenster; das native Objekt dahinter bleibt in NHAL. In Rust leiht ein
 `Frame` die Oberfläche, `present` verbraucht ihn – erst nach dem Abschicken. Ein Shader bekommt die Quelltexte der Sprachen,
 die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte

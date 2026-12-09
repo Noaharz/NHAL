@@ -2373,6 +2373,8 @@ public enum BufferUsage : uint
 public enum BindingKind
 {
     UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3, SampledTexture = 4, StorageTexture = 5, Sampler = 6,
+    /// <summary>TLAS aus gfx.raytracing.</summary>
+    AccelerationStructure = 7,
     DepthTexture = 8, ComparisonSampler = 9,
     /// <summary>SampledTexture als 2D-Array bzw. Cubemap.</summary>
     SampledTextureArray = 104, SampledTextureCube = 204,
@@ -2498,6 +2500,30 @@ public sealed unsafe class Gpu
         return new GpuRing(this, t, r);
     }
 
+    /// <summary>gfx.mesh_shader, falls aktiv (die GPU muss Mesh-Shader können).</summary>
+    public GpuMesh? Mesh
+    {
+        get
+        {
+            _ctx.EnsureAlive();
+            var t = (N.GfxMeshShaderV1*)_ctx.Table("gfx.mesh_shader", 1);
+            return t == null ? null : new GpuMesh(this, t);
+        }
+    }
+
+    /// <summary>gfx.raytracing, falls aktiv (die GPU muss Raytracing können).</summary>
+    public GpuRaytracing? Raytracing
+    {
+        get
+        {
+            _ctx.EnsureAlive();
+            var t = (N.GfxRaytracingV1*)_ctx.Table("gfx.raytracing", 1);
+            return t == null ? null : new GpuRaytracing(this, t);
+        }
+    }
+
+    internal static N.GfxColorTarget Target(ColorTarget c) => new() { Format = (int)c.Format, Blend = (int)c.Blend, WriteMask = c.WriteMask };
+
     /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
     public Batch2d? CreateBatch2d(Format colorFormat = Format.Rgba8Unorm, uint sampleCount = 1, bool linear = false,
                                   uint maxVertices = 0, uint maxIndices = 0)
@@ -2618,7 +2644,7 @@ public sealed unsafe class Gpu
     /// <summary>Speicherformat für Bindungen der Art StorageTexture (Slot → Format).</summary>
     public Dictionary<uint, Format> StorageTextureFormats { get; } = new();
 
-    N.GfxBindingDesc Bind(uint slot, BindingKind k, uint stages) => new()
+    internal N.GfxBindingDesc Bind(uint slot, BindingKind k, uint stages) => new()
     {
         Slot = slot, Kind = (int)k % 100, Stages = stages, Dimension = (int)k / 100 + ((int)k >= 100 ? 1 : 0),
         StorageFormat = k == BindingKind.StorageTexture && StorageTextureFormats.TryGetValue(slot, out var f) ? (int)f : 0,
@@ -2964,7 +2990,7 @@ public sealed unsafe class GpuComputePass : IDisposable
     readonly Gpu _gpu;
     nint _p;
     internal GpuComputePass(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
-    nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuComputePass));
+    internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuComputePass));
     public void SetPipeline(GpuPipeline p) => _gpu.T->PassSetPipeline(Raw, p.Raw);
     /// <summary>size 0 = bis zum Ende des Puffers.</summary>
     public void SetBuffer(uint slot, GpuBuffer b, ulong offset = 0, ulong size = 0) => _gpu.T->PassSetBuffer(Raw, slot, b.Raw, offset, size);
@@ -3822,4 +3848,207 @@ public sealed unsafe class GpuRing : IDisposable
     public void EndFrame(ulong serial) => _t->RingEndFrame(Raw, serial);
     public ulong Used => _t->RingUsed(Raw);
     public void Dispose() { if (_r == 0) return; _gpu.Settle(); _t->RingDestroy(_r); _r = 0; }
+}
+
+/* ── gfx.mesh_shader ──────────────────────────────────────────────────── */
+
+/// <summary>Shader-Stufen für Bindungen.</summary>
+[Flags]
+public enum ShaderStage : uint { Vertex = 1, Fragment = 2, Compute = 4, Object = 8, Mesh = 16 }
+
+/// <summary>Mesh-Pipeline: optional Object-(Task-)Stufe, Mesh-Stufe, Fragment.</summary>
+public sealed record MeshPipelineDesc
+{
+    /// <summary>null = ohne Object-Stufe.</summary>
+    public string? ObjectEntry { get; init; }
+    public string MeshEntry { get; init; } = "msh";
+    public string FragmentEntry { get; init; } = "frag";
+    public (uint Slot, BindingKind Kind, ShaderStage Stages)[] Bindings { get; init; } = Array.Empty<(uint, BindingKind, ShaderStage)>();
+    public GpuGroupLayout?[]? Groups { get; init; }
+    public uint ConstantsSize { get; init; }
+    /// <summary>null = ein Ziel Rgba8Unorm.</summary>
+    public ColorTarget[]? Colors { get; init; }
+    /// <summary>null oder Depth32Float.</summary>
+    public Format? DepthFormat { get; init; }
+    public bool DepthWrite { get; init; } = true;
+    public Compare DepthCompare { get; init; }
+    public Cull Cull { get; init; }
+    public bool FrontFaceCw { get; init; }
+    public uint SampleCount { get; init; } = 1;
+    public (uint X, uint Y, uint Z) ObjectThreads { get; init; } = (1, 1, 1);
+    public (uint X, uint Y, uint Z) MeshThreads { get; init; } = (1, 1, 1);
+    /// <summary>Nutzlast von Object an Mesh, höchstens 16384.</summary>
+    public uint PayloadBytes { get; init; }
+}
+
+/// <summary>Zugang zu gfx.mesh_shader; Pipelines sind normale GpuPipelines (im Render-Pass setzen).</summary>
+public sealed unsafe class GpuMesh
+{
+    readonly Gpu _gpu;
+    readonly N.GfxMeshShaderV1* _t;
+    internal GpuMesh(Gpu gpu, N.GfxMeshShaderV1* t) { _gpu = gpu; _t = t; }
+
+    public GpuPipeline CreatePipeline(GpuShader shader, MeshPipelineDesc d)
+    {
+        if (d.Colors is { Length: > 4 }) throw new NhalException(Code.InvalidArgument, "gfx.mesh_shader", "höchstens 4 Farbziele");
+        var b = new N.GfxBindingDesc[d.Bindings.Length];
+        for (int i = 0; i < b.Length; ++i) b[i] = _gpu.Bind(d.Bindings[i].Slot, d.Bindings[i].Kind, (uint)d.Bindings[i].Stages);
+        var gl = new GpuGroupLayout?[3];
+        if (d.Groups is not null) for (int i = 0; i < Math.Min(3, d.Groups.Length); ++i) gl[i] = d.Groups[i];
+        var oe = d.ObjectEntry is null ? null : Encoding.UTF8.GetBytes(d.ObjectEntry + "\0");
+        var me = Encoding.UTF8.GetBytes(d.MeshEntry + "\0");
+        var fe = Encoding.UTF8.GetBytes(d.FragmentEntry + "\0");
+        nint pl = 0;
+        fixed (N.GfxBindingDesc* bp = b)
+        fixed (byte* op = oe, mp = me, fp = fe)
+        {
+            var r = new N.GfxMeshPipelineDesc
+            {
+                Shader = shader.Raw, ObjectEntry = op, MeshEntry = mp, FragmentEntry = fp,
+                BindingCount = (uint)b.Length, Bindings = bp,
+                Group0 = gl[0]?.Raw ?? 0, Group1 = gl[1]?.Raw ?? 0, Group2 = gl[2]?.Raw ?? 0,
+                ConstantsSize = d.ConstantsSize, ColorCount = (uint)Math.Max(1, d.Colors?.Length ?? 0),
+                Color0 = new N.GfxColorTarget { Format = (int)Format.Rgba8Unorm },
+                DepthFormat = d.DepthFormat is { } df ? (int)df : 0,
+                DepthTest = d.DepthFormat is null ? (byte)0 : (byte)1,
+                DepthWrite = d.DepthFormat is not null && d.DepthWrite ? (byte)1 : (byte)0,
+                DepthCompare = (int)d.DepthCompare, Cull = (int)d.Cull, FrontFace = d.FrontFaceCw ? 1 : 0,
+                SampleCount = d.SampleCount,
+                ObjectThreadsX = d.ObjectThreads.X, ObjectThreadsY = d.ObjectThreads.Y, ObjectThreadsZ = d.ObjectThreads.Z,
+                MeshThreadsX = d.MeshThreads.X, MeshThreadsY = d.MeshThreads.Y, MeshThreadsZ = d.MeshThreads.Z,
+                PayloadBytes = d.PayloadBytes,
+            };
+            if (d.Colors is not null)
+            {
+                var cs = new Span<N.GfxColorTarget>(&r.Color0, 4);
+                for (int i = 0; i < d.Colors.Length; ++i) cs[i] = Gpu.Target(d.Colors[i]);
+            }
+            NhalException.Check(_t->PipelineCreate(&r, &pl));
+        }
+        return new GpuPipeline(_gpu, pl, gl);
+    }
+
+    /// <summary>Mit Object-Stufe: Object-Gruppen; ohne: Mesh-Gruppen. Mesh-Pipeline vorher setzen.</summary>
+    public void Draw(GpuRenderPass pass, uint x, uint y = 1, uint z = 1) => _t->Draw(pass.Raw, x, y, z);
+}
+
+/* ── gfx.raytracing ───────────────────────────────────────────────────── */
+
+/// <summary>BLAS oder TLAS. Eine TLAS hält die BLAS ihres letzten Baus am Leben.</summary>
+public sealed unsafe class GpuAccel : IDisposable
+{
+    readonly Gpu _gpu;
+    readonly N.GfxRaytracingV1* _t;
+    nint _a;
+    int _refs = 1;
+    bool _disposed;
+    internal GpuAccel[] BuiltFrom = Array.Empty<GpuAccel>();
+    public bool IsTlas { get; }
+    internal GpuAccel(Gpu gpu, N.GfxRaytracingV1* t, nint a, bool tlas) { _gpu = gpu; _t = t; _a = a; IsTlas = tlas; }
+    internal nint Raw => _a != 0 && !_disposed ? _a : throw new ObjectDisposedException(nameof(GpuAccel));
+    internal void AddRef() => ++_refs;
+    internal void Release()
+    {
+        if (--_refs > 0 || _a == 0) return;
+        _gpu.Settle();
+        _t->AccelDestroy(_a);
+        _a = 0;
+        foreach (var b in BuiltFrom) b.Release();
+        BuiltFrom = Array.Empty<GpuAccel>();
+    }
+    internal void SetBuiltFrom(GpuAccel[] blas)
+    {
+        foreach (var b in blas) b.AddRef();
+        foreach (var b in BuiltFrom) b.Release();
+        BuiltFrom = blas;
+    }
+    public void Dispose() { if (_disposed) return; _disposed = true; Release(); }
+}
+
+/// <summary>Instanz einer TLAS: BLAS, 3×4-Transformation zeilenweise (null = Einheit), Maske (0 = 0xFF).</summary>
+public sealed record AccelInstance(GpuAccel Blas, float[]? Transform = null, uint Mask = 0)
+{
+    public static float[] Translation(float x, float y, float z) => new float[] { 1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z };
+}
+
+/// <summary>Zugang zu gfx.raytracing.</summary>
+public sealed unsafe class GpuRaytracing
+{
+    readonly Gpu _gpu;
+    readonly N.GfxRaytracingV1* _t;
+    internal GpuRaytracing(Gpu gpu, N.GfxRaytracingV1* t) { _gpu = gpu; _t = t; }
+    bool HasEx => _t->StructSize >= sizeof(N.GfxRaytracingV1);
+    void NeedEx() { if (!HasEx) throw new NhalException(Code.Unsupported, "gfx.raytracing", "Refit und eigene IDs fehlen in dieser Version"); }
+
+    /// <summary>BLAS aus Dreiecken: je Vertex drei float; indices null = je drei Vertices ein Dreieck. Inhalt kommt mit BuildBlas.</summary>
+    public GpuAccel CreateBlas(GpuBuffer vertices, uint vertexCount, uint triangleCount, uint vertexStride = 12, ulong vertexOffset = 0,
+                               GpuBuffer? indices = null, ulong indexOffset = 0, bool uint32Indices = false,
+                               bool opaque = true, bool allowUpdate = false)
+    {
+        var d = new N.GfxBlasDesc
+        {
+            Vertices = vertices.Raw, VertexOffset = vertexOffset, VertexStride = vertexStride, VertexCount = vertexCount,
+            Indices = indices?.Raw ?? 0, IndexOffset = indexOffset, IndexFormat = uint32Indices ? 1 : 0, TriangleCount = triangleCount,
+            Opaque = opaque ? (byte)1 : (byte)0, AllowUpdate = allowUpdate ? (byte)1 : (byte)0,
+        };
+        return Create(&d);
+    }
+
+    /// <summary>BLAS aus Boxen (je sechs float: min x, y, z, max x, y, z; Usage Vertex); getroffen wird im Shader.</summary>
+    public GpuAccel CreateAabbBlas(GpuBuffer aabbs, uint count, uint stride = 24, ulong offset = 0, bool opaque = true, bool allowUpdate = false)
+    {
+        var d = new N.GfxBlasDesc { Aabbs = aabbs.Raw, AabbOffset = offset, AabbStride = stride, AabbCount = count,
+                                    Opaque = opaque ? (byte)1 : (byte)0, AllowUpdate = allowUpdate ? (byte)1 : (byte)0 };
+        return Create(&d);
+    }
+
+    GpuAccel Create(N.GfxBlasDesc* d)
+    {
+        nint a = 0;
+        NhalException.Check(_t->BlasCreate(d, &a));
+        return new GpuAccel(_gpu, _t, a, false);
+    }
+
+    /// <summary>TLAS für 1..65536 Instanzen.</summary>
+    public GpuAccel CreateTlas(uint maxInstances, bool allowUpdate = false)
+    {
+        var d = new N.GfxTlasDesc { MaxInstances = maxInstances, AllowUpdate = allowUpdate ? (byte)1 : (byte)0 };
+        nint a = 0;
+        NhalException.Check(_t->TlasCreate(&d, &a));
+        return new GpuAccel(_gpu, _t, a, true);
+    }
+
+    /// <summary>Außerhalb eines Passes; Fehler kommen beim Submit.</summary>
+    public void BuildBlas(GpuCommands c, GpuAccel blas) => _t->CommandsBuildBlas(c.Raw, blas.Raw);
+
+    /// <summary>Liest die Vertices neu (nur mit allowUpdate, nach dem ersten Bau).</summary>
+    public void RefitBlas(GpuCommands c, GpuAccel blas) { NeedEx(); _t->CommandsRefitBlas(c.Raw, blas.Raw); }
+
+    /// <summary>Baut die TLAS; ids null = Position im Array; refit nur mit allowUpdate, gleicher Zahl und BLAS.</summary>
+    public void BuildTlas(GpuCommands c, GpuAccel tlas, AccelInstance[] instances, uint[]? ids = null, bool refit = false)
+    {
+        if (ids is not null || refit) NeedEx();
+        if (ids is not null && ids.Length != instances.Length) throw new NhalException(Code.InvalidArgument, "gfx.raytracing", "je Instanz eine ID");
+        var v = new N.GfxInstance[instances.Length];
+        for (int i = 0; i < v.Length; ++i)
+        {
+            v[i].Blas = instances[i].Blas.Raw;
+            v[i].Mask = instances[i].Mask;
+            var tr = instances[i].Transform ?? AccelInstance.Translation(0, 0, 0);
+            if (tr.Length != 12) throw new NhalException(Code.InvalidArgument, "gfx.raytracing", "Transformation braucht 12 Werte");
+            for (int k = 0; k < 12; ++k) v[i].Transform[k] = tr[k];
+        }
+        tlas.SetBuiltFrom(instances.Select(x => x.Blas).ToArray());
+        fixed (N.GfxInstance* vp = v)
+        fixed (uint* ip = ids)
+        {
+            if (ids is null && !refit) { _t->CommandsBuildTlas(c.Raw, tlas.Raw, vp, (uint)v.Length); return; }
+            var b = new N.GfxTlasBuild { StructSize = (uint)sizeof(N.GfxTlasBuild), Instances = vp, Count = (uint)v.Length, InstanceIds = ip, Refit = refit ? (byte)1 : (byte)0 };
+            _t->CommandsBuildTlasEx(c.Raw, tlas.Raw, &b);
+        }
+    }
+
+    /// <summary>TLAS binden (Slot mit BindingKind.AccelerationStructure).</summary>
+    public void SetTlas(GpuComputePass pass, uint slot, GpuAccel tlas) => _t->PassSetTlas(pass.Raw, slot, tlas.Raw);
+    public void SetTlas(GpuRenderPass pass, uint slot, GpuAccel tlas) => _t->PassSetTlas(pass.Raw, slot, tlas.Raw);
 }

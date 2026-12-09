@@ -1554,3 +1554,103 @@ pub struct nhal_gfx_allocator_v1 {
 const _: () = assert!(std::mem::size_of::<nhal_gfx_range>() == 32);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_heap_stats>() == 40);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_allocator_v1>() == 96);
+
+/* gfx.mesh_shader v1 */
+#[repr(C)]
+pub struct nhal_gfx_mesh_pipeline_desc {
+    pub shader: *const nhal_gfx_shader,
+    pub object_entry: *const c_char,
+    pub mesh_entry: *const c_char,
+    pub fragment_entry: *const c_char,
+    pub binding_count: u32,
+    pub bindings: *const nhal_gfx_binding_desc,
+    pub groups: [*const c_void; 3],
+    pub constants_size: u32,
+    pub color_count: u32,
+    pub colors: [nhal_gfx_color_target; 4],
+    pub depth_format: c_int,
+    pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_compare: c_int,
+    pub cull: c_int,
+    pub front_face: c_int,
+    pub sample_count: u32,
+    pub object_threads: [u32; 3],
+    pub mesh_threads: [u32; 3],
+    pub payload_bytes: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_mesh_shader_v1 {
+    pub struct_size: u32,
+    pub pipeline_create: unsafe extern "C" fn(*const nhal_gfx_mesh_pipeline_desc, *mut *mut nhal_gfx_pipeline) -> nhal_status,
+    pub draw: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, u32, u32),
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_pipeline_desc>() == 184);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, colors) == 80);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, object_threads) == 152);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_shader_v1>() == 24);
+
+/* gfx.raytracing v1 */
+pub enum nhal_gfx_accel {}
+
+#[repr(C)]
+pub struct nhal_gfx_blas_desc {
+    pub vertices: *mut nhal_gfx_buffer,
+    pub vertex_offset: u64,
+    pub vertex_stride: u32,
+    pub vertex_count: u32,
+    pub indices: *mut nhal_gfx_buffer,
+    pub index_offset: u64,
+    pub index_format: c_int,
+    pub triangle_count: u32,
+    pub opaque: bool,
+    pub allow_update: bool,
+    pub aabbs: *mut nhal_gfx_buffer,
+    pub aabb_offset: u64,
+    pub aabb_stride: u32,
+    pub aabb_count: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_tlas_desc {
+    pub max_instances: u32,
+    pub allow_update: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_gfx_instance {
+    pub blas: *const nhal_gfx_accel,
+    pub transform: [f32; 12],
+    pub mask: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_tlas_build {
+    pub struct_size: u32,
+    pub instances: *const nhal_gfx_instance,
+    pub count: u32,
+    pub instance_ids: *const u32,
+    pub refit: bool,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_raytracing_v1 {
+    pub struct_size: u32,
+    pub blas_create: unsafe extern "C" fn(*const nhal_gfx_blas_desc, *mut *mut nhal_gfx_accel) -> nhal_status,
+    pub tlas_create: unsafe extern "C" fn(*const nhal_gfx_tlas_desc, *mut *mut nhal_gfx_accel) -> nhal_status,
+    pub accel_destroy: unsafe extern "C" fn(*mut nhal_gfx_accel),
+    pub commands_build_blas: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_accel),
+    pub commands_build_tlas: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_accel, *const nhal_gfx_instance, u32),
+    pub pass_set_tlas: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, *mut nhal_gfx_accel),
+    /* Neu (struct_size prüfen) */
+    pub commands_refit_blas: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_accel),
+    pub commands_build_tlas_ex: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_accel, *const nhal_gfx_tlas_build),
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_blas_desc>() == 80);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_blas_desc, aabbs) == 56);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_tlas_desc>() == 8);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_instance>() == 64);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_tlas_build>() == 40);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_raytracing_v1>() == 72);
