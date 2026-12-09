@@ -35,6 +35,9 @@ struct nhal_gfx_sampler {
 
 struct nhal_gfx_shader {
     __strong id<MTLLibrary> library;
+    /* Quelltext mit NHAL_ENTRY_<entry>: je Einstiegspunkt eigene Bibliothek mit diesem Makro. */
+    __strong NSString* entry_source;
+    __strong NSMutableDictionary<NSString*, id<MTLLibrary>>* entry_libraries;
 };
 
 struct nhal_gfx_group_layout {

@@ -98,7 +98,23 @@ static MTLVertexFormat vertex_format(nhal_gfx_vertex_format f) {
 
 id<MTLFunction> nhal_mtl_function(const nhal_gfx_shader* shader, const char* name) {
     if (!shader || !name) return nil;
-    return [shader->library newFunctionWithName:[NSString stringWithUTF8String:name]];
+    NSString* fn = [NSString stringWithUTF8String:name];
+    if (!shader->entry_source) return [shader->library newFunctionWithName:fn];
+    /* Quelltext mit Einstiegspunkt-Abschnitten (z. B. aus slangc pro Einstiegspunkt):
+     * einmal je Einstiegspunkt mit NHAL_ENTRY_<entry> übersetzen und merken. */
+    id<MTLLibrary> lib = shader->entry_libraries[fn];
+    if (!lib) {
+        MTLCompileOptions* opt = [MTLCompileOptions new];
+        opt.preprocessorMacros = @{ [@"NHAL_ENTRY_" stringByAppendingString:fn] : @1 };
+        NSError* err = nil;
+        lib = [nhal_mtl.device newLibraryWithSource:shader->entry_source options:opt error:&err];
+        if (!lib) {
+            nhal_mtl_push_error(err.localizedDescription.UTF8String);
+            return nil;
+        }
+        shader->entry_libraries[fn] = lib;
+    }
+    return [lib newFunctionWithName:fn];
 }
 
 static MTLCompareFunction compare_fn(nhal_gfx_compare c) {
@@ -546,6 +562,10 @@ static nhal_status shader_create(const nhal_gfx_shader_desc* d, nhal_gfx_shader*
     nhal_gfx_shader* sh = (nhal_gfx_shader*)nhal_mtl_alloc(sizeof *sh);
     if (!sh) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Shader");
     sh->library = lib;
+    if (strstr(d->msl, "NHAL_ENTRY_")) {
+        sh->entry_source = [NSString stringWithUTF8String:d->msl];
+        sh->entry_libraries = [NSMutableDictionary new];
+    }
     *out = sh;
     return nhal_status_ok();
 }
@@ -553,6 +573,8 @@ static nhal_status shader_create(const nhal_gfx_shader_desc* d, nhal_gfx_shader*
 static void shader_destroy(nhal_gfx_shader* s) {
     if (!s) return;
     s->library = nil;
+    s->entry_source = nil;
+    s->entry_libraries = nil;
     nhal_mtl_free(s, sizeof *s);
 }
 

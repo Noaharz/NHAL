@@ -30,6 +30,9 @@
  *   workgroup_size.
  *   Fehler fallen erst beim Anlegen der Pipeline auf (glslang).
  *   Statt GLSL geht auch fertiges SPIR-V (spirv, Einstiegspunkte nach Namen).
+ *   MSL (Metal): Enthält der Quelltext "NHAL_ENTRY_", übersetzt NHAL ihn je
+ *   Einstiegspunkt mit "#define NHAL_ENTRY_<entry> 1" (wie bei GLSL/HLSL),
+ *   sonst einmal als ganze Bibliothek.
  *   HLSL (D3D12, Shader-Modell 5.1) ist ebenfalls ein Modul mit mehreren
  *   Einstiegspunkten: NHAL setzt dieselben Makros NHAL_STAGE_… und
  *   NHAL_ENTRY_<entry>, für Compute zusätzlich NHAL_WORKGROUP_SIZE für
