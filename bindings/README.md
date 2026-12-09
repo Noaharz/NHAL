@@ -11,7 +11,8 @@ verpackt), `fs.nworld`
 auch die später angehängten Rechenarten – geprüft über `struct_size`),
 `net.tls` (TLS-Client), `net.resolve` (Namen auflösen), `net.socket_tcp`
 (TCP-Server und -Verbindungen, nicht blockierend mit `wait`),
-`net.socket_udp` (Datagramme), `audio.decode` (WAV, FLAC, MP3 und Ogg
+`net.socket_udp` (Datagramme), `net.websocket` (Client, ws:// und wss://),
+`ipc.local_socket` (lokale Verbindungen zwischen Prozessen), `audio.decode` (WAV, FLAC, MP3 und Ogg
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;

@@ -477,3 +477,55 @@ pub struct nhal_audio_decode_v1 {
     pub stream_tell: unsafe extern "C" fn(*const nhal_audio_stream) -> u64,
     pub stream_close: unsafe extern "C" fn(*mut nhal_audio_stream),
 }
+
+/* ipc.local_socket v1 */
+pub enum nhal_ipc_socket {}
+pub const NHAL_IPC_READABLE: u32 = 1 << 0;
+pub const NHAL_IPC_WRITABLE: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct nhal_ipc_local_socket_v1 {
+    pub struct_size: u32,
+    pub listen: unsafe extern "C" fn(*const c_char, *mut *mut nhal_ipc_socket) -> nhal_status,
+    pub accept: unsafe extern "C" fn(*mut nhal_ipc_socket, *mut *mut nhal_ipc_socket) -> nhal_status,
+    pub connect: unsafe extern "C" fn(*const c_char, *mut *mut nhal_ipc_socket) -> nhal_status,
+    pub send: unsafe extern "C" fn(*mut nhal_ipc_socket, *const c_void, usize, *mut usize) -> nhal_status,
+    pub recv: unsafe extern "C" fn(*mut nhal_ipc_socket, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_ipc_socket, u32, u64, *mut u32) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_ipc_socket),
+}
+
+/* net.websocket v1 */
+pub enum nhal_ws {}
+pub const NHAL_WS_CONNECTING: c_int = 0;
+pub const NHAL_WS_OPEN: c_int = 1;
+pub const NHAL_WS_CLOSING: c_int = 2;
+pub const NHAL_WS_CLOSED: c_int = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct nhal_ws_message {
+    pub size: usize,
+    pub text: bool,
+    pub truncated: bool,
+}
+
+#[repr(C)]
+pub struct nhal_ws_options {
+    pub ca_file: *const c_char,
+}
+
+#[repr(C)]
+pub struct nhal_net_websocket_v1 {
+    pub struct_size: u32,
+    pub connect: unsafe extern "C" fn(*const c_char, *mut *mut nhal_ws) -> nhal_status,
+    pub state: unsafe extern "C" fn(*mut nhal_ws) -> c_int,
+    pub send: unsafe extern "C" fn(*mut nhal_ws, *const c_void, usize, bool) -> nhal_status,
+    pub recv: unsafe extern "C" fn(*mut nhal_ws, *mut c_void, usize, *mut nhal_ws_message) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_ws, u32) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_ws, u16, *const c_char) -> nhal_status,
+    pub close_code: unsafe extern "C" fn(*mut nhal_ws) -> u16,
+    pub destroy: unsafe extern "C" fn(*mut nhal_ws),
+    /* hinten angehängt; vorhanden, wenn struct_size es abdeckt */
+    pub connect_ex: unsafe extern "C" fn(*const c_char, *const nhal_ws_options, *mut *mut nhal_ws) -> nhal_status,
+}

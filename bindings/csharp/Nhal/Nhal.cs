@@ -1,5 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
-// fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp und text.truetype.
+// fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
+// ipc.local_socket und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -242,6 +243,26 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("audio.decode", 1);
             return t == 0 ? null : new Decoder(this, (N.AudioDecodeV1*)t);
+        }
+    }
+
+    /// <summary>Lokale Prozess-Verbindungen aus ipc.local_socket; null, wenn nicht aktiv.</summary>
+    public Ipc? Ipc
+    {
+        get
+        {
+            var t = Table("ipc.local_socket", 1);
+            return t == 0 ? null : new Ipc(this, (N.IpcLocalSocketV1*)t);
+        }
+    }
+
+    /// <summary>WebSocket-Client aus net.websocket; null, wenn nicht aktiv.</summary>
+    public WebSockets? WebSockets
+    {
+        get
+        {
+            var t = Table("net.websocket", 1);
+            return t == 0 ? null : new WebSockets(this, (N.NetWebsocketV1*)t);
         }
     }
 
@@ -1293,5 +1314,158 @@ public sealed unsafe class AudioStream : IDisposable
         if (_s != 0) _t->StreamClose(_s);
         _s = 0;
         if (_pin.IsAllocated) _pin.Free();
+    }
+}
+
+/* ── ipc.local_socket ─────────────────────────────────────────────────── */
+
+/// <summary>Lokale Verbindungen zwischen Prozessen über einen Namen (1–64 Zeichen aus A–Z, a–z, 0–9, '.', '_', '-').</summary>
+public sealed unsafe class Ipc
+{
+    readonly Context _ctx;
+    readonly N.IpcLocalSocketV1* _t;
+    internal Ipc(Context ctx, N.IpcLocalSocketV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Server unter name; Busy = dort lauscht schon einer.</summary>
+    public IpcSocket Listen(string name)
+    {
+        _ctx.EnsureAlive();
+        nint s = 0;
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0")) NhalException.Check(_t->Listen(n, &s));
+        return new IpcSocket(_t, s);
+    }
+
+    /// <summary>Verbinden; NotFound = niemand lauscht unter dem Namen.</summary>
+    public IpcSocket Connect(string name)
+    {
+        _ctx.EnsureAlive();
+        nint s = 0;
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0")) NhalException.Check(_t->Connect(n, &s));
+        return new IpcSocket(_t, s);
+    }
+}
+
+/// <summary>Server oder Verbindung; nicht blockierend (Busy = gerade nicht).</summary>
+public sealed unsafe class IpcSocket : IDisposable
+{
+    readonly N.IpcLocalSocketV1* _t;
+    nint _s;
+    internal IpcSocket(N.IpcLocalSocketV1* t, nint s) { _t = t; _s = s; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(IpcSocket));
+
+    public IpcSocket Accept()
+    {
+        nint c = 0;
+        NhalException.Check(_t->Accept(Handle, &c));
+        return new IpcSocket(_t, c);
+    }
+    public int Send(ReadOnlySpan<byte> data)
+    {
+        nuint n = 0;
+        fixed (byte* p = data) NhalException.Check(_t->Send(Handle, p, (nuint)data.Length, &n));
+        return (int)n;
+    }
+    /// <summary>Unavailable = Gegenstelle hat geschlossen und alles ist gelesen.</summary>
+    public int Recv(Span<byte> buffer)
+    {
+        nuint n = 0;
+        fixed (byte* p = buffer) NhalException.Check(_t->Recv(Handle, p, (nuint)buffer.Length, &n));
+        return (int)n;
+    }
+    /// <summary>Wartet bis zu timeoutNs; Busy = Zeit um.</summary>
+    public (bool Readable, bool Writable) Wait(bool readable, bool writable, ulong timeoutNs)
+    {
+        uint r = 0;
+        NhalException.Check(_t->Wait(Handle, (readable ? 1u : 0u) | (writable ? 2u : 0u), timeoutNs, &r));
+        return ((r & 1u) != 0, (r & 2u) != 0);
+    }
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s);
+        _s = 0;
+    }
+}
+
+/* ── net.websocket ────────────────────────────────────────────────────── */
+
+public enum WsState { Connecting = 0, Open, Closing, Closed }
+
+public sealed record WsMessage(byte[] Data, bool Text, bool Truncated);
+
+/// <summary>WebSocket-Client (ws:// und wss://).</summary>
+public sealed unsafe class WebSockets
+{
+    readonly Context _ctx;
+    readonly N.NetWebsocketV1* _t;
+    internal WebSockets(Context ctx, N.NetWebsocketV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Verbindung anstoßen; caFile = zusätzlich vertrauenswürdige Zertifikate (PEM).</summary>
+    public WebSocket Connect(string url, string? caFile = null)
+    {
+        _ctx.EnsureAlive();
+        nint w = 0;
+        fixed (byte* u = Encoding.UTF8.GetBytes(url + "\0"))
+        {
+            if (caFile is null) NhalException.Check(_t->Connect(u, &w));
+            else
+            {
+                if (_t->StructSize < (uint)sizeof(N.NetWebsocketV1))
+                    throw new NhalException(Code.Unsupported, "net.websocket", "connect_ex fehlt in diesem Backend");
+                fixed (byte* c = Encoding.UTF8.GetBytes(caFile + "\0"))
+                {
+                    var o = new N.WsOptions { CaFile = c };
+                    NhalException.Check(_t->ConnectEx(u, &o, &w));
+                }
+            }
+        }
+        return new WebSocket(_t, w);
+    }
+}
+
+/// <summary>WebSocket-Verbindung.</summary>
+public sealed unsafe class WebSocket : IDisposable
+{
+    readonly N.NetWebsocketV1* _t;
+    nint _w;
+    internal WebSocket(N.NetWebsocketV1* t, nint w) { _t = t; _w = w; }
+
+    nint Handle => _w != 0 ? _w : throw new ObjectDisposedException(nameof(WebSocket));
+
+    public WsState State => (WsState)_t->State(Handle);
+    public void Send(ReadOnlySpan<byte> data, bool text = false)
+    {
+        fixed (byte* p = data) NhalException.Check(_t->Send(Handle, p, (nuint)data.Length, text ? (byte)1 : (byte)0));
+    }
+    public void SendText(string text) => Send(Encoding.UTF8.GetBytes(text), true);
+    /// <summary>Nächste Nachricht; Busy = gerade keine, Unavailable = geschlossen und leer.</summary>
+    public WsMessage Recv(int capacity)
+    {
+        var buf = new byte[capacity];
+        N.WsMessage m;
+        fixed (byte* p = buf) NhalException.Check(_t->Recv(Handle, p, (nuint)capacity, &m));
+        return new WsMessage(buf[..(int)Math.Min((ulong)m.Size, (ulong)capacity)], m.Text != 0, m.Truncated != 0);
+    }
+    /// <summary>true = etwas ist passiert, false = Zeit um.</summary>
+    public bool Wait(uint timeoutMs)
+    {
+        var s = _t->Wait(Handle, timeoutMs);
+        if (s.Code == (int)Code.Busy) return false;
+        NhalException.Check(s);
+        return true;
+    }
+    /// <summary>Schließen anstoßen; code 1000 = normal, reason höchstens 123 Bytes.</summary>
+    public void Close(ushort code = 1000, string reason = "")
+    {
+        fixed (byte* r = Encoding.UTF8.GetBytes(reason + "\0")) NhalException.Check(_t->Close(Handle, code, r));
+    }
+    /// <summary>Code aus der Close-Nachricht der Gegenstelle, 1006 ohne, 0 solange offen.</summary>
+    public ushort CloseCode => _t->CloseCode(Handle);
+
+    public void Dispose()
+    {
+        if (_w != 0) _t->Destroy(_w);
+        _w = 0;
     }
 }

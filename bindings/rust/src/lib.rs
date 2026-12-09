@@ -1520,3 +1520,190 @@ impl Context {
         self.table::<AudioDecode>().map(|t| Decoder { table: t })
     }
 }
+
+/* ── ipc.local_socket ───────────────────────────────────────────────────── */
+
+pub struct IpcLocal;
+impl Feature for IpcLocal {
+    const NAME: &'static str = "ipc.local_socket";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_ipc_local_socket_v1;
+}
+
+/// Lokale Verbindungen zwischen Prozessen über einen Namen (1–64 Zeichen aus A–Z, a–z, 0–9, '.', '_', '-').
+#[derive(Clone, Copy)]
+pub struct Ipc<'a> {
+    table: &'a sys::nhal_ipc_local_socket_v1,
+}
+
+impl<'a> Ipc<'a> {
+    /// Server unter `name`; `Code::Busy` = dort lauscht schon einer.
+    pub fn listen(&self, name: &str) -> Result<IpcSocket<'a>, Error> {
+        let n = c_path(name)?;
+        let mut s = std::ptr::null_mut();
+        check(unsafe { (self.table.listen)(n.as_ptr(), &mut s) })?;
+        Ok(IpcSocket { table: self.table, raw: s })
+    }
+    /// Verbinden; `Code::NotFound` = niemand lauscht unter dem Namen.
+    pub fn connect(&self, name: &str) -> Result<IpcSocket<'a>, Error> {
+        let n = c_path(name)?;
+        let mut s = std::ptr::null_mut();
+        check(unsafe { (self.table.connect)(n.as_ptr(), &mut s) })?;
+        Ok(IpcSocket { table: self.table, raw: s })
+    }
+}
+
+/// Server oder Verbindung; nicht blockierend (`Code::Busy` = gerade nicht). `Drop` schließt.
+pub struct IpcSocket<'a> {
+    table: &'a sys::nhal_ipc_local_socket_v1,
+    raw: *mut sys::nhal_ipc_socket,
+}
+
+impl<'a> IpcSocket<'a> {
+    pub fn accept(&mut self) -> Result<IpcSocket<'a>, Error> {
+        let mut c = std::ptr::null_mut();
+        check(unsafe { (self.table.accept)(self.raw, &mut c) })?;
+        Ok(IpcSocket { table: self.table, raw: c })
+    }
+    pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.send)(self.raw, data.as_ptr().cast(), data.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// `Code::Unavailable` = Gegenstelle hat geschlossen und alles ist gelesen.
+    pub fn recv(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.recv)(self.raw, buffer.as_mut_ptr().cast(), buffer.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// Wartet bis zu `timeout_ns`; `Code::Busy` = Zeit um.
+    pub fn wait(&mut self, readable: bool, writable: bool, timeout_ns: u64) -> Result<Ready, Error> {
+        let ev = (if readable { sys::NHAL_IPC_READABLE } else { 0 }) | (if writable { sys::NHAL_IPC_WRITABLE } else { 0 });
+        let mut r = 0u32;
+        check(unsafe { (self.table.wait)(self.raw, ev, timeout_ns, &mut r) })?;
+        Ok(Ready { readable: r & sys::NHAL_IPC_READABLE != 0, writable: r & sys::NHAL_IPC_WRITABLE != 0 })
+    }
+}
+
+impl Drop for IpcSocket<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── net.websocket ──────────────────────────────────────────────────────── */
+
+pub struct NetWebSocket;
+impl Feature for NetWebSocket {
+    const NAME: &'static str = "net.websocket";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_websocket_v1;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsState {
+    Connecting,
+    Open,
+    Closing,
+    Closed,
+}
+
+/// Empfangene WebSocket-Nachricht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WsMessage {
+    pub data: Vec<u8>,
+    pub text: bool,
+    pub truncated: bool,
+}
+
+/// WebSocket-Client (ws:// und wss://).
+#[derive(Clone, Copy)]
+pub struct WebSockets<'a> {
+    table: &'a sys::nhal_net_websocket_v1,
+}
+
+impl<'a> WebSockets<'a> {
+    /// Verbindung anstoßen; `WebSocket::state` sagt, wie weit der Aufbau ist.
+    pub fn connect(&self, url: &str) -> Result<WebSocket<'a>, Error> {
+        self.connect_with_ca(url, None)
+    }
+    /// Wie `connect`, mit zusätzlich vertrauenswürdigen Zertifikaten (PEM-Datei).
+    pub fn connect_with_ca(&self, url: &str, ca_file: Option<&str>) -> Result<WebSocket<'a>, Error> {
+        let u = c_path(url)?;
+        let mut w = std::ptr::null_mut();
+        match ca_file {
+            None => check(unsafe { (self.table.connect)(u.as_ptr(), &mut w) })?,
+            Some(ca) => {
+                let end = std::mem::offset_of!(sys::nhal_net_websocket_v1, connect_ex) + std::mem::size_of::<usize>();
+                if (self.table.struct_size as usize) < end {
+                    return Err(missing(NetWebSocket::NAME, "connect_ex"));
+                }
+                let c = c_path(ca)?;
+                let o = sys::nhal_ws_options { ca_file: c.as_ptr() };
+                check(unsafe { (self.table.connect_ex)(u.as_ptr(), &o, &mut w) })?
+            }
+        }
+        Ok(WebSocket { table: self.table, raw: w })
+    }
+}
+
+/// Offene WebSocket-Verbindung; `Drop` gibt sie frei.
+pub struct WebSocket<'a> {
+    table: &'a sys::nhal_net_websocket_v1,
+    raw: *mut sys::nhal_ws,
+}
+
+impl WebSocket<'_> {
+    pub fn state(&mut self) -> WsState {
+        match unsafe { (self.table.state)(self.raw) } {
+            sys::NHAL_WS_CONNECTING => WsState::Connecting,
+            sys::NHAL_WS_OPEN => WsState::Open,
+            sys::NHAL_WS_CLOSING => WsState::Closing,
+            _ => WsState::Closed,
+        }
+    }
+    pub fn send(&mut self, data: &[u8], text: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.send)(self.raw, data.as_ptr().cast(), data.len(), text) })
+    }
+    pub fn send_text(&mut self, text: &str) -> Result<(), Error> {
+        self.send(text.as_bytes(), true)
+    }
+    /// Nächste Nachricht; `Code::Busy` = gerade keine, `Code::Unavailable` = geschlossen und leer.
+    pub fn recv(&mut self, capacity: usize) -> Result<WsMessage, Error> {
+        let mut buf = vec![0u8; capacity];
+        let mut m = sys::nhal_ws_message { size: 0, text: false, truncated: false };
+        check(unsafe { (self.table.recv)(self.raw, buf.as_mut_ptr().cast(), buf.len(), &mut m) })?;
+        buf.truncate(m.size.min(capacity));
+        Ok(WsMessage { data: buf, text: m.text, truncated: m.truncated })
+    }
+    /// Ok = etwas ist passiert, `Code::Busy` = Zeit um.
+    pub fn wait(&mut self, timeout_ms: u32) -> Result<(), Error> {
+        check(unsafe { (self.table.wait)(self.raw, timeout_ms) })
+    }
+    /// Schließen anstoßen; code 1000 = normal, reason höchstens 123 Bytes.
+    pub fn close(&mut self, code: u16, reason: &str) -> Result<(), Error> {
+        let r = c_path(reason)?;
+        check(unsafe { (self.table.close)(self.raw, code, r.as_ptr()) })
+    }
+    /// Code aus der Close-Nachricht der Gegenstelle, 1006 ohne, 0 solange offen.
+    pub fn close_code(&mut self) -> u16 {
+        unsafe { (self.table.close_code)(self.raw) }
+    }
+}
+
+impl Drop for WebSocket<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}
+
+impl Context {
+    /// Lokale Prozess-Verbindungen aus ipc.local_socket, falls aktiv.
+    pub fn ipc(&self) -> Option<Ipc<'_>> {
+        self.table::<IpcLocal>().map(|t| Ipc { table: t })
+    }
+    /// WebSocket-Client aus net.websocket, falls aktiv.
+    pub fn websockets(&self) -> Option<WebSockets<'_>> {
+        self.table::<NetWebSocket>().map(|t| WebSockets { table: t })
+    }
+}

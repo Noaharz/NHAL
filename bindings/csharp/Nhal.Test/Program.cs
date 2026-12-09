@@ -24,7 +24,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
-                             Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1)))
+                             Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
+                             Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -282,6 +283,57 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             Check(st.Read(8).SequenceEqual(pcm[8..]) && st.Read(8).Length == 0, "Strom seek und Ende");
         }
         Console.WriteLine("csharp_test: audio.decode – probe, decode, Strom mit read, tell und seek (WAV)");
+    }
+    if (ctx.Ipc is { } ipc)
+    {
+        var name = $"nhal-cs-{Environment.ProcessId}";
+        try { ipc.Connect(name).Dispose(); Check(false, "niemand lauscht"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "niemand lauscht liefert NotFound"); }
+        using var server = ipc.Listen(name);
+        try { ipc.Listen(name).Dispose(); Check(false, "Name belegt"); }
+        catch (NhalException e) { Check(e.Code == Code.Busy, "Name belegt liefert Busy"); }
+        var client = ipc.Connect(name);
+        Check(server.Wait(true, false, 5_000_000_000).Readable, "Server meldet Verbindung");
+        using var conn = server.Accept();
+        try { client.Wait(false, true, 5_000_000_000); } catch (NhalException) { }
+        Check(client.Send("hallo"u8) == 5, "IPC senden");
+        client.Dispose();
+        var got = new List<byte>();
+        var buf = new byte[16];
+        for (int i = 0; i < 500; ++i)
+        {
+            try { int n = conn.Recv(buf); got.AddRange(buf.Take(n)); }
+            catch (NhalException e) when (e.Code == Code.Busy) { try { conn.Wait(true, false, 10_000_000); } catch (NhalException) { } }
+            catch (NhalException e) { Check(e.Code == Code.Unavailable, "IPC Ende"); break; }
+        }
+        Check(got.SequenceEqual("hallo"u8.ToArray()), "IPC empfangen");
+        Console.WriteLine("csharp_test: ipc.local_socket – Name frei, belegt, verbinden, senden, Ende");
+    }
+    if (ctx.WebSockets is { } wsf && ctx.Resolver is { } r3 && ctx.Tcp is { } tcp3)
+    {
+        try { wsf.Connect("http://localhost/").Dispose(); Check(false, "falsches Schema"); }
+        catch (NhalException) { }
+        // Gegenstelle: eigener TCP-Server, der den Handshake liest und dann auflegt.
+        using var server = tcp3.Listen(r3.Resolve("localhost", 0, Family.V4)[0]);
+        using var ws = wsf.Connect($"ws://{tcp3.Format(server.LocalAddress)}/pfad");
+        TcpSocket? conn = null;
+        var req = new List<byte>();
+        var buf = new byte[512];
+        for (int i = 0; i < 500 && !System.Text.Encoding.ASCII.GetString(req.ToArray()).Contains("\r\n\r\n"); ++i)
+        {
+            ws.Wait(1);
+            if (conn is null) { try { conn = server.Accept().Connection; } catch (NhalException) { } continue; }
+            try { int n = conn.Recv(buf); req.AddRange(buf.Take(n)); }
+            catch (NhalException e) when (e.Code == Code.Busy) { }
+        }
+        var handshake = System.Text.Encoding.ASCII.GetString(req.ToArray()).ToLowerInvariant();
+        Check(handshake.StartsWith("get /pfad http/1.1\r\n") && handshake.Contains("upgrade: websocket"), "Handshake-Anfrage");
+        conn?.Dispose();
+        for (int i = 0; i < 500 && ws.State != WsState.Closed; ++i) ws.Wait(10);
+        Check(ws.State == WsState.Closed && ws.CloseCode == 1006, "Abbruch ohne Close (1006)");
+        try { ws.Recv(64); Check(false, "geschlossen und leer"); }
+        catch (NhalException e) { Check(e.Code == Code.Unavailable, "geschlossen und leer liefert Unavailable"); }
+        Console.WriteLine("csharp_test: net.websocket – falsches Schema, Handshake-Anfrage, Abbruch ohne Close (1006)");
     }
     if (ctx.Shell is { } sh)
     {

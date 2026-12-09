@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, AudioDecode, Container, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -35,6 +35,8 @@ fn context_features_and_errors() {
         Request::optional::<NetUdp>(),
         Request::optional::<FsAsyncWrite>(),
         Request::optional::<AudioDecode>(),
+        Request::optional::<IpcLocal>(),
+        Request::optional::<NetWebSocket>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -290,6 +292,77 @@ fn context_features_and_errors() {
         assert_eq!(st.read(8).unwrap(), pcm[8..].to_vec());
         assert!(st.read(8).unwrap().is_empty()); /* Ende */
         println!("audio.decode: probe, decode, Strom mit read, tell und seek (WAV)");
+    }
+    if let Some(ipc) = ctx.ipc() {
+        let name = format!("nhal-rust-{}", std::process::id());
+        assert_eq!(ipc.connect(&name).err().unwrap().code, Code::NotFound);
+        assert!(ipc.listen("kein/name").is_err());
+        let mut server = ipc.listen(&name).unwrap();
+        assert_eq!(ipc.listen(&name).err().unwrap().code, Code::Busy);
+        assert_eq!(server.accept().err().unwrap().code, Code::Busy);
+        let mut client = ipc.connect(&name).unwrap();
+        assert!(server.wait(true, false, 5_000_000_000).unwrap().readable);
+        let mut conn = server.accept().unwrap();
+        let _ = client.wait(false, true, 5_000_000_000);
+        assert_eq!(client.send(b"hallo").unwrap(), 5);
+        drop(client);
+        let (mut got, mut buf) = (Vec::new(), [0u8; 16]);
+        for _ in 0..500 {
+            match conn.recv(&mut buf) {
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if e.code == Code::Busy => {
+                    let _ = conn.wait(true, false, 10_000_000);
+                }
+                Err(e) => {
+                    assert_eq!(e.code, Code::Unavailable);
+                    break;
+                }
+            }
+        }
+        assert_eq!(got, b"hallo");
+        println!("ipc.local_socket: Name frei, belegt, verbinden, senden, Ende");
+    }
+    if let (Some(wsf), Some(res), Some(tcp)) = (ctx.websockets(), ctx.resolver(), ctx.tcp()) {
+        assert!(wsf.connect("http://localhost/").is_err());
+        /* Gegenstelle: eigener TCP-Server, der den Handshake liest und dann auflegt. */
+        let local = res.resolve("localhost", 0, Some(Family::V4)).unwrap()[0];
+        let mut server = tcp.listen(&local, 0).unwrap();
+        let bound = server.local_address().unwrap();
+        let mut ws = wsf.connect(&format!("ws://{}/pfad", tcp.format(&bound))).unwrap();
+        assert!(ws.send_text("zu früh").is_err()); /* vor dem Handshake */
+        let mut req = Vec::new();
+        let mut conn = None;
+        for _ in 0..500 {
+            let _ = ws.wait(1);
+            if conn.is_none() {
+                if let Ok((c, _)) = server.accept() {
+                    conn = Some(c);
+                }
+                continue;
+            }
+            let c = conn.as_mut().unwrap();
+            let mut buf = [0u8; 512];
+            match c.recv(&mut buf) {
+                Ok(n) => req.extend_from_slice(&buf[..n]),
+                Err(e) if e.code == Code::Busy => {}
+                Err(e) => panic!("{e:?}"),
+            }
+            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let req = String::from_utf8_lossy(&req).to_ascii_lowercase();
+        assert!(req.starts_with("get /pfad http/1.1\r\n") && req.contains("upgrade: websocket"), "{req}");
+        drop(conn);
+        for _ in 0..500 {
+            if ws.state() == WsState::Closed {
+                break;
+            }
+            let _ = ws.wait(10);
+        }
+        assert_eq!((ws.state(), ws.close_code()), (WsState::Closed, 1006));
+        assert_eq!(ws.recv(64).err().unwrap().code, Code::Unavailable);
+        println!("net.websocket: falsches Schema, Handshake-Anfrage, Abbruch ohne Close (1006)");
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

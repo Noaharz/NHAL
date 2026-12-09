@@ -356,3 +356,45 @@ public unsafe struct AudioDecodeV1
     public delegate* unmanaged[Cdecl]<nint, ulong> StreamTell;
     public delegate* unmanaged[Cdecl]<nint, void> StreamClose;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct IpcLocalSocketV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, nint*, Status> Listen;
+    public delegate* unmanaged[Cdecl]<nint, nint*, Status> Accept;
+    public delegate* unmanaged[Cdecl]<byte*, nint*, Status> Connect;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Send;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Recv;
+    public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WsMessage
+{
+    public nuint Size;
+    public byte Text;      // C bool
+    public byte Truncated; // C bool
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct WsOptions
+{
+    public byte* CaFile;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetWebsocketV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, nint*, Status> Connect;
+    public delegate* unmanaged[Cdecl]<nint, int> State;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, byte, Status> Send; // byte = C bool
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, WsMessage*, Status> Recv;
+    public delegate* unmanaged[Cdecl]<nint, uint, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, ushort, byte*, Status> Close;
+    public delegate* unmanaged[Cdecl]<nint, ushort> CloseCode;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<byte*, WsOptions*, nint*, Status> ConnectEx;
+}
