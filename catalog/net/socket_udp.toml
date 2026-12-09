@@ -19,8 +19,9 @@ policy = "native"
 sources = ["backends/posix/net/socket_udp.c"]
 
 [platforms.xernel]
-policy = "planned"
-note = "Xernels Netz-Server (0.42) kennt noch kein UDP; NHAL folgt, sobald xlibc UDP-Sockets hat"
+policy = "native"
+sources = ["backends/xernel/net/socket_udp.c"]
+note = "UDP-Sockets von xlibc (Netz-Server, ab Xernel 0.49): nur IPv4, Datagramme bis 1472 Bytes; wait liest mit Frist vor (kein poll)"
 
 [platforms.web]
 policy = "reject"

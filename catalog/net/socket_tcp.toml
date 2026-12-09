@@ -21,7 +21,7 @@ sources = ["backends/posix/net/socket_tcp.c"]
 [platforms.xernel]
 policy = "native"
 sources = ["backends/xernel/net/socket_tcp.c"]
-note = "Sockets von xlibc (Netz-Server, ab Xernel 0.42): nur Clients über IPv4; connect wartet, recv/wait lesen mit kurzer Frist vor"
+note = "Sockets von xlibc (Netz-Server): Clients ab Xernel 0.42, listen/accept ab 0.49, shutdown ab 0.50; nur IPv4; connect wartet, wait liest bzw. nimmt mit Frist vor"
 
 [platforms.web]
 policy = "reject"

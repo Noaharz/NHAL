@@ -31,7 +31,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `mem.pool` – Pool-Allocator für Objekte fester Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
-| `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.tls` – TLS-Client über TCP (TLS 1.2/1.3), nicht blockierend, Kette und Rechnername immer geprüft | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -119,13 +119,13 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.resolve` auf macOS (Apple Silicon): getaddrinfo
 - `net.resolve` auf Windows: getaddrinfo aus Winsock 2
 - `net.resolve` auf Linux: getaddrinfo
-- `net.resolve` auf Xernel: nur numerische IPv4-Adressen und localhost – Xernel hat noch keinen DNS-Client
+- `net.resolve` auf Xernel: getaddrinfo von xlibc (ab Xernel 0.49): DNS über UDP (A-Records) an den Server aus DHCP; nur IPv4, keine hosts-Datei
 - `net.resolve` auf Web (WebAssembly): Ein Browser löst Namen nur beim Verbinden selbst auf (fetch, WebSocket)
 - `net.socket_tcp` auf Windows: Winsock 2, nicht blockierend; SO_EXCLUSIVEADDRUSE statt SO_REUSEADDR, damit ein belegter Port BUSY meldet
-- `net.socket_tcp` auf Xernel: Sockets von xlibc (Netz-Server, ab Xernel 0.42): nur Clients über IPv4; connect wartet, recv/wait lesen mit kurzer Frist vor
+- `net.socket_tcp` auf Xernel: Sockets von xlibc (Netz-Server): Clients ab Xernel 0.42, listen/accept ab 0.49, shutdown ab 0.50; nur IPv4; connect wartet, wait liest bzw. nimmt mit Frist vor
 - `net.socket_tcp` auf Web (WebAssembly): Browser erlauben keine rohen TCP-Verbindungen (WebSocket wäre ein eigenes Feature)
 - `net.socket_udp` auf Windows: Winsock 2, nicht blockierend; WSAEMSGSIZE wird zu truncated, ICMP-Rücksetzer abgeschaltet (SIO_UDP_CONNRESET)
-- `net.socket_udp` auf Xernel: Xernels Netz-Server (0.42) kennt noch kein UDP; NHAL folgt, sobald xlibc UDP-Sockets hat
+- `net.socket_udp` auf Xernel: UDP-Sockets von xlibc (Netz-Server, ab Xernel 0.49): nur IPv4, Datagramme bis 1472 Bytes; wait liest mit Frist vor (kein poll)
 - `net.socket_udp` auf Web (WebAssembly): Browser erlauben keine UDP-Sockets (WebTransport wäre ein eigenes Feature)
 - `net.tls` auf macOS (Apple Silicon): SecureTransport (TLS 1.2)
 - `net.tls` auf Windows: SChannel; TLS 1.3 über SCH_CREDENTIALS ab Windows 11 bzw. Server 2022, sonst TLS 1.2

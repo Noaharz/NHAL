@@ -13,14 +13,14 @@ static const nhal_net_socket_tcp_v1* T;
 #define SECOND 2000000000ull
 
 /* Liest genau n Bytes (mit wait), false bei Fehler oder Ende. */
-static bool read_exact(nhal_tcp_socket* s, uint8_t* buf, size_t n) {
+static bool read_exact_within(nhal_tcp_socket* s, uint8_t* buf, size_t n, uint64_t limit_ns) {
     size_t have = 0;
     while (have < n) {
         size_t got = 0;
         const nhal_status st = T->recv(s, buf + have, n - have, &got);
         if (st.code == NHAL_ERR_BUSY) {
             uint32_t ready = 0;
-            if (T->wait(s, NHAL_TCP_READABLE, SECOND, &ready).code) return false;
+            if (T->wait(s, NHAL_TCP_READABLE, limit_ns, &ready).code) return false;
             continue;
         }
         if (st.code) return false;
@@ -29,7 +29,8 @@ static bool read_exact(nhal_tcp_socket* s, uint8_t* buf, size_t n) {
     return true;
 }
 
-#if !defined(NHAL_PLATFORM_XERNEL) /* Loopback braucht listen/accept, die Xernel noch nicht hat */
+static bool read_exact(nhal_tcp_socket* s, uint8_t* buf, size_t n) { return read_exact_within(s, buf, n, SECOND); }
+
 static bool write_all(nhal_tcp_socket* s, const uint8_t* data, size_t n, nhal_tcp_socket* drain, uint8_t* sink,
                       size_t* drained) {
     size_t done = 0;
@@ -105,8 +106,14 @@ static void roundtrip(const char* bind_text) {
     size_t got = 0;
     CHECK(T->recv(cli, buf, sizeof buf, &got).code == NHAL_ERR_BUSY && got == 0);
 
-    /* 4 MiB in Teilen: send() schreibt nur, was passt. */
+    /* 4 MiB in Teilen: send() schreibt nur, was passt. Xernel: 32 KiB, weil
+     * Apps dort wenig Speicher bekommen und send() auf die Bestätigung wartet
+     * (der Empfangspuffer des Netz-Servers fasst 64 KiB). */
+#if defined(NHAL_PLATFORM_XERNEL)
+    enum { BIG = 32u << 10 };
+#else
     enum { BIG = 4u << 20 };
+#endif
     static uint8_t big[BIG], back[BIG];
     for (size_t i = 0; i < BIG; ++i) big[i] = (uint8_t)(i * 31u + 7u);
     size_t drained = 0;
@@ -146,15 +153,10 @@ static void roundtrip(const char* bind_text) {
     printf("tcp_test: %s geprüft\n", bind_text);
 }
 
-#endif
-
 #if defined(NHAL_PLATFORM_XERNEL)
-/* Xernel: nur Clients. QEMU stellt unter 10.0.2.100:9 einen Echo-Server bereit. */
+/* Xernel: QEMU stellt unter 10.0.2.100:9 einen Echo-Server bereit (über die Leitung). */
 static void xernel_echo(void) {
-    nhal_net_address any, echo;
-    CHECK_OK(T->parse_address("0.0.0.0:0", &any));
-    nhal_tcp_socket* srv = NULL;
-    CHECK(T->listen(&any, 0, &srv).code == NHAL_ERR_UNSUPPORTED && !srv);
+    nhal_net_address echo;
     CHECK_OK(T->parse_address("10.0.2.100:9", &echo));
     char text[32];
     CHECK(T->format_address(&echo, text, sizeof text) > 0 && strcmp(text, "10.0.2.100:9") == 0);
@@ -176,7 +178,9 @@ static void xernel_echo(void) {
     size_t sent = 0;
     CHECK_OK(T->send(c, out, BIG, &sent));
     CHECK(sent == BIG);
-    CHECK(read_exact(c, in, BIG) && memcmp(in, out, BIG) == 0);
+    /* Über die Leitung pausiert Xernel 0.50 teils mehrere Sekunden (Neuübertragung);
+     * gemessen wird hier NHAL, nicht der Durchsatz von Xernel. */
+    CHECK(read_exact_within(c, in, BIG, 30 * SECOND) && memcmp(in, out, BIG) == 0);
     nhal_net_address peer;
     CHECK_OK(T->peer_address(c, &peer));
     CHECK(peer.port == 9 && peer.bytes[3] == 100);
@@ -199,10 +203,9 @@ int main(void) {
     CHECK(T->connect(NULL, &bad).code == NHAL_ERR_INVALID_ARGUMENT && !bad);
 #if defined(NHAL_PLATFORM_XERNEL)
     xernel_echo();
-#else
+#endif
     roundtrip("127.0.0.1:0");
     roundtrip("[::1]:0");
-#endif
     nhal_shutdown(ctx);
     return check_report("tcp_test");
 }

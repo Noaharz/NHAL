@@ -37,7 +37,8 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | Dateien in xlibc (`open`, `pread`, `pwrite`, `stat`, `opendir` …, ab 0.33.0) | `fs.file` über das POSIX-Backend. Ramdisk flüchtig, `/data` dauerhaft (ab 0.41.0, Blocktreiber); Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein `rename` |
 | `pthread.h`, `nanosleep` (ab 0.36.0) | `thread.basic`, `thread.scheduler`, `fs.async_read`, `fs.async_write`. Höchstens 16 Threads je Prozess, ab 0.48.0 auf allen CPU-Kernen; Zeitlimits bis zu einem Timer-Tick (16 ms) länger als verlangt |
 | `<xernel/ipc.h>`: Endpunkte, Call/Reply, Marken, Namensdienst | `ipc.local_socket` (eigenes Backend): Server mit Endpunkt und Empfangs-Thread unter `nhal.<name>`, Client holt und schickt Daten per Call (104 Bytes je Nachricht), Puffer 64 KiB je Richtung. `wait()` beim Client fragt im Millisekundentakt. Calls mit Frist (ab 0.38.0): Stirbt der Server, gilt die Verbindung sofort als geschlossen; Namen toter Server räumt Xernel ab. Ein Endpunkt je Prozess; höchstens 16 Server und 64 Verbindungen je Prozess |
-| Sockets in xlibc (`socket`, `connect`, `send`, `recv`, `SO_RCVTIMEO`; Netz-Server ab 0.42.0) | `net.socket_tcp` (eigenes Backend): nur Clients über IPv4; `connect` wartet, bis die Verbindung steht; `recv`/`wait` lesen mit kurzer Frist in einen Vorlesepuffer; `listen`/`accept`, `shutdown_send`, `set_nodelay` UNSUPPORTED. `net.resolve`: nur numerische IPv4-Adressen und `localhost` (kein DNS) |
+| Sockets in xlibc (`socket`, `connect`, `send`, `recv`, `SO_RCVTIMEO`; Netz-Server ab 0.42.0; `bind`/`listen`/`accept`, UDP ab 0.49.0; `shutdown`, `O_NONBLOCK` ab 0.50.0) | `net.socket_tcp` (eigenes Backend): Clients und Server über IPv4; `connect` wartet, bis die Verbindung steht; `wait` liest bzw. nimmt mit Frist vor (`recv`/`accept` mit `SO_RCVTIMEO`); höchstens 16 wartende Verbindungen, kein TIME_WAIT; `set_nodelay(true)` ohne Wirkung (Xernel sendet ohne Nagle). `net.socket_udp` (eigenes Backend): IPv4, Datagramme bis 1472 Bytes, Kürzung erkennt NHAL über einen eigenen Puffer. Adressen als Text in beiden Familien, IPv6-Sockets UNSUPPORTED |
+| `getaddrinfo` in xlibc (ab 0.49.0: DNS über UDP an den Server aus DHCP) | `net.resolve` (eigenes Backend): nur IPv4, keine hosts-Datei; in QEMU löst `example.com` über den Namensdienst des Rechners auf |
 | Umgebung `XERNEL_DATA_DIR=/data` (init) | `sys.shell` (eigenes Backend): Nutzerdaten unter `/data/<app>`, Programm- und Ressourcenordner `/`; `open` UNSUPPORTED |
 | `<xernel/crashd.h>` (ab 0.35.0) | `sys.crash_report` (eigenes Backend): Berichte von crashd in `/var/crash/<app>-<pid>.txt`, ohne Stack-Abzug; überleben keinen Neustart |
 
@@ -48,15 +49,16 @@ System (`cargo run --package xtask --release -- run --test --app <elf>`): das
 echte init startet Namensdienst, Dateiserver und crashd, dann die App.
 `crash_test` läuft zweimal in derselben Sitzung (Lauf 1 stürzt absichtlich ab).
 `tcp_test` spricht mit dem Echo-Server, den QEMU im Test-Netz unter
-`10.0.2.100:9` bereitstellt. Apps bekommen beim Start nur begrenzt Speicher:
+`10.0.2.100:9` bereitstellt, und prüft Server und Client über Loopback.
+Über die Leitung pausiert Xernel 0.50 teils mehrere Sekunden
+(Neuübertragung); das Echo hat darum eine Frist von 30 s. Apps bekommen beim Start nur begrenzt Speicher:
 große statische Puffer (mehrere MiB) lassen den Start scheitern.
 
 ## Was noch fehlt (und warum)
 
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
-| `net.socket_udp`, TCP-Server | Der Netz-Server kennt nur TCP-Clients | UDP-Sockets, `bind`/`listen`/`accept` in xlibc |
-| Namen auflösen (DNS) | kein DNS-Client | Resolver im Netz-Server oder in xlibc |
+| IPv6 | Der Netz-Server kennt nur IPv4 | IPv6 im Netz-Server und in xlibc |
 | Fenster, Grafik, Audio-Ausgabe, Gamepads | keine Treiber bzw. Server | eigene große Kapitel in Xernel |
 
 Geprüft auf x86_64. Xernel läuft seit 0.39.0 auch auf AArch64; die

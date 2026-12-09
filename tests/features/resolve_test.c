@@ -52,6 +52,18 @@ int main(void) {
     CHECK(R->resolve(NULL, 0, 0, a, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
     CHECK(R->resolve("localhost", 0, 5, a, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
     CHECK(R->resolve("localhost", 0, 0, NULL, 8, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+#if defined(NHAL_PLATFORM_XERNEL)
+    /* Echter DNS: QEMU leitet Anfragen an 10.0.2.3 an den Namensdienst des Rechners weiter.
+     * Ohne Netz draußen darf das scheitern, aber nur mit UNAVAILABLE oder NOT_FOUND. */
+    const nhal_status dns = R->resolve("example.com", 80, NHAL_NET_IPV4, a, 8, &n);
+    if (nhal_ok(dns)) {
+        CHECK(n >= 1 && a[0].family == NHAL_NET_IPV4 && a[0].port == 80 && a[0].bytes[0] != 127);
+        printf("resolve_test: DNS über Xernel – example.com hat %u Adresse(n)\n", (unsigned)n);
+    } else {
+        CHECK(dns.code == NHAL_ERR_UNAVAILABLE || dns.code == NHAL_ERR_NOT_FOUND);
+        printf("resolve_test: DNS nicht erreichbar in dieser Umgebung – %s\n", dns.reason);
+    }
+#endif
     printf("resolve_test: localhost, numerisch, Familie, Kapazität, unbekannt (%s) geprüft\n",
            unknown.code == NHAL_ERR_NOT_FOUND ? "NOT_FOUND" : "UNAVAILABLE");
     nhal_shutdown(ctx);

@@ -23,7 +23,7 @@ note = "getaddrinfo"
 [platforms.xernel]
 policy = "native"
 sources = ["backends/xernel/net/resolve.c"]
-note = "nur numerische IPv4-Adressen und localhost – Xernel hat noch keinen DNS-Client"
+note = "getaddrinfo von xlibc (ab Xernel 0.49): DNS über UDP (A-Records) an den Server aus DHCP; nur IPv4, keine hosts-Datei"
 
 [platforms.web]
 policy = "reject"

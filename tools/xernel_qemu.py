@@ -62,7 +62,9 @@ def run_one(xernel_root: Path, program: Path, timeout: float) -> tuple[bool, str
     if passed:
         return True, "\n".join(mine)
     why = f"Exit-Code {exit_code}" if exit_code is not None else "kein Exit-Code (Zeitüberschreitung oder Bootfehler)"
-    return False, why + "\n" + "\n".join(lines[-40:])
+    # Zeilen des Programms (auch Prüfungen aus check.h) und das Ende der Ausgabe
+    own = [l for l in lines if (stem in l or "fehlgeschlagen" in l) and "xtask" not in l]
+    return False, why + "\n" + "\n".join(own + ["…"] + lines[-40:])
 
 
 def main(argv: list[str] | None = None) -> int:
