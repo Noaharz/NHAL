@@ -130,7 +130,7 @@ jobs:
           dotnet-version: "8.0.x"
       - name: Linux-Pakete (Fenster unter Xvfb)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev xkb-data xvfb
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libwayland-dev libxkbcommon-dev xkb-data xvfb libasound2-dev
       - name: Rust
         working-directory: bindings/rust
         shell: bash

@@ -1,7 +1,7 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
-// input.state, input.gamepad, input.actions und text.truetype.
+// input.state, input.gamepad, input.actions, audio.output, audio.mixer und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -313,6 +313,18 @@ public sealed unsafe class Context : IDisposable
     public Actions? Actions
     {
         get { var t = Table("input.actions", 1); return t == 0 ? null : new Actions(this, (N.InputActionsV1*)t); }
+    }
+
+    /// <summary>Audioausgabe aus audio.output; null, wenn nicht aktiv.</summary>
+    public AudioOutputs? AudioOutputs
+    {
+        get { var t = Table("audio.output", 1); return t == 0 ? null : new AudioOutputs(this, (N.AudioOutputV1*)t); }
+    }
+
+    /// <summary>Mischer aus audio.mixer; null, wenn nicht aktiv.</summary>
+    public Mixers? Mixers
+    {
+        get { var t = Table("audio.mixer", 1); return t == 0 ? null : new Mixers(this, (N.AudioMixerV1*)t); }
     }
 
     /// <summary>Ordner der App aus sys.shell; null, wenn nicht aktiv.</summary>
@@ -2133,4 +2145,184 @@ public sealed unsafe class Actions
     public bool Released(int action) => _t->Released(action) != 0;
     public uint Count => _t->Count();
     public string? Name(int action) => Marshal.PtrToStringUTF8((nint)_t->Name(action));
+}
+
+/* ── audio.output, audio.mixer ────────────────────────────────────────── */
+
+public readonly record struct AudioFormat(uint SampleRate, uint Channels, uint FramesPerBuffer);
+public enum AudioState { Stopped = 0, Running, Suspended }
+
+/// <summary>Render-Funktion: verschränkte Samples füllen, Kanalzahl; läuft auf dem Audio-Thread.</summary>
+public delegate void AudioRender(Span<float> samples, uint channels);
+
+/// <summary>Audioausgabe aus audio.output.</summary>
+public sealed unsafe class AudioOutputs
+{
+    readonly Context _ctx;
+    readonly N.AudioOutputV1* _t;
+    internal AudioOutputs(Context ctx, N.AudioOutputV1* t) { _ctx = ctx; _t = t; }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    static void Render(nint user, float* samples, uint frames, uint channels)
+    {
+        var span = new Span<float>(samples, (int)(frames * channels));
+        // Eine Ausnahme darf nicht über die C-Grenze laufen: dann Stille.
+        try { ((AudioRender)GCHandle.FromIntPtr(user).Target!)(span, channels); }
+        catch { span.Clear(); }
+    }
+
+    /// <summary>Standardgerät öffnen (0 = Wert des Geräts); Unavailable = kein Gerät.</summary>
+    public (AudioOutputStream Stream, AudioFormat Format) Open(AudioRender render, uint sampleRate = 0, uint channels = 0, uint framesPerBuffer = 0)
+    {
+        _ctx.EnsureAlive();
+        var h = GCHandle.Alloc(render);
+        var cfg = new N.AudioConfig { SampleRate = sampleRate, Channels = channels, FramesPerBuffer = framesPerBuffer, Render = &Render, User = GCHandle.ToIntPtr(h) };
+        nint s = 0;
+        N.AudioFormatRaw f;
+        var st = _t->Open(&cfg, &s, &f);
+        if (st.Code != 0) { h.Free(); NhalException.Check(st); }
+        return (new AudioOutputStream(_t, s, h), new AudioFormat(f.SampleRate, f.Channels, f.FramesPerBuffer));
+    }
+}
+
+/// <summary>Offener Ausgabestrom; Dispose schließt ihn und gibt danach die Render-Funktion frei.</summary>
+public sealed unsafe class AudioOutputStream : IDisposable
+{
+    readonly N.AudioOutputV1* _t;
+    nint _s;
+    GCHandle _render;
+    internal AudioOutputStream(N.AudioOutputV1* t, nint s, GCHandle render) { _t = t; _s = s; _render = render; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(AudioOutputStream));
+    public void Start() => NhalException.Check(_t->Start(Handle));
+    public void Stop() => NhalException.Check(_t->Stop(Handle));
+    public AudioState State => (AudioState)_t->State(Handle);
+    public ulong FramesRendered => _t->FramesRendered(Handle);
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s); // danach ruft niemand mehr Render
+        _s = 0;
+        if (_render.IsAllocated) _render.Free();
+    }
+}
+
+public record struct PlayOptions(uint Bus = 0, float Volume = 1, float Pan = 0, float Pitch = 1, bool Loop = false)
+{
+    public PlayOptions() : this(0, 1, 0, 1, false) { }
+    internal N.PlayDesc Raw => new() { Bus = Bus, Volume = Volume, Pan = Pan, Pitch = Pitch, Loop = Loop ? (byte)1 : (byte)0 };
+}
+
+public enum BusFilter { None = 0, Lowpass, Highpass }
+
+/// <summary>Mischer aus audio.mixer.</summary>
+public sealed unsafe class Mixers
+{
+    readonly Context _ctx;
+    readonly N.AudioMixerV1* _t;
+    internal Mixers(Context ctx, N.AudioMixerV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>maxVoices 0 = 64, buses 0 = nur Master.</summary>
+    public Mixer Create(uint sampleRate, uint channels, uint maxVoices = 0, uint buses = 0)
+    {
+        _ctx.EnsureAlive();
+        var d = new N.MixerDesc { SampleRate = sampleRate, Channels = channels, MaxVoices = maxVoices, Buses = buses };
+        nint m = 0;
+        NhalException.Check(_t->Create(&d, &m));
+        return new Mixer(_t, m, channels);
+    }
+}
+
+/// <summary>
+/// Mischer: Render auf dem Audio-Thread, alles andere auf einem Steuer-Thread.
+/// Sounds und Strompuffer bleiben angeheftet, bis ihre Stimme fertig ist oder
+/// der Mischer freigegeben wird. Dispose erst, wenn Render nicht mehr läuft.
+/// </summary>
+public sealed unsafe class Mixer : IDisposable
+{
+    readonly N.AudioMixerV1* _t;
+    nint _m;
+    readonly uint _channels;
+    readonly List<(uint Voice, GCHandle Pin)> _keep = new();
+    readonly Dictionary<uint, (Queue<GCHandle> Bufs, uint Done)> _streams = new();
+    internal Mixer(N.AudioMixerV1* t, nint m, uint channels) { _t = t; _m = m; _channels = channels; }
+
+    nint Handle => _m != 0 ? _m : throw new ObjectDisposedException(nameof(Mixer));
+    bool HasStreams => _t->StructSize >= (uint)sizeof(N.AudioMixerV1);
+    void NeedStreams() { if (!HasStreams) throw new NhalException(Code.Unsupported, "audio.mixer", "stream_play fehlt in diesem Backend"); }
+
+    void Prune()
+    {
+        for (int i = _keep.Count - 1; i >= 0; --i)
+            if (_t->VoicePlaying(_m, _keep[i].Voice) == 0) { _keep[i].Pin.Free(); _keep.RemoveAt(i); }
+        foreach (var v in _streams.Keys.ToList())
+        {
+            var (bufs, done) = _streams[v];
+            if (_t->VoicePlaying(_m, v) == 0) { while (bufs.Count > 0) bufs.Dequeue().Free(); _streams.Remove(v); continue; }
+            uint played = _t->StreamPlayed(_m, v);
+            while (done < played && bufs.Count > 0) { bufs.Dequeue().Free(); ++done; }
+            _streams[v] = (bufs, done);
+        }
+    }
+
+    /// <summary>Spielt verschränkte Samples; das Array bleibt angeheftet, solange die Stimme spielt.</summary>
+    public uint Play(float[] samples, uint channels, uint sampleRate, PlayOptions options)
+    {
+        Prune();
+        var pin = GCHandle.Alloc(samples, GCHandleType.Pinned);
+        var s = new N.AudioSound { Samples = (float*)pin.AddrOfPinnedObject(), Frames = (uint)(samples.Length / Math.Max(1u, channels)), Channels = channels, SampleRate = sampleRate };
+        var d = options.Raw;
+        uint v = 0;
+        var st = _t->Play(Handle, &s, &d, &v);
+        if (st.Code != 0) { pin.Free(); NhalException.Check(st); }
+        _keep.Add((v, pin));
+        return v;
+    }
+    public void Stop(uint voice) => NhalException.Check(_t->VoiceStop(Handle, voice));
+    public void Set(uint voice, float volume, float pan, float pitch) => NhalException.Check(_t->VoiceSet(Handle, voice, volume, pan, pitch));
+    public bool Playing(uint voice) => _t->VoicePlaying(Handle, voice) != 0;
+    public uint VoicesActive => _t->VoicesActive(Handle);
+    public void BusVolume(uint bus, float volume) => NhalException.Check(_t->BusSetVolume(Handle, bus, volume));
+    /// <summary>cutoff in Hz (unter halber Rate), q > 0 (0,707 = ohne Überhöhung).</summary>
+    public void BusFilter(uint bus, BusFilter filter, float cutoff, float q) => NhalException.Check(_t->BusSetFilter(Handle, bus, (int)filter, cutoff, q));
+    public void BusParent(uint bus, uint parent) => NhalException.Check(_t->BusSetParent(Handle, bus, parent));
+    public void BusReverb(uint bus, float room, float damping, float wet) { NeedStreams(); NhalException.Check(_t->BusSetReverb(Handle, bus, room, damping, wet)); }
+
+    /// <summary>Audio-Thread: überschreibt out (Frames × Kanäle des Mischers).</summary>
+    public void Render(Span<float> output)
+    {
+        fixed (float* o = output) _t->Render(Handle, o, (uint)(output.Length / (int)Math.Max(1u, _channels)));
+    }
+
+    public uint StreamPlay(uint channels, uint sampleRate, PlayOptions options)
+    {
+        NeedStreams();
+        Prune();
+        var d = options.Raw;
+        uint v = 0;
+        NhalException.Check(_t->StreamPlay(Handle, channels, sampleRate, &d, &v));
+        _streams[v] = (new Queue<GCHandle>(), 0);
+        return v;
+    }
+    /// <summary>Hängt einen Puffer an; er bleibt angeheftet, bis er gespielt ist. Busy = Schlange voll.</summary>
+    public void StreamQueue(uint voice, float[] samples, uint channels)
+    {
+        NeedStreams();
+        Prune();
+        var pin = GCHandle.Alloc(samples, GCHandleType.Pinned);
+        var st = _t->StreamQueue(Handle, voice, (float*)pin.AddrOfPinnedObject(), (uint)(samples.Length / Math.Max(1u, channels)));
+        if (st.Code != 0) { pin.Free(); NhalException.Check(st); }
+        if (_streams.TryGetValue(voice, out var e)) e.Bufs.Enqueue(pin); else pin.Free();
+    }
+    public uint StreamPlayed(uint voice) => HasStreams ? _t->StreamPlayed(Handle, voice) : 0;
+
+    public void Dispose()
+    {
+        if (_m != 0) _t->Destroy(_m);
+        _m = 0;
+        foreach (var (_, p) in _keep) p.Free();
+        _keep.Clear();
+        foreach (var (q, _) in _streams.Values) while (q.Count > 0) q.Dequeue().Free();
+        _streams.Clear();
+    }
 }

@@ -20,7 +20,10 @@ C#-`Action`, ein Panic bzw. eine Ausnahme bleibt in der Aufgabe),
 `run`; ohne `native`, weil Produktcode keine OS-Handles braucht; macOS: nur im
 Hauptthread, darum läuft der Rust-Test ohne Test-Harness), `input.state`,
 `input.gamepad` und `input.actions` (Zustand mit Flanken, Gamepads, Aktionen
-mit Standardbelegung), `audio.decode` (WAV, FLAC, MP3 und Ogg
+mit Standardbelegung), `audio.output` (Render-Funktion als Closure bzw.
+Delegate) und `audio.mixer` (Stimmen, Busse, Filter, Hall, Ströme; Sounds und
+Puffer bleiben gehalten bzw. angeheftet, solange der Mischer sie lesen kann),
+`audio.decode` (WAV, FLAC, MP3 und Ogg
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;

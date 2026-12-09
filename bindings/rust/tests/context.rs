@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioMixer, AudioOutput, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -39,6 +39,8 @@ fn context_features_and_errors() {
         Request::optional::<NetWebSocket>(),
         Request::optional::<SysCrashReport>(),
         Request::optional::<ThreadScheduler>(),
+        Request::optional::<AudioMixer>(),
+        Request::optional::<AudioOutput>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -406,6 +408,66 @@ fn context_features_and_errors() {
         assert_eq!(sum.load(std::sync::atomic::Ordering::Relaxed), 5050);
         assert!(sch.capacity() >= 100);
         println!("thread.scheduler: Abhängigkeiten, 100 Aufgaben, Panic abgefangen ({} Worker)", sch.worker_count());
+    }
+    if let Some(mx) = ctx.mixers() {
+        let m = mx.create(48000, 2, 0, 2).unwrap();
+        let tone = Sound { samples: vec![1.0f32; 100].into(), channels: 1, sample_rate: 48000 };
+        let v = m.play(&tone, &PlayOptions::default()).unwrap();
+        assert!(m.playing(v) && m.voices_active() <= 1);
+        m.bus_filter(1, BusFilter::Lowpass, 2000.0, 0.707).unwrap();
+        m.bus_reverb(1, 0.5, 0.5, 0.0).unwrap();
+        m.bus_volume(0, 1.0).unwrap();
+        /* Render-Seite auf einem eigenen Thread, wie in einer Audioausgabe. */
+        let mut r = m.renderer();
+        let out = std::thread::spawn(move || {
+            let mut buf = vec![0f32; 2 * 256];
+            r.render(&mut buf);
+            buf
+        })
+        .join()
+        .unwrap();
+        assert!(out.iter().any(|&x| x > 0.1), "Mischer liefert Signal");
+        assert!(!m.playing(v), "Stimme nach 100 Frames fertig");
+        let sv = m.stream_play(1, 48000, &PlayOptions::default()).unwrap();
+        m.stream_queue(sv, vec![0.5; 32], 1).unwrap();
+        m.stream_queue(sv, vec![0.5; 32], 1).unwrap();
+        let mut r = m.renderer();
+        let mut buf = vec![0f32; 2 * 128];
+        r.render(&mut buf);
+        assert_eq!(m.stream_played(sv), 2);
+        m.stop(sv).unwrap();
+        println!("audio.mixer: Stimme, Bus mit Filter und Hall, Rendern auf eigenem Thread, Strom mit zwei Puffern");
+    }
+    if let Some(ao) = ctx.audio_outputs() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let c = calls.clone();
+        match ao.open(0, 2, 0, move |out: &mut [f32], _ch| {
+            out.fill(0.0); /* Stille */
+            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }) {
+            Err(e) => {
+                assert_eq!(e.code, Code::Unavailable, "{e:?}");
+                println!("audio.output: kein Gerät – {}", e.reason);
+            }
+            Ok((mut st, fmt)) => {
+                assert!(fmt.sample_rate > 0 && fmt.channels == 2);
+                st.start().unwrap();
+                for _ in 0..200 {
+                    if st.frames_rendered() > 0 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                st.stop().unwrap();
+                println!(
+                    "audio.output: {} Hz, {} Kanäle, {} Frames gerendert, Zustand {:?}",
+                    fmt.sample_rate,
+                    fmt.channels,
+                    st.frames_rendered(),
+                    st.state()
+                );
+            }
+        }
     }
     if let Some(sh) = ctx.shell() {
         let dir = sh.program_dir().unwrap();

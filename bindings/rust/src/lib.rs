@@ -2775,3 +2775,345 @@ impl Context {
         self.table::<InputActions>().map(|t| Actions { table: t })
     }
 }
+
+/* ── audio.output, audio.mixer ──────────────────────────────────────────── */
+
+pub struct AudioOutput;
+impl Feature for AudioOutput {
+    const NAME: &'static str = "audio.output";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_audio_output_v1;
+}
+pub struct AudioMixer;
+impl Feature for AudioMixer {
+    const NAME: &'static str = "audio.mixer";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_audio_mixer_v1;
+}
+
+/// Format, das das Gerät wirklich liefert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioFormat {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub frames_per_buffer: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioState {
+    Stopped,
+    Running,
+    /// Gestartet, aber vom System angehalten (Web: Autoplay-Sperre).
+    Suspended,
+}
+
+type RenderFn = Box<dyn FnMut(&mut [f32], u32) + Send + 'static>;
+
+unsafe extern "C" fn render_tramp(user: *mut std::ffi::c_void, samples: *mut f32, frames: u32, channels: u32) {
+    let f = unsafe { &mut *user.cast::<RenderFn>() };
+    let out = unsafe { std::slice::from_raw_parts_mut(samples, frames as usize * channels as usize) };
+    /* Ein Panic darf nicht über die C-Grenze laufen: dann Stille. */
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(out, channels))).is_err() {
+        out.fill(0.0);
+    }
+}
+
+/// Audioausgabe aus audio.output.
+#[derive(Clone, Copy)]
+pub struct AudioOutputs<'a> {
+    table: &'a sys::nhal_audio_output_v1,
+}
+
+impl<'a> AudioOutputs<'a> {
+    /// Öffnet das Standardgerät (0 = Wert des Geräts). `render(samples, channels)` läuft auf dem
+    /// Audio-Thread und füllt verschränkte Samples; es darf nicht blockieren. `Code::Unavailable` = kein Gerät.
+    pub fn open<F: FnMut(&mut [f32], u32) + Send + 'static>(
+        &self,
+        sample_rate: u32,
+        channels: u32,
+        frames_per_buffer: u32,
+        render: F,
+    ) -> Result<(OutputStream<'a>, AudioFormat), Error> {
+        let user: Box<RenderFn> = Box::new(Box::new(render));
+        let user = Box::into_raw(user);
+        let cfg = sys::nhal_audio_config { sample_rate, channels, frames_per_buffer, render: Some(render_tramp), user: user.cast() };
+        let mut raw = std::ptr::null_mut();
+        let mut fmt = sys::nhal_audio_format::default();
+        if let Err(e) = check(unsafe { (self.table.open)(&cfg, &mut raw, &mut fmt) }) {
+            drop(unsafe { Box::from_raw(user) });
+            return Err(e);
+        }
+        Ok((
+            OutputStream { table: self.table, raw, user },
+            AudioFormat { sample_rate: fmt.sample_rate, channels: fmt.channels, frames_per_buffer: fmt.frames_per_buffer },
+        ))
+    }
+}
+
+/// Offener Ausgabestrom; `Drop` schließt ihn und gibt danach die Render-Funktion frei.
+pub struct OutputStream<'a> {
+    table: &'a sys::nhal_audio_output_v1,
+    raw: *mut sys::nhal_audio_out_stream,
+    user: *mut RenderFn,
+}
+
+impl OutputStream<'_> {
+    pub fn start(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.start)(self.raw) })
+    }
+    pub fn stop(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.stop)(self.raw) })
+    }
+    pub fn state(&self) -> AudioState {
+        match unsafe { (self.table.state)(self.raw) } {
+            1 => AudioState::Running,
+            2 => AudioState::Suspended,
+            _ => AudioState::Stopped,
+        }
+    }
+    /// Gelieferte Frames (zum Synchronisieren).
+    pub fn frames_rendered(&self) -> u64 {
+        unsafe { (self.table.frames_rendered)(self.raw) }
+    }
+}
+
+impl Drop for OutputStream<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            (self.table.close)(self.raw); /* danach ruft niemand mehr render */
+            drop(Box::from_raw(self.user));
+        }
+    }
+}
+
+/// PCM-Sound für den Mischer: verschränkte Samples, Kanäle, Rate.
+#[derive(Clone, Debug)]
+pub struct Sound {
+    pub samples: std::sync::Arc<[f32]>,
+    pub channels: u32,
+    pub sample_rate: u32,
+}
+
+/// Wie eine Stimme spielt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayOptions {
+    pub bus: u32,
+    /// Linear, 1 = unverändert.
+    pub volume: f32,
+    /// −1 links … 0 Mitte … 1 rechts.
+    pub pan: f32,
+    /// 1 = Originaltonhöhe, 2 = eine Oktave höher.
+    pub pitch: f32,
+    pub looping: bool,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        PlayOptions { bus: 0, volume: 1.0, pan: 0.0, pitch: 1.0, looping: false }
+    }
+}
+
+impl PlayOptions {
+    fn raw(&self) -> sys::nhal_audio_play_desc {
+        sys::nhal_audio_play_desc { bus: self.bus, volume: self.volume, pan: self.pan, pitch: self.pitch, loop_: self.looping }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusFilter {
+    None,
+    Lowpass,
+    Highpass,
+}
+
+/// Stimme im Mischer (0 = keine).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Voice(pub u32);
+
+/// Gemeinsamer Kern: der C-Mischer und alles, was er noch lesen könnte.
+/// Erst wenn Steuerseite und alle Renderer weg sind, wird er zerstört.
+struct MixerCore {
+    table: *const sys::nhal_audio_mixer_v1,
+    raw: *mut sys::nhal_audio_mixer,
+    /* Nur der Steuer-Thread fasst das an; render() liest die Samples direkt. */
+    keep: std::sync::Mutex<Vec<(u32, std::sync::Arc<[f32]>)>>,
+    streams: std::sync::Mutex<Vec<(u32, std::collections::VecDeque<Vec<f32>>, u32)>>,
+}
+
+/* Der C-Mischer ist für genau das gebaut: render() auf dem Audio-Thread,
+ * alles andere auf einem Steuer-Thread, dazwischen eine Schlange ohne Sperren. */
+unsafe impl Send for MixerCore {}
+unsafe impl Sync for MixerCore {}
+
+impl Drop for MixerCore {
+    fn drop(&mut self) {
+        unsafe { ((*self.table).destroy)(self.raw) };
+    }
+}
+
+/// Steuerseite des Mischers (ein Thread). `renderer()` liefert die Seite für den Audio-Thread.
+pub struct Mixer {
+    core: std::sync::Arc<MixerCore>,
+    channels: u32,
+    _not_sync: PhantomData<std::cell::Cell<()>>,
+}
+
+/// Render-Seite des Mischers für den Audio-Thread (z. B. in `AudioOutputs::open`).
+pub struct MixerRenderer {
+    core: std::sync::Arc<MixerCore>,
+    channels: u32,
+}
+
+impl MixerRenderer {
+    /// Überschreibt `out` (Länge = Frames × Kanäle des Mischers).
+    pub fn render(&mut self, out: &mut [f32]) {
+        let frames = out.len() / self.channels.max(1) as usize;
+        unsafe { ((*self.core.table).render)(self.core.raw, out.as_mut_ptr(), frames as u32) };
+    }
+}
+
+/// Mischer aus audio.mixer.
+#[derive(Clone, Copy)]
+pub struct Mixers<'a> {
+    table: &'a sys::nhal_audio_mixer_v1,
+}
+
+impl Mixers<'_> {
+    /// Mischer für `sample_rate` und `channels`; max_voices 0 = 64, buses 0 = nur Master.
+    /// Der Mischer darf den Kontext nicht überleben.
+    pub fn create(&self, sample_rate: u32, channels: u32, max_voices: u32, buses: u32) -> Result<Mixer, Error> {
+        let d = sys::nhal_audio_mixer_desc { sample_rate, channels, max_voices, buses };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.create)(&d, &mut raw) })?;
+        Ok(Mixer {
+            core: std::sync::Arc::new(MixerCore {
+                table: self.table,
+                raw,
+                keep: Default::default(),
+                streams: Default::default(),
+            }),
+            channels,
+            _not_sync: PhantomData,
+        })
+    }
+}
+
+impl Mixer {
+    fn t(&self) -> &sys::nhal_audio_mixer_v1 {
+        unsafe { &*self.core.table }
+    }
+    fn has_streams(&self) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_audio_mixer_v1, bus_set_reverb) + std::mem::size_of::<usize>();
+        if (self.t().struct_size as usize) < end {
+            return Err(missing(AudioMixer::NAME, "stream_play"));
+        }
+        Ok(())
+    }
+    /// Seite für den Audio-Thread.
+    pub fn renderer(&self) -> MixerRenderer {
+        MixerRenderer { core: self.core.clone(), channels: self.channels }
+    }
+    /// Gibt Sounds und Puffer frei, die keine Stimme mehr liest.
+    fn prune(&self) {
+        let t = self.t();
+        self.core.keep.lock().unwrap().retain(|(v, _)| unsafe { (t.voice_playing)(self.core.raw, *v) });
+        self.core.streams.lock().unwrap().retain_mut(|(v, bufs, done)| {
+            if !unsafe { (t.voice_playing)(self.core.raw, *v) } {
+                return false;
+            }
+            let played = unsafe { (t.stream_played)(self.core.raw, *v) };
+            while *done < played && !bufs.is_empty() {
+                bufs.pop_front();
+                *done += 1;
+            }
+            true
+        });
+    }
+    pub fn play(&self, sound: &Sound, opts: &PlayOptions) -> Result<Voice, Error> {
+        self.prune();
+        let frames = sound.samples.len() / sound.channels.max(1) as usize;
+        let s = sys::nhal_audio_sound {
+            samples: sound.samples.as_ptr(),
+            frames: frames as u32,
+            channels: sound.channels,
+            sample_rate: sound.sample_rate,
+        };
+        let mut v = 0u32;
+        check(unsafe { (self.t().play)(self.core.raw, &s, &opts.raw(), &mut v) })?;
+        self.core.keep.lock().unwrap().push((v, sound.samples.clone()));
+        Ok(Voice(v))
+    }
+    pub fn stop(&self, voice: Voice) -> Result<(), Error> {
+        check(unsafe { (self.t().voice_stop)(self.core.raw, voice.0) })
+    }
+    pub fn set(&self, voice: Voice, volume: f32, pan: f32, pitch: f32) -> Result<(), Error> {
+        check(unsafe { (self.t().voice_set)(self.core.raw, voice.0, volume, pan, pitch) })
+    }
+    /// false, sobald die Stimme fertig, gestoppt oder unbekannt ist.
+    pub fn playing(&self, voice: Voice) -> bool {
+        unsafe { (self.t().voice_playing)(self.core.raw, voice.0) }
+    }
+    pub fn voices_active(&self) -> u32 {
+        unsafe { (self.t().voices_active)(self.core.raw) }
+    }
+    pub fn bus_volume(&self, bus: u32, volume: f32) -> Result<(), Error> {
+        check(unsafe { (self.t().bus_set_volume)(self.core.raw, bus, volume) })
+    }
+    /// cutoff in Hz (unter halber Rate), q > 0 (0,707 = ohne Überhöhung).
+    pub fn bus_filter(&self, bus: u32, filter: BusFilter, cutoff: f32, q: f32) -> Result<(), Error> {
+        let f = match filter {
+            BusFilter::None => 0,
+            BusFilter::Lowpass => 1,
+            BusFilter::Highpass => 2,
+        };
+        check(unsafe { (self.t().bus_set_filter)(self.core.raw, bus, f, cutoff, q) })
+    }
+    /// parent < bus; Bus 0 hat keinen.
+    pub fn bus_parent(&self, bus: u32, parent: u32) -> Result<(), Error> {
+        check(unsafe { (self.t().bus_set_parent)(self.core.raw, bus, parent) })
+    }
+    /// Hall: room, damping, wet je 0..1; wet 0 = aus.
+    pub fn bus_reverb(&self, bus: u32, room: f32, damping: f32, wet: f32) -> Result<(), Error> {
+        self.has_streams()?;
+        check(unsafe { (self.t().bus_set_reverb)(self.core.raw, bus, room, damping, wet) })
+    }
+    /// Stimme ohne festen Sound; Puffer kommen mit `stream_queue` (looping muss false sein).
+    pub fn stream_play(&self, channels: u32, sample_rate: u32, opts: &PlayOptions) -> Result<Voice, Error> {
+        self.has_streams()?;
+        self.prune();
+        let mut v = 0u32;
+        check(unsafe { (self.t().stream_play)(self.core.raw, channels, sample_rate, &opts.raw(), &mut v) })?;
+        self.core.streams.lock().unwrap().push((v, Default::default(), 0));
+        Ok(Voice(v))
+    }
+    /// Hängt einen Puffer an (verschränkt); NHAL hält ihn, bis er gespielt ist. `Code::Busy` = Schlange voll.
+    pub fn stream_queue(&self, voice: Voice, samples: Vec<f32>, channels: u32) -> Result<(), Error> {
+        self.has_streams()?;
+        self.prune();
+        let frames = samples.len() / channels.max(1) as usize;
+        check(unsafe { (self.t().stream_queue)(self.core.raw, voice.0, samples.as_ptr(), frames as u32) })?;
+        let mut st = self.core.streams.lock().unwrap();
+        if let Some((_, bufs, _)) = st.iter_mut().find(|(v, _, _)| *v == voice.0) {
+            bufs.push_back(samples); /* Vec bewegen ändert den Heap-Zeiger nicht */
+        }
+        Ok(())
+    }
+    /// Zahl der fertig gespielten Puffer seit stream_play.
+    pub fn stream_played(&self, voice: Voice) -> u32 {
+        if self.has_streams().is_err() {
+            return 0;
+        }
+        unsafe { (self.t().stream_played)(self.core.raw, voice.0) }
+    }
+}
+
+impl Context {
+    /// Audioausgabe aus audio.output, falls aktiv.
+    pub fn audio_outputs(&self) -> Option<AudioOutputs<'_>> {
+        self.table::<AudioOutput>().map(|t| AudioOutputs { table: t })
+    }
+    /// Mischer aus audio.mixer, falls aktiv.
+    pub fn mixers(&self) -> Option<Mixers<'_>> {
+        self.table::<AudioMixer>().map(|t| Mixers { table: t })
+    }
+}

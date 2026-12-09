@@ -28,7 +28,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
                              Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
-                             Request.Want("input.gamepad", 1), Request.Want("input.actions", 1)))
+                             Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
+                             Request.Want("audio.mixer", 1), Request.Want("audio.output", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -470,6 +471,45 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             Check(act.Down(boost) && act.Count >= 9, "Aktionen zählen");
             Console.WriteLine("csharp_test: input.actions – Standardbelegung, eigene Aktion mit Taste und Rad, Werte und Flanken");
         }
+    }
+    if (ctx.Mixers is { } mixers)
+    {
+        using var mixer = mixers.Create(48000, 2, 0, 2);
+        var tone = Enumerable.Repeat(1.0f, 100).ToArray();
+        uint voice = mixer.Play(tone, 1, 48000, new PlayOptions());
+        Check(mixer.Playing(voice), "Stimme spielt");
+        mixer.BusFilter(1, BusFilter.Lowpass, 2000, 0.707f);
+        mixer.BusReverb(1, 0.5f, 0.5f, 0);
+        mixer.BusVolume(0, 1);
+        var outBuf = new float[2 * 256];
+        var th = new Thread(() => mixer.Render(outBuf)); // Render-Seite auf eigenem Thread
+        th.Start();
+        th.Join();
+        Check(outBuf.Any(x => x > 0.1f) && !mixer.Playing(voice), "Mischer liefert Signal, Stimme fertig");
+        uint sv = mixer.StreamPlay(1, 48000, new PlayOptions());
+        mixer.StreamQueue(sv, Enumerable.Repeat(0.5f, 32).ToArray(), 1);
+        mixer.StreamQueue(sv, Enumerable.Repeat(0.5f, 32).ToArray(), 1);
+        mixer.Render(new float[2 * 128]);
+        Check(mixer.StreamPlayed(sv) == 2, "Strom mit zwei Puffern");
+        mixer.Stop(sv);
+        Console.WriteLine("csharp_test: audio.mixer – Stimme, Bus mit Filter und Hall, Rendern auf eigenem Thread, Strom mit zwei Puffern");
+    }
+    if (ctx.AudioOutputs is { } outs)
+    {
+        long calls = 0;
+        try
+        {
+            var (stream, fmt) = outs.Open((samples, ch) => { samples.Clear(); Interlocked.Increment(ref calls); }, 0, 2);
+            using (stream)
+            {
+                Check(fmt.SampleRate > 0 && fmt.Channels == 2, "Ausgabeformat");
+                stream.Start();
+                for (int i = 0; i < 200 && stream.FramesRendered == 0; ++i) Thread.Sleep(10);
+                stream.Stop();
+                Console.WriteLine($"csharp_test: audio.output – {fmt.SampleRate} Hz, {fmt.Channels} Kanäle, {stream.FramesRendered} Frames gerendert");
+            }
+        }
+        catch (NhalException e) when (e.Code == Code.Unavailable) { Console.WriteLine($"csharp_test: audio.output – kein Gerät ({e.Reason})"); }
     }
     if (ctx.Shell is { } sh)
     {

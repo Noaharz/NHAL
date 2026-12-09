@@ -580,3 +580,56 @@ public unsafe struct InputActionsV1
     public delegate* unmanaged[Cdecl]<uint> Count;
     public delegate* unmanaged[Cdecl]<int, byte*> Name;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioConfig
+{
+    public uint SampleRate, Channels, FramesPerBuffer;
+    public delegate* unmanaged[Cdecl]<nint, float*, uint, uint, void> Render;
+    public nint User;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct AudioFormatRaw { public uint SampleRate, Channels, FramesPerBuffer; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioOutputV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<AudioConfig*, nint*, AudioFormatRaw*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, Status> Start;
+    public delegate* unmanaged[Cdecl]<nint, Status> Stop;
+    public delegate* unmanaged[Cdecl]<nint, int> State;
+    public delegate* unmanaged[Cdecl]<nint, ulong> FramesRendered;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioSound { public float* Samples; public uint Frames, Channels, SampleRate; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MixerDesc { public uint SampleRate, Channels, MaxVoices, Buses; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PlayDesc { public uint Bus; public float Volume, Pan, Pitch; public byte Loop; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioMixerV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<MixerDesc*, nint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<nint, AudioSound*, PlayDesc*, uint*, Status> Play;
+    public delegate* unmanaged[Cdecl]<nint, uint, Status> VoiceStop;
+    public delegate* unmanaged[Cdecl]<nint, uint, float, float, float, Status> VoiceSet;
+    public delegate* unmanaged[Cdecl]<nint, uint, byte> VoicePlaying;
+    public delegate* unmanaged[Cdecl]<nint, uint, float, Status> BusSetVolume;
+    public delegate* unmanaged[Cdecl]<nint, uint, int, float, float, Status> BusSetFilter;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, Status> BusSetParent;
+    public delegate* unmanaged[Cdecl]<nint, float*, uint, void> Render;
+    public delegate* unmanaged[Cdecl]<nint, uint> VoicesActive;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, PlayDesc*, uint*, Status> StreamPlay;
+    public delegate* unmanaged[Cdecl]<nint, uint, float*, uint, Status> StreamQueue;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint> StreamPlayed;
+    public delegate* unmanaged[Cdecl]<nint, uint, float, float, float, Status> BusSetReverb;
+}

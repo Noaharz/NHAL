@@ -829,3 +829,84 @@ pub struct nhal_input_actions_v1 {
     pub count: unsafe extern "C" fn() -> u32,
     pub name: unsafe extern "C" fn(i32) -> *const c_char,
 }
+
+/* audio.output v1 */
+pub enum nhal_audio_out_stream {}
+pub type nhal_audio_render_fn = Option<unsafe extern "C" fn(*mut c_void, *mut f32, u32, u32)>;
+
+#[repr(C)]
+pub struct nhal_audio_config {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub frames_per_buffer: u32,
+    pub render: nhal_audio_render_fn,
+    pub user: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct nhal_audio_format {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub frames_per_buffer: u32,
+}
+
+#[repr(C)]
+pub struct nhal_audio_output_v1 {
+    pub struct_size: u32,
+    pub open: unsafe extern "C" fn(*const nhal_audio_config, *mut *mut nhal_audio_out_stream, *mut nhal_audio_format) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_audio_out_stream),
+    pub start: unsafe extern "C" fn(*mut nhal_audio_out_stream) -> nhal_status,
+    pub stop: unsafe extern "C" fn(*mut nhal_audio_out_stream) -> nhal_status,
+    pub state: unsafe extern "C" fn(*const nhal_audio_out_stream) -> c_int,
+    pub frames_rendered: unsafe extern "C" fn(*const nhal_audio_out_stream) -> u64,
+}
+
+/* audio.mixer v1 */
+pub enum nhal_audio_mixer {}
+
+#[repr(C)]
+pub struct nhal_audio_sound {
+    pub samples: *const f32,
+    pub frames: u32,
+    pub channels: u32,
+    pub sample_rate: u32,
+}
+
+#[repr(C)]
+pub struct nhal_audio_mixer_desc {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub max_voices: u32,
+    pub buses: u32,
+}
+
+#[repr(C)]
+pub struct nhal_audio_play_desc {
+    pub bus: u32,
+    pub volume: f32,
+    pub pan: f32,
+    pub pitch: f32,
+    pub loop_: bool,
+}
+
+#[repr(C)]
+pub struct nhal_audio_mixer_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*const nhal_audio_mixer_desc, *mut *mut nhal_audio_mixer) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(*mut nhal_audio_mixer),
+    pub play: unsafe extern "C" fn(*mut nhal_audio_mixer, *const nhal_audio_sound, *const nhal_audio_play_desc, *mut u32) -> nhal_status,
+    pub voice_stop: unsafe extern "C" fn(*mut nhal_audio_mixer, u32) -> nhal_status,
+    pub voice_set: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, f32, f32, f32) -> nhal_status,
+    pub voice_playing: unsafe extern "C" fn(*const nhal_audio_mixer, u32) -> bool,
+    pub bus_set_volume: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, f32) -> nhal_status,
+    pub bus_set_filter: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, c_int, f32, f32) -> nhal_status,
+    pub bus_set_parent: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, u32) -> nhal_status,
+    pub render: unsafe extern "C" fn(*mut nhal_audio_mixer, *mut f32, u32),
+    pub voices_active: unsafe extern "C" fn(*const nhal_audio_mixer) -> u32,
+    /* hinten angehängt; vorhanden, wenn struct_size sie abdeckt */
+    pub stream_play: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, u32, *const nhal_audio_play_desc, *mut u32) -> nhal_status,
+    pub stream_queue: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, *const f32, u32) -> nhal_status,
+    pub stream_played: unsafe extern "C" fn(*const nhal_audio_mixer, u32) -> u32,
+    pub bus_set_reverb: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, f32, f32, f32) -> nhal_status,
+}
