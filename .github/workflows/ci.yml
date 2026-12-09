@@ -158,6 +158,31 @@ jobs:
       - name: Bauen und testen (node und headless Chrome)
         run: ./nhal build --web --werror --test --browser
 
+  shaders:
+    # Slang-Shader neu übersetzen und mit den eingecheckten Headern vergleichen.
+    # Feste Slang-Version, Prüfsumme hier im Repo; bei Abweichung bricht der Job ab.
+    runs-on: ubuntu-latest
+    env:
+      SLANG_VERSION: "2026.23.1"
+      SLANG_SHA256: "2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Slang laden und prüfen
+        run: |
+          f="slang-${SLANG_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/$f"
+          echo "${SLANG_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/slang"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/slang"
+          echo "NHAL_SLANGC=$RUNNER_TEMP/slang/bin/slangc" >> "$GITHUB_ENV"
+      - name: Header neu erzeugen und vergleichen
+        run: |
+          ./nhal shader --header-out "$RUNNER_TEMP/gen" tests/features/slang/*.slang
+          diff -ru tests/features/slang/gen "$RUNNER_TEMP/gen" || { echo "Header veraltet: ./nhal shader --header-out tests/features/slang/gen tests/features/slang/*.slang"; exit 1; }
+
   check:
     runs-on: ubuntu-latest
     steps:

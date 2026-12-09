@@ -158,8 +158,8 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   handgeschriebenen Shader (Test `slang`). ✅ Metal übersetzt MSL mit
   `NHAL_ENTRY_`-Abschnitten je Einstiegspunkt (nötig für Mesh-Shader aus Slang).
   ✅ `include/nhal/shader/nhal.slangh` (Bindungen, Push-Konstanten), ✅
-  `./nhal shader`. Offen: Slang in der CI (Header neu erzeugen und
-  vergleichen), Helfer für Rust (`build.rs`) und C# (MSBuild), Bindungslisten
+  `./nhal shader`. ✅ CI-Job `shaders`: feste Slang-Version mit Prüfsumme,
+  Header neu erzeugen und vergleichen. Offen: Helfer für Rust (`build.rs`) und C# (MSBuild), Bindungslisten
   aus der Reflexion.
 
 ## Offene Designfragen
