@@ -500,7 +500,7 @@ public unsafe struct WindowBasicV1
     public delegate* unmanaged[Cdecl]<uint, byte*, Status> SetTitle;
     public delegate* unmanaged[Cdecl]<uint, uint, uint, Status> SetSize;
     public delegate* unmanaged[Cdecl]<uint, WindowSizeRaw*, Status> Size;
-    public nint Native; // bewusst nicht verpackt: Produktcode braucht keine OS-Handles
+    public delegate* unmanaged[Cdecl]<uint, WindowNative*, Status> Native; // nur intern für gfx-Oberflächen, nie öffentlich
     public delegate* unmanaged[Cdecl]<uint, byte> Focused;
     public delegate* unmanaged[Cdecl]<void> PollEvents;
     public delegate* unmanaged[Cdecl]<uint, byte> WaitEvents;
@@ -684,15 +684,15 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<GfxTextureDesc*, nint*, Status> TextureCreate;
     public delegate* unmanaged[Cdecl]<nint, void> TextureDestroy;
     public delegate* unmanaged[Cdecl]<nint, void*, uint, Status> TextureWrite;
-    public nint SamplerCreate;
-    public nint SamplerDestroy;
+    public delegate* unmanaged[Cdecl]<GfxSamplerDesc*, nint*, Status> SamplerCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> SamplerDestroy;
     public delegate* unmanaged[Cdecl]<GfxShaderDesc*, nint*, Status> ShaderCreate;
     public delegate* unmanaged[Cdecl]<nint, void> ShaderDestroy;
     public nint GroupLayoutCreate;
     public nint GroupLayoutDestroy;
     public nint GroupCreate;
     public nint GroupDestroy;
-    public nint RenderPipelineCreate;
+    public delegate* unmanaged[Cdecl]<GfxRenderPipelineDesc*, nint*, Status> RenderPipelineCreate;
     public delegate* unmanaged[Cdecl]<GfxComputePipelineDesc*, nint*, Status> ComputePipelineCreate;
     public delegate* unmanaged[Cdecl]<nint, void> PipelineDestroy;
     public nint QuerySetCreate;
@@ -709,28 +709,28 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, void> PassEnd;
     public delegate* unmanaged[Cdecl]<nint, nint, void> PassSetPipeline;
     public delegate* unmanaged[Cdecl]<nint, uint, nint, ulong, ulong, void> PassSetBuffer;
-    public nint PassSetTexture;
-    public nint PassSetSampler;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetTexture;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetSampler;
     public nint PassSetGroup;
     public delegate* unmanaged[Cdecl]<nint, void*, uint, void> PassSetConstants;
-    public nint PassSetVertexBuffer;
-    public nint PassSetIndexBuffer;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, ulong, void> PassSetVertexBuffer;
+    public delegate* unmanaged[Cdecl]<nint, nint, int, ulong, void> PassSetIndexBuffer;
     public delegate* unmanaged[Cdecl]<nint, float, float, float, float, void> PassSetViewport;
     public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, uint, void> PassSetScissor;
-    public nint PassDraw;
-    public nint PassDrawIndexed;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, uint, void> PassDraw;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, int, uint, void> PassDrawIndexed;
     public nint PassDrawIndirect;
     public nint PassDrawIndexedIndirect;
     public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, void> PassDispatch;
     public nint PassDispatchIndirect;
     public nint PassBeginOcclusion;
     public nint PassEndOcclusion;
-    public nint SurfaceCreate;
-    public nint SurfaceDestroy;
-    public nint SurfaceConfigure;
-    public nint SurfaceFormat;
-    public nint SurfaceAcquire;
-    public nint SurfacePresent;
+    public delegate* unmanaged[Cdecl]<GfxSurfaceDesc*, nint*, Status> SurfaceCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> SurfaceDestroy;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, byte, Status> SurfaceConfigure;
+    public delegate* unmanaged[Cdecl]<nint, int> SurfaceFormat;
+    public delegate* unmanaged[Cdecl]<nint, nint*, Status> SurfaceAcquire;
+    public delegate* unmanaged[Cdecl]<nint, Status> SurfacePresent;
     public nint TextureViewCreate;
     public nint TextureWriteLevel;
     public nint PassSetStencilReference;
@@ -744,7 +744,7 @@ public unsafe struct GfxDeviceV2
     public nint GroupPoolCreate;
     public nint GroupPoolReset;
     public nint GroupPoolDestroy;
-    public nint SurfaceConfigureEx;
+    public delegate* unmanaged[Cdecl]<nint, GfxSurfaceConfig*, Status> SurfaceConfigureEx;
     public nint SurfaceDepth;
     public nint CommandsGenerateMipmaps;
     public nint DepthResolveSupport;
@@ -872,4 +872,57 @@ public unsafe struct UiBasicV1
     public delegate* unmanaged[Cdecl]<nint, byte**, void> TableHeader;
     public delegate* unmanaged[Cdecl]<nint, void> TableNextColumn, TableEnd;
     public delegate* unmanaged[Cdecl]<nint, nint, float, void> SetFont;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WindowNative { public int Kind; public nint Handle; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxSurfaceDesc { public int Kind; public nint Handle; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxSurfaceConfig { public uint Width, Height; public byte Vsync, Srgb; public int DepthFormat; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxSamplerDesc { public int Filter, Address, MipFilter; public byte CompareEnable; public int Compare; public uint MaxAnisotropy; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxVertexAttribute { public int Format; public uint Offset, Location; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxVertexBufferLayout
+{
+    public uint Stride;
+    public byte PerInstance;
+    public uint AttributeCount;
+    public GfxVertexAttribute A0, A1, A2, A3, A4, A5, A6, A7;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxColorTarget { public int Format, Blend; public uint WriteMask; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxStencilFace { public int Compare, FailOp, DepthFailOp, PassOp; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxRenderPipelineDesc
+{
+    public nint Shader;
+    public byte* VertexEntry, FragmentEntry;
+    public uint VertexBufferCount;
+    public GfxVertexBufferLayout* VertexBuffers;
+    public uint BindingCount;
+    public GfxBindingDesc* Bindings;
+    public nint Group0, Group1, Group2;
+    public uint ConstantsSize, ColorCount;
+    public GfxColorTarget Color0, Color1, Color2, Color3;
+    public int DepthFormat;
+    public byte DepthTest, DepthWrite;
+    public int DepthCompare, Topology, Cull, FrontFace;
+    public uint SampleCount;
+    public byte StencilTest;
+    public GfxStencilFace StencilFront, StencilBack;
+    public uint StencilReadMask, StencilWriteMask;
+    public int DepthBias;
+    public float DepthBiasSlope, DepthBiasClamp;
 }

@@ -711,6 +711,89 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                     Console.WriteLine("csharp_test: ui.basic – Button, Checkbox, Slider, Textfeld, Liste, Fenster ziehen; Bild gezeichnet");
                 }
             }
+            // Render-Pipelines wie in tests/features/gfx_test.c
+            {
+                using var rsh = gpu.CreateShader(new ShaderSource { Msl = "#include <metal_stdlib>\nusing namespace metal;\nstruct VIn { float2 p [[attribute(0)]]; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut vs(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.p, 0.0, 1.0); return o; }\nfragment float4 fs(constant float4& color [[buffer(0)]]) { return color; }\nstruct TOut { float4 pos [[position]]; float2 uv; };\nvertex TOut tvs(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    TOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = float2(x, y); return o;\n}\nfragment float4 tfs(TOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(1)]]) {\n    return tex.sample(smp, in.uv);\n}\n", Wgsl = "struct Params { color: vec4<f32> };\n@group(0) @binding(0) var<uniform> params: Params;\n@vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }\n@fragment fn fs() -> @location(0) vec4<f32> { return params.color; }\nstruct TOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };\n@vertex fn tvs(@builtin(vertex_index) i: u32) -> TOut {\n    let x = f32((i << 1u) & 2u); let y = f32(i & 2u);\n    var o: TOut; o.pos = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = vec2<f32>(x, y); return o;\n}\n@group(0) @binding(0) var tex: texture_2d<f32>;\n@group(0) @binding(1) var smp: sampler;\n@fragment fn tfs(v: TOut) -> @location(0) vec4<f32> { return textureSample(tex, smp, v.uv); }\n", Hlsl = "cbuffer Params : register(b0) { float4 color; };\nTexture2D tex : register(t0);\nSamplerState smp : register(s1);\nfloat4 vs(float2 p : TEXCOORD0) : SV_Position { return float4(p, 0.0, 1.0); }\nfloat4 fs() : SV_Target { return color; }\nstruct TOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\nTOut tvs(uint i : SV_VertexID) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    TOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = float2(x, y); return o;\n}\nfloat4 tfs(TOut v) : SV_Target { return tex.Sample(smp, v.uv); }\n", Glsl = "#ifdef NHAL_ENTRY_vs\nlayout(location = 0) in vec2 p;\nvoid vs() { gl_Position = vec4(p, 0.0, 1.0); }\n#endif\n#ifdef NHAL_ENTRY_fs\nlayout(set = 0, binding = 0) uniform Params { vec4 color; };\nlayout(location = 0) out vec4 o;\nvoid fs() { o = color; }\n#endif\n#ifdef NHAL_ENTRY_tvs\nlayout(location = 0) out vec2 uv;\nvoid tvs() {\n    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); uv = vec2(x, y);\n}\n#endif\n#ifdef NHAL_ENTRY_tfs\nlayout(location = 0) in vec2 uv;\nlayout(set = 0, binding = 0) uniform texture2D tex;\nlayout(set = 0, binding = 1) uniform sampler smp;\nlayout(location = 0) out vec4 o;\nvoid tfs() { o = texture(sampler2D(tex, smp), uv); }\n#endif\n" });
+                using var rvb = gpu.CreateBuffer(new float[] { -1, -1, 0, -1, 0, 1, -1, 1 }, BufferUsage.Vertex);
+                using var rib = gpu.CreateBuffer(12, BufferUsage.Index, MemoryMarshal.AsBytes<ushort>(new ushort[] { 0, 1, 2, 0, 2, 3 }));
+                using var rub = gpu.CreateBuffer(512, BufferUsage.Uniform | BufferUsage.CopyDst);
+                rub.Write(256, MemoryMarshal.AsBytes<float>(new float[] { 1, 0, 0, 1 }));
+                using var rpipe = gpu.CreateRenderPipeline(rsh, new RenderPipelineDesc
+                {
+                    VertexBuffers = new[] { new VertexLayout(8, new[] { new VertexAttribute(VertexFormat.Float32x2, 0, 0) }) },
+                    Bindings = new[] { (0u, BindingKind.UniformBuffer) },
+                    Cull = Cull.Back,
+                });
+                using var rtarget = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                using var rrb = gpu.CreateBuffer(256 * 64, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(rtarget, (0, 0, 1, 1)))
+                    {
+                        p.SetPipeline(rpipe); p.SetVertexBuffer(0, rvb); p.SetIndexBuffer(rib); p.SetBuffer(0, rub, 256, 16);
+                        p.DrawIndexed(6);
+                    }
+                    c.CopyTextureToBuffer(rtarget, rrb, 0, 256);
+                    c.Submit();
+                }
+                var rpx = rrb.Read(0, 256 * 64);
+                Check(BitConverter.ToUInt32(rpx, 32 * 256 + 8 * 4) == 0xFF0000FF && BitConverter.ToUInt32(rpx, 32 * 256 + 56 * 4) == 0xFFFF0000, "Render: links rot, rechts blau");
+                var checkerPx = new byte[64];
+                for (int i = 0; i < 16; ++i) { int x = i % 4, y = i / 4; checkerPx[i * 4] = (byte)(x * 60); checkerPx[i * 4 + 1] = (byte)(y * 60); checkerPx[i * 4 + 2] = (byte)(((x + y) & 1) == 1 ? 255 : 0); checkerPx[i * 4 + 3] = 255; }
+                using var rtex = gpu.CreateTexture(4, 4, Format.Rgba8Unorm, TextureUsage.Sampled | TextureUsage.CopyDst);
+                rtex.Write(checkerPx, 16);
+                using var rsmp = gpu.CreateSampler();
+                using var tpipe = gpu.CreateRenderPipeline(rsh, new RenderPipelineDesc { VertexEntry = "tvs", FragmentEntry = "tfs", Bindings = new[] { (0u, BindingKind.SampledTexture), (1u, BindingKind.Sampler) } });
+                using var rsmall = gpu.CreateTexture(4, 4, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(rsmall, (0, 0, 0, 0))) { p.SetPipeline(tpipe); p.SetTexture(0, rtex); p.Draw(3); }
+                    try { c.Submit(); Check(false, "fehlende Bindung"); }
+                    catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "fehlende Bindung gemeldet"); }
+                }
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(rsmall, (0, 0, 0, 0))) { p.SetPipeline(tpipe); p.SetTexture(0, rtex); p.SetSampler(1, rsmp); p.Draw(3); }
+                    c.CopyTextureToBuffer(rsmall, rrb, 0, 256);
+                    c.Submit();
+                }
+                var tpx = rrb.Read(0, 256 * 4);
+                bool same = true;
+                for (int y = 0; y < 4; ++y) same &= tpx.AsSpan(y * 256, 16).SequenceEqual(checkerPx.AsSpan(y * 16, 16));
+                Check(same, "Render: Textur mit Sampler");
+                Console.WriteLine("csharp_test: Render-Pipelines – Vertex/Index-Puffer, Uniform, Culling, Textur mit Sampler, fehlende Bindung gemeldet");
+            }
+            if (ctx.Windows is { } swins)
+            {
+                using var swin = swins.Create("NHAL – Oberfläche", 32, 16, WindowFlags.Hidden);
+                GpuSurface? surf = null;
+                try { surf = gpu.CreateSurface(swin); }
+                catch (NhalException e) { Console.WriteLine($"csharp_test: Oberfläche übersprungen – {e.Reason}"); }
+                if (surf is not null)
+                {
+                    using (surf)
+                    {
+                        surf.Configure(32, 16);
+                        Check(surf.Format is Format.Bgra8Unorm or Format.Rgba8Unorm, "Oberflächenformat");
+                        using var srb = gpu.CreateBuffer(256 * 16, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                        var frame = surf.Acquire();
+                        if (frame is null) Console.WriteLine("csharp_test: Oberfläche hat gerade keine Textur frei");
+                        else
+                        {
+                            using (var c = gpu.BeginCommands())
+                            {
+                                c.BeginRenderPass(frame, (0, 1, 0, 1)).Dispose();
+                                c.CopyTextureToBuffer(frame, srb, 0, 256);
+                                c.Submit();
+                            }
+                            surf.Present();
+                            var sp = srb.Read(16, 4);
+                            Check(sp[0] == 0 && sp[1] == 255 && sp[2] == 0 && sp[3] == 255, "Oberfläche grün");
+                            Console.WriteLine($"csharp_test: Oberfläche ({surf.Format}) eines NHAL-Fensters – löschen, zurücklesen, zeigen");
+                        }
+                    }
+                }
+            }
             var gi = gpu.Info;
             Console.WriteLine($"csharp_test: gfx.device – {gi.Backend} ({gi.DeviceName}): Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen");
         }

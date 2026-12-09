@@ -6,6 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
+use nhal::{window_flags, Cull, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -26,6 +27,7 @@ fn main() {
         Request::optional::<TensorGpu>(),
         Request::optional::<Gfx2dBatch>(),
         Request::optional::<UiBasic>(),
+        Request::optional::<WindowBasic>(),
     ]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
@@ -86,6 +88,8 @@ fn main() {
     tensors(&ctx, &gpu);
     batch2d(&ctx, &gpu);
     ui(&ctx, &gpu);
+    surface(&ctx, &gpu);
+    render(&gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -343,4 +347,204 @@ fn ui(ctx: &Context, gpu: &nhal::Gpu<'_>) {
     assert_eq!(at_px(2, 2), 0xFF000000, "außerhalb des Fensters");
     assert_ne!(at_px(100, 120), 0xFF000000, "im Fenster");
     println!("gpu: ui.basic – Button, Checkbox, Slider, Textfeld, Liste, Fenster ziehen, want_mouse/keyboard; Bild gezeichnet");
+}
+
+/// Oberfläche eines NHAL-Fensters: grün löschen, zurücklesen, zeigen.
+fn surface(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    let Some(w) = ctx.windows() else {
+        println!("gpu: Oberfläche übersprungen – window.basic nicht aktiv");
+        return;
+    };
+    let win = match w.create("NHAL – Oberfläche", 32, 16, window_flags::HIDDEN) {
+        Ok(win) => win,
+        Err(e) => {
+            println!("gpu: Oberfläche übersprungen – kein Fenster ({})", e.reason);
+            return;
+        }
+    };
+    let mut surf = match gpu.surface(&win) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("gpu: Oberfläche übersprungen – {}", e.reason);
+            return;
+        }
+    };
+    surf.configure(32, 16, true).unwrap();
+    let fmt = surf.format().unwrap();
+    assert!(fmt == Format::Bgra8Unorm || fmt == Format::Rgba8Unorm, "{fmt:?}");
+    let readback = gpu.buffer(256 * 16, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let Some(frame) = surf.acquire().unwrap() else {
+        println!("gpu: Oberfläche hat gerade keine Textur frei – übersprungen");
+        return;
+    };
+    let mut c = gpu.commands().unwrap();
+    drop(c.render_pass(frame.texture(), None, Some([0., 1., 0., 1.])).unwrap());
+    c.copy_texture_to_buffer(frame.texture(), &readback, 0, 256);
+    c.submit().unwrap();
+    frame.present().unwrap();
+    let px = readback.read(16, 4).unwrap();
+    assert_eq!((px[1], px[3]), (255, 255), "grün und deckend: {px:?}");
+    assert_eq!((px[0], px[2]), (0, 0));
+    println!("gpu: Oberfläche ({fmt:?}) eines NHAL-Fensters – löschen, zurücklesen, zeigen");
+}
+
+/* Render-Shader wie in tests/features/gfx_test.c. */
+const R_MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\nstruct VIn { float2 p [[attribute(0)]]; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut vs(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.p, 0.0, 1.0); return o; }\nfragment float4 fs(constant float4& color [[buffer(0)]]) { return color; }\nstruct TOut { float4 pos [[position]]; float2 uv; };\nvertex TOut tvs(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    TOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = float2(x, y); return o;\n}\nfragment float4 tfs(TOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler smp [[sampler(1)]]) {\n    return tex.sample(smp, in.uv);\n}\n";
+const R_WGSL: &str = "struct Params { color: vec4<f32> };\n@group(0) @binding(0) var<uniform> params: Params;\n@vertex fn vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }\n@fragment fn fs() -> @location(0) vec4<f32> { return params.color; }\nstruct TOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };\n@vertex fn tvs(@builtin(vertex_index) i: u32) -> TOut {\n    let x = f32((i << 1u) & 2u); let y = f32(i & 2u);\n    var o: TOut; o.pos = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = vec2<f32>(x, y); return o;\n}\n@group(0) @binding(0) var tex: texture_2d<f32>;\n@group(0) @binding(1) var smp: sampler;\n@fragment fn tfs(v: TOut) -> @location(0) vec4<f32> { return textureSample(tex, smp, v.uv); }\n";
+const R_HLSL: &str = "cbuffer Params : register(b0) { float4 color; };\nTexture2D tex : register(t0);\nSamplerState smp : register(s1);\nfloat4 vs(float2 p : TEXCOORD0) : SV_Position { return float4(p, 0.0, 1.0); }\nfloat4 fs() : SV_Target { return color; }\nstruct TOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\nTOut tvs(uint i : SV_VertexID) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    TOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); o.uv = float2(x, y); return o;\n}\nfloat4 tfs(TOut v) : SV_Target { return tex.Sample(smp, v.uv); }\n";
+const R_GLSL: &str = "#ifdef NHAL_ENTRY_vs\nlayout(location = 0) in vec2 p;\nvoid vs() { gl_Position = vec4(p, 0.0, 1.0); }\n#endif\n#ifdef NHAL_ENTRY_fs\nlayout(set = 0, binding = 0) uniform Params { vec4 color; };\nlayout(location = 0) out vec4 o;\nvoid fs() { o = color; }\n#endif\n#ifdef NHAL_ENTRY_tvs\nlayout(location = 0) out vec2 uv;\nvoid tvs() {\n    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); uv = vec2(x, y);\n}\n#endif\n#ifdef NHAL_ENTRY_tfs\nlayout(location = 0) in vec2 uv;\nlayout(set = 0, binding = 0) uniform texture2D tex;\nlayout(set = 0, binding = 1) uniform sampler smp;\nlayout(location = 0) out vec4 o;\nvoid tfs() { o = texture(sampler2D(tex, smp), uv); }\n#endif\n";
+
+/// Render-Pipelines: Rechteck aus Vertex- und Index-Puffer mit Uniform-Farbe und Backface-Culling;
+/// Vollbild-Dreieck, das eine Textur mit nächstem Texel abtastet.
+fn render(gpu: &nhal::Gpu<'_>) {
+    const ROW: usize = 256;
+    let src = ShaderSource {
+        msl: Some(R_MSL.into()),
+        wgsl: Some(R_WGSL.into()),
+        hlsl: Some(R_HLSL.into()),
+        glsl: Some(R_GLSL.into()),
+        spirv: None,
+    };
+    let shader = gpu.shader(&src).unwrap();
+    let quad: Vec<u8> = [-1f32, -1., 0., -1., 0., 1., -1., 1.].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let idx: Vec<u8> = [0u16, 1, 2, 0, 2, 3].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let vb = gpu.buffer(quad.len() as u64, buffer_usage::VERTEX, Some(&quad)).unwrap();
+    let ib = gpu.buffer(idx.len() as u64, buffer_usage::INDEX, Some(&idx)).unwrap();
+    let ub = gpu.buffer(512, buffer_usage::UNIFORM | buffer_usage::COPY_DST, None).unwrap();
+    let red: Vec<u8> = [1f32, 0., 0., 1.].iter().flat_map(|v| v.to_le_bytes()).collect();
+    ub.write(256, &red).unwrap();
+    let attrs = [VertexAttribute { format: VertexFormat::Float32x2, offset: 0, location: 0 }];
+    let layout = [VertexLayout { stride: 8, per_instance: false, attributes: &attrs }];
+    let pipe = gpu
+        .render_pipeline(
+            &shader,
+            &RenderPipelineDesc {
+                vertex_buffers: &layout,
+                bindings: &[(0, BindingKind::UniformBuffer)],
+                cull: Cull::Back,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let target = gpu.texture(64, 64, Format::Rgba8Unorm, texture_usage::RENDER_TARGET | texture_usage::COPY_SRC).unwrap();
+    let rb = gpu.buffer((ROW * 64) as u64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&target, None, Some([0., 0., 1., 1.])).unwrap();
+        p.set_pipeline(&pipe);
+        p.set_vertex_buffer(0, &vb, 0);
+        p.set_index_buffer(&ib, false, 0);
+        p.set_buffer(0, &ub, 256, 16);
+        p.draw_indexed(6, 1, 0, 0, 0);
+    }
+    c.copy_texture_to_buffer(&target, &rb, 0, ROW as u32);
+    c.submit().unwrap();
+    let px = rb.read(0, (ROW * 64) as u64).unwrap();
+    let at = |x: usize, y: usize| &px[y * ROW + x * 4..y * ROW + x * 4 + 4];
+    assert_eq!(at(8, 32), [255, 0, 0, 255], "links rot");
+    assert_eq!(at(56, 32), [0, 0, 255, 255], "rechts blau");
+    assert_eq!(at(63, 63), [0, 0, 255, 255]);
+
+    /* Tiefe: dasselbe Rechteck zweimal (erst rot, dann mit Null-Uniform); LESS lässt Rot stehen. */
+    let dpipe = gpu
+        .render_pipeline(
+            &shader,
+            &RenderPipelineDesc {
+                vertex_buffers: &layout,
+                bindings: &[(0, BindingKind::UniformBuffer)],
+                depth_format: Some(Format::Depth32Float),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let depth = gpu.texture(64, 64, Format::Depth32Float, texture_usage::RENDER_TARGET).unwrap();
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass_with_depth(&target, None, Some([0., 0., 1., 1.]), &depth, Some(1.0)).unwrap();
+        p.set_pipeline(&dpipe);
+        p.set_vertex_buffer(0, &vb, 0);
+        p.set_index_buffer(&ib, false, 0);
+        p.set_buffer(0, &ub, 256, 16);
+        p.draw_indexed(6, 1, 0, 0, 0);
+        p.set_buffer(0, &ub, 0, 16);
+        p.draw_indexed(6, 1, 0, 0, 0);
+    }
+    c.copy_texture_to_buffer(&target, &rb, 0, ROW as u32);
+    c.submit().unwrap();
+    let px = rb.read(0, (ROW * 64) as u64).unwrap();
+    assert_eq!(&px[32 * ROW + 32..32 * ROW + 36], [255, 0, 0, 255], "Tiefentest");
+
+    /* MSAA: 4 Samples, in eine normale Textur aufgelöst. */
+    let mpipe = gpu
+        .render_pipeline(
+            &shader,
+            &RenderPipelineDesc {
+                vertex_buffers: &layout,
+                bindings: &[(0, BindingKind::UniformBuffer)],
+                sample_count: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let msaa = gpu.texture_ex(64, 64, Format::Rgba8Unorm, texture_usage::RENDER_TARGET, 4).unwrap();
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&msaa, Some(&target), Some([0., 1., 0., 1.])).unwrap();
+        p.set_pipeline(&mpipe);
+        p.set_vertex_buffer(0, &vb, 0);
+        p.set_index_buffer(&ib, false, 0);
+        p.set_buffer(0, &ub, 256, 16);
+        p.draw_indexed(6, 1, 0, 0, 0);
+    }
+    c.copy_texture_to_buffer(&target, &rb, 0, ROW as u32);
+    c.submit().unwrap();
+    let px = rb.read(0, (ROW * 64) as u64).unwrap();
+    assert_eq!(&px[32 * ROW + 32..32 * ROW + 36], [255, 0, 0, 255], "MSAA links");
+    assert_eq!(&px[32 * ROW + 224..32 * ROW + 228], [0, 255, 0, 255], "MSAA rechts");
+
+    let checker: Vec<u8> = (0..16)
+        .flat_map(|i| {
+            let (x, y) = (i % 4, i / 4);
+            [(x * 60) as u8, (y * 60) as u8, if (x + y) & 1 == 1 { 255 } else { 0 }, 255]
+        })
+        .collect();
+    let tex = gpu.texture(4, 4, Format::Rgba8Unorm, texture_usage::SAMPLED | texture_usage::COPY_DST).unwrap();
+    tex.write(&checker, 16).unwrap();
+    let smp = gpu.sampler(false, false).unwrap();
+    let tpipe = gpu
+        .render_pipeline(
+            &shader,
+            &RenderPipelineDesc {
+                vertex_entry: "tvs",
+                fragment_entry: "tfs",
+                bindings: &[(0, BindingKind::SampledTexture), (1, BindingKind::Sampler)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let small = gpu.texture(4, 4, Format::Rgba8Unorm, texture_usage::RENDER_TARGET | texture_usage::COPY_SRC).unwrap();
+    /* Fehlende Bindung: submit meldet den Fehler. */
+    let mut bad = gpu.commands().unwrap();
+    {
+        let mut p = bad.render_pass(&small, None, Some([0.; 4])).unwrap();
+        p.set_pipeline(&tpipe);
+        p.set_texture(0, &tex);
+        p.draw(3, 1, 0, 0);
+    }
+    assert_eq!(bad.submit().unwrap_err().code, nhal::Code::InvalidArgument);
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&small, None, Some([0.; 4])).unwrap();
+        p.set_pipeline(&tpipe);
+        p.set_texture(0, &tex);
+        p.set_sampler(1, &smp);
+        p.draw(3, 1, 0, 0);
+    }
+    c.copy_texture_to_buffer(&small, &rb, 0, ROW as u32);
+    c.submit().unwrap();
+    let px = rb.read(0, (ROW * 4) as u64).unwrap();
+    for y in 0..4 {
+        assert_eq!(&px[y * ROW..y * ROW + 16], &checker[y * 16..y * 16 + 16], "Zeile {y}");
+    }
+    println!("gpu: Render-Pipelines – Vertex/Index-Puffer, Uniform, Culling, Tiefe, MSAA, Textur mit Sampler, fehlende Bindung gemeldet");
 }

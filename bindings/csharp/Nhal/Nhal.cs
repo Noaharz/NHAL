@@ -1960,7 +1960,7 @@ public sealed unsafe class Windows
 /// <summary>Offenes Fenster.</summary>
 public sealed unsafe class Window : IDisposable
 {
-    readonly N.WindowBasicV1* _t;
+    internal readonly N.WindowBasicV1* _t;
     uint _id;
     internal Window(N.WindowBasicV1* t, uint id) { _t = t; _id = id; }
 
@@ -2360,7 +2360,7 @@ public enum BufferUsage : uint
     None = 0, Vertex = 1 << 0, Index = 1 << 1, Uniform = 1 << 2, Storage = 1 << 3, CopySrc = 1 << 4, CopyDst = 1 << 5,
 }
 
-public enum BindingKind { UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3 }
+public enum BindingKind { UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3, SampledTexture = 4, Sampler = 6 }
 
 /// <summary>GPU-Gerät (Compute-Weg). Nur aus einem Thread.</summary>
 public sealed unsafe class Gpu
@@ -2378,6 +2378,67 @@ public sealed unsafe class Gpu
         nint t = 0;
         NhalException.Check(T->TextureCreate(&d, &t));
         return new GpuTexture(this, t, width, height);
+    }
+
+    /// <summary>Oberfläche für ein Fenster aus window.basic; danach Configure. Das native Objekt regelt NHAL.</summary>
+    public GpuSurface CreateSurface(Window window)
+    {
+        _ctx.EnsureAlive();
+        N.WindowNative n;
+        NhalException.Check(window._t->Native(window.Id, &n));
+        var d = new N.GfxSurfaceDesc { Kind = n.Kind, Handle = n.Handle };
+        nint s = 0;
+        NhalException.Check(T->SurfaceCreate(&d, &s));
+        return new GpuSurface(this, s);
+    }
+
+    /// <summary>linear = lineare Filterung, repeat = kacheln statt Rand halten.</summary>
+    public GpuSampler CreateSampler(bool linear = false, bool repeat = false)
+    {
+        _ctx.EnsureAlive();
+        var d = new N.GfxSamplerDesc { Filter = linear ? 1 : 0, Address = repeat ? 1 : 0 };
+        nint s = 0;
+        NhalException.Check(T->SamplerCreate(&d, &s));
+        return new GpuSampler(this, s);
+    }
+
+    /// <summary>Render-Pipeline mit einem Farbziel; Slot-Bindungen gelten für Vertex- und Fragment-Shader.</summary>
+    public GpuPipeline CreateRenderPipeline(GpuShader shader, RenderPipelineDesc d)
+    {
+        _ctx.EnsureAlive();
+        var vbs = d.VertexBuffers ?? Array.Empty<VertexLayout>();
+        if (vbs.Length > 4) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 4 Vertex-Puffer");
+        var layouts = new N.GfxVertexBufferLayout[vbs.Length];
+        for (int i = 0; i < vbs.Length; ++i)
+        {
+            var at = vbs[i].Attributes;
+            if (at.Length > 8) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 8 Attribute je Vertex-Puffer");
+            var l = new N.GfxVertexBufferLayout { Stride = vbs[i].Stride, PerInstance = vbs[i].PerInstance ? (byte)1 : (byte)0, AttributeCount = (uint)at.Length };
+            var span = new Span<N.GfxVertexAttribute>(&l.A0, 8);
+            for (int k = 0; k < at.Length; ++k) span[k] = new N.GfxVertexAttribute { Format = (int)at[k].Format, Offset = at[k].Offset, Location = at[k].Location };
+            layouts[i] = l;
+        }
+        var bs = d.Bindings ?? Array.Empty<(uint, BindingKind)>();
+        var b = new N.GfxBindingDesc[bs.Length];
+        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bs[i].Item1, Kind = (int)bs[i].Item2, Stages = 3 };
+        nint pl = 0;
+        fixed (byte* ve = Encoding.UTF8.GetBytes(d.VertexEntry + "\0")) fixed (byte* fe = Encoding.UTF8.GetBytes(d.FragmentEntry + "\0"))
+        fixed (N.GfxVertexBufferLayout* lp = layouts) fixed (N.GfxBindingDesc* bp = b)
+        {
+            var r = new N.GfxRenderPipelineDesc
+            {
+                Shader = shader.Raw, VertexEntry = ve, FragmentEntry = fe,
+                VertexBufferCount = (uint)layouts.Length, VertexBuffers = lp, BindingCount = (uint)b.Length, Bindings = bp,
+                ConstantsSize = d.ConstantsSize, ColorCount = 1,
+                Color0 = new N.GfxColorTarget { Format = (int)d.ColorFormat, Blend = (int)d.Blend },
+                DepthFormat = d.DepthFormat is { } df ? (int)df : 0,
+                DepthTest = d.DepthFormat is null ? (byte)0 : (byte)1,
+                DepthWrite = d.DepthFormat is not null && d.DepthWrite ? (byte)1 : (byte)0,
+                Topology = (int)d.Topology, Cull = (int)d.Cull, SampleCount = d.SampleCount,
+            };
+            NhalException.Check(T->RenderPipelineCreate(&r, &pl));
+        }
+        return new GpuPipeline(this, pl);
     }
 
     /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
@@ -2599,9 +2660,12 @@ public sealed unsafe class GpuCommands : IDisposable
         return new GpuComputePass(_gpu, p);
     }
     /// <summary>Render-Pass mit einem Farbziel; clear null = Inhalt behalten. resolve: bei MSAA das Ziel des Auflösens.</summary>
-    public GpuRenderPass BeginRenderPass(GpuTexture target, (float R, float G, float B, float A)? clear, GpuTexture? resolve = null)
+    /// <summary>depth: Tiefentextur; clearDepth null = Inhalt behalten.</summary>
+    public GpuRenderPass BeginRenderPass(GpuTexture target, (float R, float G, float B, float A)? clear, GpuTexture? resolve = null,
+                                         GpuTexture? depth = null, float? clearDepth = 1)
     {
-        var d = new N.GfxRenderPassDesc { ColorCount = 1, ClearDepth = 1 };
+        var d = new N.GfxRenderPassDesc { ColorCount = 1, ClearDepth = clearDepth ?? 1 };
+        if (depth is not null) { d.Depth = depth.Raw; d.DepthLoad = clearDepth is null ? 1 : 0; }
         d.Color0.Texture = target.Raw;
         d.Color0.Resolve = resolve?.Raw ?? 0;
         d.Color0.Load = clear is null ? 1 : 0;
@@ -2784,6 +2848,7 @@ public sealed unsafe class GpuTexture : IDisposable
 {
     readonly Gpu _gpu;
     nint _t;
+    internal bool Owned = true; // false = Textur einer Oberfläche
     public uint Width { get; }
     public uint Height { get; }
     internal GpuTexture(Gpu gpu, nint t, uint w, uint h) { _gpu = gpu; _t = t; Width = w; Height = h; }
@@ -2799,7 +2864,12 @@ public sealed unsafe class GpuTexture : IDisposable
     /// <summary>RGBA8-Pixel als 0xAABBGGRR (Byte 0 = Rot).</summary>
     public void WriteRgba(ReadOnlySpan<uint> pixels) => Write(MemoryMarshal.AsBytes(pixels), Width * 4);
 
-    public void Dispose() { if (_t == 0) return; _gpu.Settle(); _gpu.T->TextureDestroy(_t); _t = 0; }
+    public void Dispose()
+    {
+        if (_t == 0) return;
+        if (Owned) { _gpu.Settle(); _gpu.T->TextureDestroy(_t); }
+        _t = 0;
+    }
 }
 
 /// <summary>Offener Render-Pass; Dispose beendet ihn.</summary>
@@ -2810,6 +2880,20 @@ public sealed unsafe class GpuRenderPass : IDisposable
     internal GpuRenderPass(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
     internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuRenderPass));
     public void SetViewport(float x, float y, float w, float h) => _gpu.T->PassSetViewport(Raw, x, y, w, h);
+    public void SetPipeline(GpuPipeline p) => _gpu.T->PassSetPipeline(Raw, p.Raw);
+    public void SetVertexBuffer(uint index, GpuBuffer b, ulong offset = 0) => _gpu.T->PassSetVertexBuffer(Raw, index, b.Raw, offset);
+    /// <summary>uint32 = 32-Bit-Indizes, sonst 16 Bit.</summary>
+    public void SetIndexBuffer(GpuBuffer b, bool uint32 = false, ulong offset = 0) => _gpu.T->PassSetIndexBuffer(Raw, b.Raw, uint32 ? 1 : 0, offset);
+    /// <summary>size 0 = bis zum Ende; Uniform-Offsets Vielfaches von 256.</summary>
+    public void SetBuffer(uint slot, GpuBuffer b, ulong offset = 0, ulong size = 0) => _gpu.T->PassSetBuffer(Raw, slot, b.Raw, offset, size);
+    public void SetTexture(uint slot, GpuTexture t) => _gpu.T->PassSetTexture(Raw, slot, t.Raw);
+    public void SetSampler(uint slot, GpuSampler s) => _gpu.T->PassSetSampler(Raw, slot, s.Raw);
+    /// <summary>Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).</summary>
+    public void SetConstants(ReadOnlySpan<byte> data) { fixed (byte* d = data) _gpu.T->PassSetConstants(Raw, d, (uint)data.Length); }
+    public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
+        _gpu.T->PassDraw(Raw, vertexCount, instanceCount, firstVertex, firstInstance);
+    public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0) =>
+        _gpu.T->PassDrawIndexed(Raw, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
     /// <summary>Pixel; muss im Ziel liegen.</summary>
     public void SetScissor(uint x, uint y, uint w, uint h) => _gpu.T->PassSetScissor(Raw, x, y, w, h);
     public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
@@ -3094,5 +3178,88 @@ public sealed unsafe class Ui : IDisposable
         _u = 0;
         FreeText();
         Batch.Dispose();
+    }
+}
+
+/* ── gfx.device: Oberflächen, Sampler, Render-Pipelines ──────────────── */
+
+public enum VertexFormat { Float32 = 1, Float32x2, Float32x3, Float32x4, Unorm8x4, Uint32 }
+public record struct VertexAttribute(VertexFormat Format, uint Offset, uint Location);
+public record struct VertexLayout(uint Stride, VertexAttribute[] Attributes, bool PerInstance = false);
+public enum Blend { None, Alpha, Premultiplied, Additive, Multiply }
+public enum Topology { Triangles, TriangleStrip, Lines, Points }
+public enum Cull { None, Back, Front }
+
+/// <summary>Render-Pipeline mit einem Farbziel. DepthFormat gesetzt = Tiefentest (LESS).</summary>
+public sealed record RenderPipelineDesc
+{
+    public string VertexEntry { get; init; } = "vs";
+    public string FragmentEntry { get; init; } = "fs";
+    public VertexLayout[]? VertexBuffers { get; init; }
+    public (uint Slot, BindingKind Kind)[]? Bindings { get; init; }
+    public uint ConstantsSize { get; init; }
+    public Format ColorFormat { get; init; } = Format.Rgba8Unorm;
+    public Blend Blend { get; init; }
+    public Topology Topology { get; init; }
+    public Cull Cull { get; init; }
+    public uint SampleCount { get; init; } = 1;
+    public Format? DepthFormat { get; init; }
+    public bool DepthWrite { get; init; } = true;
+}
+
+public sealed unsafe class GpuSampler : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _s;
+    internal GpuSampler(Gpu gpu, nint s) { _gpu = gpu; _s = s; }
+    internal nint Raw => _s != 0 ? _s : throw new ObjectDisposedException(nameof(GpuSampler));
+    public void Dispose() { if (_s == 0) return; _gpu.Settle(); _gpu.T->SamplerDestroy(_s); _s = 0; }
+}
+
+/// <summary>Oberfläche eines NHAL-Fensters. Acquire → zeichnen → Submit → Present.</summary>
+public sealed unsafe class GpuSurface : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _s;
+    uint _w, _h;
+    GpuTexture? _frame;
+    internal GpuSurface(Gpu gpu, nint s) { _gpu = gpu; _s = s; }
+    nint Raw => _s != 0 ? _s : throw new ObjectDisposedException(nameof(GpuSurface));
+
+    /// <summary>Größe in Pixeln; vsync = an den Bildschirm takten.</summary>
+    public void Configure(uint width, uint height, bool vsync = true, bool srgb = false)
+    {
+        _gpu.Settle();
+        var c = new N.GfxSurfaceConfig { Width = width, Height = height, Vsync = vsync ? (byte)1 : (byte)0, Srgb = srgb ? (byte)1 : (byte)0 };
+        NhalException.Check(_gpu.T->SurfaceConfigureEx(Raw, &c));
+        (_w, _h) = (width, height);
+    }
+    /// <summary>Format der Farbtextur.</summary>
+    public Format Format => (Format)_gpu.T->SurfaceFormat(Raw);
+    /// <summary>Textur für das nächste Bild; null = gerade keine frei. Gilt bis Present.</summary>
+    public GpuTexture? Acquire()
+    {
+        nint t = 0;
+        var s = _gpu.T->SurfaceAcquire(Raw, &t);
+        if (s.Code == (int)Code.Busy) return null;
+        NhalException.Check(s);
+        _frame?.Dispose();
+        _frame = new GpuTexture(_gpu, t, _w, _h) { Owned = false };
+        return _frame;
+    }
+    /// <summary>Zeigt das Bild; die Befehlsliste, die hineinzeichnet, muss abgeschickt sein.</summary>
+    public void Present()
+    {
+        NhalException.Check(_gpu.T->SurfacePresent(Raw));
+        _frame?.Dispose();
+        _frame = null;
+    }
+    public void Dispose()
+    {
+        if (_s == 0) return;
+        _frame?.Dispose();
+        _gpu.Settle();
+        _gpu.T->SurfaceDestroy(_s);
+        _s = 0;
     }
 }

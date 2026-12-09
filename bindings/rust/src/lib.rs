@@ -3171,13 +3171,28 @@ pub mod buffer_usage {
     pub const COPY_DST: u32 = 1 << 5;
 }
 
-/// Art einer Slot-Bindung im Compute-Weg.
+/// Art einer Slot-Bindung.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingKind {
     UniformBuffer,
     /// Lesen und schreiben.
     StorageBuffer,
     ReadStorageBuffer,
+    /// float, 2D
+    SampledTexture,
+    Sampler,
+}
+
+impl BindingKind {
+    fn raw(self) -> c_int {
+        match self {
+            BindingKind::UniformBuffer => sys::NHAL_GFX_BIND_UNIFORM_BUFFER,
+            BindingKind::StorageBuffer => sys::NHAL_GFX_BIND_STORAGE_BUFFER,
+            BindingKind::ReadStorageBuffer => sys::NHAL_GFX_BIND_READ_STORAGE_BUFFER,
+            BindingKind::SampledTexture => 4,
+            BindingKind::Sampler => 6,
+        }
+    }
 }
 
 /// Gemeinsamer Zustand: letzte abgeschickte Seriennummer (zum Warten vor dem Freigeben).
@@ -3301,11 +3316,7 @@ impl<'a> Gpu<'a> {
             .iter()
             .map(|(slot, k)| sys::nhal_gfx_binding_desc {
                 slot: *slot,
-                kind: match k {
-                    BindingKind::UniformBuffer => sys::NHAL_GFX_BIND_UNIFORM_BUFFER,
-                    BindingKind::StorageBuffer => sys::NHAL_GFX_BIND_STORAGE_BUFFER,
-                    BindingKind::ReadStorageBuffer => sys::NHAL_GFX_BIND_READ_STORAGE_BUFFER,
-                },
+                kind: k.raw(),
                 stages: sys::NHAL_GFX_STAGE_COMPUTE,
                 storage_format: 0,
                 dimension: 0,
@@ -3751,6 +3762,8 @@ pub mod texture_usage {
 pub struct Texture<'a> {
     shared: std::rc::Rc<GpuShared>,
     raw: *mut sys::nhal_gfx_texture,
+    /// false = Textur einer Oberfläche (gehört der Oberfläche)
+    owned: bool,
     width: u32,
     height: u32,
     _ctx: PhantomData<&'a Context>,
@@ -3783,8 +3796,10 @@ impl Texture<'_> {
 
 impl Drop for Texture<'_> {
     fn drop(&mut self) {
-        self.shared.settle();
-        unsafe { (self.shared.t().texture_destroy)(self.raw) };
+        if self.owned {
+            self.shared.settle();
+            unsafe { (self.shared.t().texture_destroy)(self.raw) };
+        }
     }
 }
 
@@ -3807,7 +3822,7 @@ impl<'a> Gpu<'a> {
         };
         let mut raw = std::ptr::null_mut();
         check(unsafe { (self.t().texture_create)(&d, &mut raw) })?;
-        Ok(Texture { shared: self.shared.clone(), raw, width, height, _ctx: PhantomData })
+        Ok(Texture { shared: self.shared.clone(), raw, owned: true, width, height, _ctx: PhantomData })
     }
 }
 
@@ -3819,6 +3834,16 @@ impl<'r> Commands<'r> {
         target: &'r Texture<'_>,
         resolve: Option<&'r Texture<'_>>,
         clear: Option<[f32; 4]>,
+    ) -> Result<RenderPass<'_, 'r>, Error> {
+        self.render_pass_raw(target, resolve, clear, None)
+    }
+
+    fn render_pass_raw(
+        &mut self,
+        target: &'r Texture<'_>,
+        resolve: Option<&'r Texture<'_>>,
+        clear: Option<[f32; 4]>,
+        depth: Option<(&'r Texture<'_>, Option<f32>)>,
     ) -> Result<RenderPass<'_, 'r>, Error> {
         let none = sys::nhal_gfx_color_attachment {
             texture: std::ptr::null_mut(),
@@ -3838,6 +3863,11 @@ impl<'r> Commands<'r> {
             clear_color: clear.unwrap_or([0.0; 4]),
         };
         d.clear_depth = 1.0;
+        if let Some((t, c)) = depth {
+            d.depth = t.raw;
+            d.depth_load = if c.is_some() { 0 } else { 1 };
+            d.clear_depth = c.unwrap_or(1.0);
+        }
         let p = unsafe { (self.shared.t().render_pass_begin)(self.raw, &d) };
         if p.is_null() {
             return Err(Error {
@@ -3861,7 +3891,37 @@ pub struct RenderPass<'c, 'r> {
     _res: PhantomData<&'r ()>,
 }
 
-impl RenderPass<'_, '_> {
+impl<'r> RenderPass<'_, 'r> {
+    pub fn set_pipeline(&mut self, pipeline: &'r Pipeline<'_>) {
+        unsafe { (self.shared.t().pass_set_pipeline)(self.raw, pipeline.raw) }
+    }
+    pub fn set_vertex_buffer(&mut self, index: u32, buffer: &'r Buffer<'_>, offset: u64) {
+        unsafe { (self.shared.t().pass_set_vertex_buffer)(self.raw, index, buffer.raw, offset) }
+    }
+    /// `uint32` = 32-Bit-Indizes, sonst 16 Bit.
+    pub fn set_index_buffer(&mut self, buffer: &'r Buffer<'_>, uint32: bool, offset: u64) {
+        unsafe { (self.shared.t().pass_set_index_buffer)(self.raw, buffer.raw, uint32 as c_int, offset) }
+    }
+    /// size 0 = bis zum Ende; Uniform-Offsets Vielfaches von 256.
+    pub fn set_buffer(&mut self, slot: u32, buffer: &'r Buffer<'_>, offset: u64, size: u64) {
+        unsafe { (self.shared.t().pass_set_buffer)(self.raw, slot, buffer.raw, offset, size) }
+    }
+    pub fn set_texture(&mut self, slot: u32, texture: &'r Texture<'_>) {
+        unsafe { (self.shared.t().pass_set_texture)(self.raw, slot, texture.raw) }
+    }
+    pub fn set_sampler(&mut self, slot: u32, sampler: &'r Sampler<'_>) {
+        unsafe { (self.shared.t().pass_set_sampler)(self.raw, slot, sampler.raw) }
+    }
+    /// Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128); gelten für die folgenden Draws.
+    pub fn set_constants(&mut self, data: &[u8]) {
+        unsafe { (self.shared.t().pass_set_constants)(self.raw, data.as_ptr().cast(), data.len() as u32) }
+    }
+    pub fn draw(&mut self, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) {
+        unsafe { (self.shared.t().pass_draw)(self.raw, vertex_count, instance_count, first_vertex, first_instance) }
+    }
+    pub fn draw_indexed(&mut self, index_count: u32, instance_count: u32, first_index: u32, base_vertex: i32, first_instance: u32) {
+        unsafe { (self.shared.t().pass_draw_indexed)(self.raw, index_count, instance_count, first_index, base_vertex, first_instance) }
+    }
     pub fn set_viewport(&mut self, x: f32, y: f32, width: f32, height: f32) {
         unsafe { (self.shared.t().pass_set_viewport)(self.raw, x, y, width, height) }
     }
@@ -4342,5 +4402,318 @@ impl<'a, 't> Ui<'a, 't> {
 impl Drop for Ui<'_, '_> {
     fn drop(&mut self) {
         unsafe { (self.table.destroy)(self.raw) };
+    }
+}
+
+/* ── gfx.device: Oberflächen ─────────────────────────────────────────────── */
+
+/// Einstellungen für `Surface::configure_ex`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceConfig {
+    pub width: u32,
+    pub height: u32,
+    /// an den Bildschirm takten (Web: immer)
+    pub vsync: bool,
+    /// Farbtextur als *_SRGB
+    pub srgb: bool,
+}
+
+/// Oberfläche eines NHAL-Fensters; das native Objekt dahinter regelt NHAL.
+pub struct Surface<'a, 'w> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_surface,
+    size: (u32, u32),
+    _ctx: PhantomData<(&'a Context, &'w ())>,
+}
+
+/// Textur der Oberfläche für ein Bild; `present` zeigt sie (nach dem submit der Befehlsliste).
+pub struct Frame<'s, 'a, 'w> {
+    surface: &'s mut Surface<'a, 'w>,
+    texture: Texture<'a>,
+}
+
+impl<'a> Gpu<'a> {
+    /// Oberfläche für ein Fenster aus window.basic; danach `configure`.
+    pub fn surface<'w>(&self, window: &'w Window<'_>) -> Result<Surface<'a, 'w>, Error> {
+        let mut n = sys::nhal_window_native { kind: 0, handle: std::ptr::null_mut() };
+        check(unsafe { (window.table.native)(window.id, (&mut n as *mut sys::nhal_window_native).cast()) })?;
+        let d = sys::nhal_gfx_surface_desc { kind: n.kind, handle: n.handle };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().surface_create)(&d, &mut raw) })?;
+        Ok(Surface { shared: self.shared.clone(), raw, size: (0, 0), _ctx: PhantomData })
+    }
+}
+
+impl<'a, 'w> Surface<'a, 'w> {
+    /// Größe in Pixeln; vsync = an den Bildschirm takten.
+    pub fn configure(&mut self, width: u32, height: u32, vsync: bool) -> Result<(), Error> {
+        self.shared.settle();
+        check(unsafe { (self.shared.t().surface_configure)(self.raw, width, height, vsync) })?;
+        self.size = (width, height);
+        Ok(())
+    }
+    pub fn configure_ex(&mut self, c: &SurfaceConfig) -> Result<(), Error> {
+        self.shared.settle();
+        let raw = sys::nhal_gfx_surface_config { width: c.width, height: c.height, vsync: c.vsync, srgb: c.srgb, depth_format: 0 };
+        check(unsafe { (self.shared.t().surface_configure_ex)(self.raw, &raw) })?;
+        self.size = (c.width, c.height);
+        Ok(())
+    }
+    /// Format der Farbtextur (für Batch2dDesc und Render-Pipelines).
+    pub fn format(&self) -> Option<Format> {
+        format_from_raw(unsafe { (self.shared.t().surface_format)(self.raw) })
+    }
+    /// Textur für das nächste Bild; None = gerade keine frei, später erneut.
+    pub fn acquire(&mut self) -> Result<Option<Frame<'_, 'a, 'w>>, Error> {
+        let mut t = std::ptr::null_mut();
+        let s = unsafe { (self.shared.t().surface_acquire)(self.raw, &mut t) };
+        if s.code == sys::NHAL_ERR_BUSY {
+            return Ok(None);
+        }
+        check(s)?;
+        let texture = Texture {
+            shared: self.shared.clone(),
+            raw: t,
+            owned: false,
+            width: self.size.0,
+            height: self.size.1,
+            _ctx: PhantomData,
+        };
+        Ok(Some(Frame { surface: self, texture }))
+    }
+}
+
+impl<'a> Frame<'_, 'a, '_> {
+    pub fn texture(&self) -> &Texture<'a> {
+        &self.texture
+    }
+    /// Zeigt das Bild; die Befehlsliste, die hineinzeichnet, muss abgeschickt sein (prüft der Compiler).
+    pub fn present(self) -> Result<(), Error> {
+        check(unsafe { (self.surface.shared.t().surface_present)(self.surface.raw) })
+    }
+}
+
+impl Drop for Surface<'_, '_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().surface_destroy)(self.raw) };
+    }
+}
+
+fn format_from_raw(v: c_int) -> Option<Format> {
+    use Format::*;
+    [R8Unorm, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb, R32Float, Rg32Float, Rgba16Float, Rgba32Float, Depth32Float, Depth16Unorm, Depth24Stencil8]
+        .into_iter()
+        .find(|f| *f as c_int == v)
+}
+
+/* ── gfx.device: Sampler und Render-Pipelines ────────────────────────────── */
+
+pub struct Sampler<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_sampler,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl Drop for Sampler<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().sampler_destroy)(self.raw) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VertexFormat {
+    Float32 = 1,
+    Float32x2,
+    Float32x3,
+    Float32x4,
+    Unorm8x4,
+    Uint32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexAttribute {
+    pub format: VertexFormat,
+    pub offset: u32,
+    /// WGSL @location(n), MSL [[attribute(n)]]
+    pub location: u32,
+}
+
+/// Ein Vertex-Puffer: Schrittweite, pro Instanz oder pro Vertex, bis zu 8 Attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexLayout<'d> {
+    pub stride: u32,
+    pub per_instance: bool,
+    pub attributes: &'d [VertexAttribute],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Blend {
+    #[default]
+    None,
+    /// src·a + dst·(1−a)
+    Alpha,
+    /// src + dst·(1−a)
+    Premultiplied,
+    /// src·a + dst
+    Additive,
+    /// src·dst
+    Multiply,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Topology {
+    #[default]
+    Triangles,
+    TriangleStrip,
+    Lines,
+    Points,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cull {
+    #[default]
+    None,
+    /// Rückseiten weg; vorne = gegen den Uhrzeigersinn
+    Back,
+    Front,
+}
+
+/// Render-Pipeline mit einem Farbziel; Slot-Bindungen gelten für Vertex- und Fragment-Shader.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderPipelineDesc<'d> {
+    pub vertex_entry: &'d str,
+    pub fragment_entry: &'d str,
+    pub vertex_buffers: &'d [VertexLayout<'d>],
+    pub bindings: &'d [(u32, BindingKind)],
+    pub constants_size: u32,
+    pub color_format: Format,
+    pub blend: Blend,
+    pub topology: Topology,
+    pub cull: Cull,
+    /// 1 oder 4 (MSAA)
+    pub sample_count: u32,
+    /// Some = Tiefentest (LESS) mit diesem Format; der Pass braucht dann eine Tiefentextur.
+    pub depth_format: Option<Format>,
+    pub depth_write: bool,
+}
+
+impl Default for RenderPipelineDesc<'_> {
+    fn default() -> Self {
+        RenderPipelineDesc {
+            vertex_entry: "vs",
+            fragment_entry: "fs",
+            vertex_buffers: &[],
+            bindings: &[],
+            constants_size: 0,
+            color_format: Format::Rgba8Unorm,
+            blend: Blend::None,
+            topology: Topology::Triangles,
+            cull: Cull::None,
+            sample_count: 1,
+            depth_format: None,
+            depth_write: true,
+        }
+    }
+}
+
+impl<'a> Gpu<'a> {
+    /// linear = lineare Filterung, repeat = Kacheln statt Rand halten.
+    pub fn sampler(&self, linear: bool, repeat: bool) -> Result<Sampler<'a>, Error> {
+        let d = sys::nhal_gfx_sampler_desc {
+            filter: linear as c_int,
+            address: repeat as c_int,
+            mip_filter: 0,
+            compare_enable: false,
+            compare: 0,
+            max_anisotropy: 0,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().sampler_create)(&d, &mut raw) })?;
+        Ok(Sampler { shared: self.shared.clone(), raw, _ctx: PhantomData })
+    }
+
+    pub fn render_pipeline(&self, shader: &Shader<'_>, d: &RenderPipelineDesc<'_>) -> Result<Pipeline<'a>, Error> {
+        let bad = |why: &str| Error { code: Code::InvalidArgument, feature: Some(GfxDevice::NAME.to_string()), reason: why.to_string() };
+        if d.vertex_buffers.len() > 4 {
+            return Err(bad("höchstens 4 Vertex-Puffer"));
+        }
+        let mut layouts = Vec::with_capacity(d.vertex_buffers.len());
+        for vb in d.vertex_buffers {
+            if vb.attributes.len() > 8 {
+                return Err(bad("höchstens 8 Attribute je Vertex-Puffer"));
+            }
+            let mut l = sys::nhal_gfx_vertex_buffer_layout {
+                stride: vb.stride,
+                per_instance: vb.per_instance,
+                attribute_count: vb.attributes.len() as u32,
+                ..Default::default()
+            };
+            for (i, a) in vb.attributes.iter().enumerate() {
+                l.attributes[i] = sys::nhal_gfx_vertex_attribute { format: a.format as c_int, offset: a.offset, location: a.location };
+            }
+            layouts.push(l);
+        }
+        let b: Vec<sys::nhal_gfx_binding_desc> = d
+            .bindings
+            .iter()
+            .map(|(slot, k)| sys::nhal_gfx_binding_desc {
+                slot: *slot,
+                kind: k.raw(),
+                stages: (1 << 0) | (1 << 1),
+                storage_format: 0,
+                dimension: 0,
+            })
+            .collect();
+        let (ve, fe) = (c_path(d.vertex_entry)?, c_path(d.fragment_entry)?);
+        let mut colors = [sys::nhal_gfx_color_target::default(); 4];
+        colors[0] = sys::nhal_gfx_color_target { format: d.color_format as c_int, blend: d.blend as c_int, write_mask: 0 };
+        let raw_desc = sys::nhal_gfx_render_pipeline_desc {
+            shader: shader.raw,
+            vertex_entry: ve.as_ptr(),
+            fragment_entry: fe.as_ptr(),
+            vertex_buffer_count: layouts.len() as u32,
+            vertex_buffers: layouts.as_ptr(),
+            binding_count: b.len() as u32,
+            bindings: b.as_ptr(),
+            groups: [std::ptr::null(); 3],
+            constants_size: d.constants_size,
+            color_count: 1,
+            colors,
+            depth_format: d.depth_format.map_or(0, |f| f as c_int),
+            depth_test: d.depth_format.is_some(),
+            depth_write: d.depth_format.is_some() && d.depth_write,
+            depth_compare: 0,
+            topology: d.topology as c_int,
+            cull: d.cull as c_int,
+            front_face: 0,
+            sample_count: d.sample_count,
+            stencil_test: false,
+            stencil_front: Default::default(),
+            stencil_back: Default::default(),
+            stencil_read_mask: 0,
+            stencil_write_mask: 0,
+            depth_bias: 0,
+            depth_bias_slope: 0.0,
+            depth_bias_clamp: 0.0,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().render_pipeline_create)(&raw_desc, &mut raw) })?;
+        Ok(Pipeline { shared: self.shared.clone(), raw, _ctx: PhantomData })
+    }
+}
+
+impl<'r> Commands<'r> {
+    /// Render-Pass mit Farbziel und Tiefentextur; `clear_depth` Some(Wert) löscht, None behält.
+    pub fn render_pass_with_depth(
+        &mut self,
+        target: &'r Texture<'_>,
+        resolve: Option<&'r Texture<'_>>,
+        clear: Option<[f32; 4]>,
+        depth: &'r Texture<'_>,
+        clear_depth: Option<f32>,
+    ) -> Result<RenderPass<'_, 'r>, Error> {
+        self.render_pass_raw(target, resolve, clear, Some((depth, clear_depth)))
     }
 }

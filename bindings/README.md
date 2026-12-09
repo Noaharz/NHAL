@@ -27,9 +27,13 @@ Puffer bleiben gehalten bzw. angeheftet, solange der Mischer sie lesen kann),
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;
-`bake` nicht, das braucht `gfx.2d`) sowie die erste Stufe von `gfx.device`:
+`bake` nicht, das braucht `gfx.2d`) sowie `gfx.device`:
 der Compute-Weg (Gerät, Puffer, Shader, Compute-Pipelines, Befehlslisten,
-Dispatch, Kopie, Zurücklesen). Ein Shader bekommt die Quelltexte der Sprachen,
+Dispatch, Kopie, Zurücklesen) und der Render-Weg (Texturen, Sampler,
+Render-Pipelines mit Vertex-/Index-Puffern, Slot-Bindungen, Push-Konstanten,
+Tiefe, MSAA-Auflösen, Oberflächen). Eine Oberfläche entsteht direkt aus einem
+NHAL-Fenster; das native Objekt dahinter bleibt in NHAL. In Rust leiht ein
+`Frame` die Oberfläche, `present` verbraucht ihn – erst nach dem Abschicken. Ein Shader bekommt die Quelltexte der Sprachen,
 die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte
 Arbeit ab, damit die GPU nie freigegebenen Speicher liest. Darauf baut
 `compute.tensor_gpu` auf (Tensoren im GPU-Speicher, Rechenarten werden in eine
