@@ -2360,6 +2360,18 @@ public sealed record ShaderSource
     public string? Glsl { get; init; }
     /// <summary>Vulkan: fertiges SPIR-V statt GLSL.</summary>
     public byte[]? Spirv { get; init; }
+
+    /// <summary>Lädt die Ausgaben von ./nhal shader --files-out DIR: name.metal, .hlsl, .spv, .wgsl.
+    /// Fehlende Dateien bleiben null (etwa WGSL bei Mesh-Shadern); ganz ohne Datei kommt FileNotFoundException.</summary>
+    public static ShaderSource FromFiles(string dir, string name)
+    {
+        string? Text(string ext) { var p = Path.Combine(dir, $"{name}.{ext}"); return File.Exists(p) ? File.ReadAllText(p) : null; }
+        var spv = Path.Combine(dir, $"{name}.spv");
+        var s = new ShaderSource { Msl = Text("metal"), Wgsl = Text("wgsl"), Hlsl = Text("hlsl"), Spirv = File.Exists(spv) ? File.ReadAllBytes(spv) : null };
+        if (s.Msl is null && s.Wgsl is null && s.Hlsl is null && s.Spirv is null)
+            throw new FileNotFoundException($"keine Shader-Dateien {name}.* in {dir}");
+        return s;
+    }
 }
 
 [Flags]

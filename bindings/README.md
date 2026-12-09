@@ -44,7 +44,9 @@ erzeugt normale Pipelines und zeichnet mit `draw` im Render-Pass;
 `gfx.raytracing` baut BLAS und TLAS (Dreiecke oder Boxen, eigene IDs, Refit)
 und bindet die TLAS in Compute- oder Render-Pässe. Eine TLAS hält die BLAS
 ihres letzten Baus am Leben. Beide sind optional: ohne fähige GPU fehlen sie,
-und die Tests melden den Grund. Eine Oberfläche entsteht direkt aus einem
+und die Tests melden den Grund. Slang-Shader (siehe docs/shaders.md) laden
+`ShaderSource::from_files` bzw. `ShaderSource.FromFiles` aus den Dateien von
+`./nhal shader --files-out`. Eine Oberfläche entsteht direkt aus einem
 NHAL-Fenster; das native Objekt dahinter bleibt in NHAL. In Rust leiht ein
 `Frame` die Oberfläche, `present` verbraucht ihn – erst nach dem Abschicken. Ein Shader bekommt die Quelltexte der Sprachen,
 die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte

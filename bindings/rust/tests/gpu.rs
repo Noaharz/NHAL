@@ -98,6 +98,7 @@ fn main() {
     allocator(&ctx, &gpu);
     mesh(&ctx, &gpu);
     raytracing(&ctx, &gpu);
+    slang_files(&gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -1028,4 +1029,64 @@ fn trace<'r>(r: &nhal::GpuRaytracing<'_>, mut c: nhal::Commands<'r>, pipe: &'r n
     }
     c.submit().unwrap();
     out.read(0, 32 * 32 * 4).unwrap().chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+}
+
+/// Slang-Ausgaben aus `./nhal shader --files-out` (tests/features/slang/files) über `ShaderSource::from_files`.
+fn slang_files(gpu: &nhal::Gpu<'_>) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/features/slang/files");
+    assert!(ShaderSource::from_files(&dir, "fehlt").is_err());
+    let sh = gpu.shader(&ShaderSource::from_files(&dir, "scale").unwrap()).unwrap();
+    let dl = gpu.group_layout(&[(1, BindingKind::StorageBuffer, 4)]).unwrap();
+    let pipe = gpu.compute_pipeline_with_groups(&sh, "scale", &[(0, BindingKind::ReadStorageBuffer)], [None, Some(&dl), None], 16, [64, 1, 1]).unwrap();
+    const N: usize = 256;
+    let data = gpu.buffer_f32(&(0..N).map(|i| i as f32).collect::<Vec<_>>(), buffer_usage::STORAGE | buffer_usage::COPY_SRC).unwrap();
+    let add = gpu.buffer_f32(&(0..N).map(|i| 0.5 * i as f32).collect::<Vec<_>>(), buffer_usage::STORAGE).unwrap();
+    let g = gpu.group(&dl, &[GroupEntry::Buffer { slot: 1, buffer: &data, offset: 0, size: 0 }]).unwrap();
+    let rs = gpu.shader(&ShaderSource::from_files(&dir, "render").unwrap()).unwrap();
+    let tl = gpu.group_layout(&[(0, BindingKind::UniformBuffer, 2)]).unwrap();
+    let mut tv = vec![0f32; 64];
+    tv[1] = 0.5;
+    tv[3] = 1.0;
+    let tint = gpu.buffer_f32(&tv, buffer_usage::UNIFORM).unwrap();
+    let tg = gpu.group(&tl, &[GroupEntry::Buffer { slot: 0, buffer: &tint, offset: 0, size: 16 }]).unwrap();
+    let rgba = ColorTarget { format: Format::Rgba8Unorm, blend: Blend::None, write_mask: 0 };
+    let mrt = gpu
+        .render_pipeline(&rs, &RenderPipelineDesc { vertex_entry: "tri", fragment_entry: "mrt", groups: [Some(&tl), None, None], constants_size: 16, colors: &[rgba, rgba], ..Default::default() })
+        .unwrap();
+    let rt = texture_usage::RENDER_TARGET | texture_usage::COPY_SRC;
+    let (t0, t1) = (gpu.texture(16, 16, Format::Rgba8Unorm, rt).unwrap(), gpu.texture(16, 16, Format::Rgba8Unorm, rt).unwrap());
+    let (b0, b1) = (
+        gpu.buffer(256 * 16, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap(),
+        gpu.buffer(256 * 16, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap(),
+    );
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.compute_pass().unwrap();
+        p.set_pipeline(&pipe);
+        p.set_constants(&f32s(&[3.0, 0., 0., 0.]));
+        p.set_buffer(0, &add, 0, 0);
+        p.set_group(1, &g);
+        p.dispatch((N / 64) as u32, 1, 1);
+    }
+    {
+        let colors = [
+            ColorAttachment { texture: &t0, resolve: None, clear: Some([0., 0., 0., 1.]), store: true },
+            ColorAttachment { texture: &t1, resolve: None, clear: Some([0., 0., 0., 1.]), store: true },
+        ];
+        let mut p = c.render_pass_ex(&RenderPassDesc { colors: &colors, ..Default::default() }).unwrap();
+        p.set_pipeline(&mrt);
+        p.set_constants(&f32s(&[1., 1., 1., 1.]));
+        p.set_group(0, &tg);
+        p.draw(3, 1, 0, 0);
+    }
+    c.copy_texture_to_buffer(&t0, &b0, 0, 256);
+    c.copy_texture_to_buffer(&t1, &b1, 0, 256);
+    c.submit().unwrap();
+    let out = data.read_f32().unwrap();
+    assert!(out.iter().enumerate().all(|(i, &v)| v == 3.5 * i as f32), "{:?}", &out[..4]);
+    let px = |b: &nhal::Buffer<'_>| b.read(0, 256 * 16).unwrap()[8 * 256 + 32..8 * 256 + 36].to_vec();
+    assert_eq!(px(&b0), [255, 255, 255, 255]);
+    let p1 = px(&b1);
+    assert!(p1[0] == 0 && (p1[1] as i32 - 128).abs() <= 1 && p1[2] == 0 && p1[3] == 255, "{p1:?}");
+    println!("gpu: Slang-Dateien (ShaderSource::from_files) – Compute und Render mit zwei Farbzielen richtig");
 }

@@ -32,6 +32,21 @@ G->shader_create(&d, &shader);
 /* Einstiegspunkte: nhal_shader_szene_entries[i].name, .stage, .threads */
 ```
 
+## In Rust und C#
+
+Mit `--files-out` entstehen Einzeldateien, die die Bindings laden:
+
+```rust
+let shader = gpu.shader(&nhal::ShaderSource::from_files("assets", "szene")?)?;
+```
+
+```csharp
+using var shader = gpu.CreateShader(ShaderSource.FromFiles("assets", "szene"));
+```
+
+Fehlende Dateien bleiben leer, zum Beispiel WGSL bei Mesh-Shadern. In einem
+`build.rs` oder MSBuild-Schritt genügt der Aufruf von `./nhal shader`.
+
 ## Im Shader
 
 ```slang

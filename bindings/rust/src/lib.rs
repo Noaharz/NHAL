@@ -3170,6 +3170,26 @@ pub struct ShaderSource {
     pub spirv: Option<Vec<u8>>,
 }
 
+impl ShaderSource {
+    /// Lädt die Ausgaben von `./nhal shader --files-out DIR`: `<name>.metal`, `.hlsl`, `.spv`, `.wgsl`.
+    /// Fehlende Dateien bleiben `None` (etwa WGSL bei Mesh-Shadern); ganz ohne Datei kommt ein Fehler.
+    pub fn from_files(dir: impl AsRef<std::path::Path>, name: &str) -> std::io::Result<ShaderSource> {
+        let d = dir.as_ref();
+        let text = |ext: &str| std::fs::read_to_string(d.join(format!("{name}.{ext}"))).ok();
+        let s = ShaderSource {
+            msl: text("metal"),
+            wgsl: text("wgsl"),
+            hlsl: text("hlsl"),
+            glsl: None,
+            spirv: std::fs::read(d.join(format!("{name}.spv"))).ok(),
+        };
+        if s.msl.is_none() && s.wgsl.is_none() && s.hlsl.is_none() && s.spirv.is_none() {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("keine Shader-Dateien {name}.* in {}", d.display())));
+        }
+        Ok(s)
+    }
+}
+
 /// Puffer-Verwendung (Bits wie NHAL_GFX_BUFFER_*).
 pub mod buffer_usage {
     pub const VERTEX: u32 = 1 << 0;

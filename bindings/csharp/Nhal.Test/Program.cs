@@ -1019,6 +1019,53 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 Check(rv[19 * 32 + 8] == 0 && rv[7 * 32 + 8] == Hit(1, 9) && rv[7 * 32 + 23] == Hit(0, 7), "BLAS-Refit verschiebt");
                 Console.WriteLine($"csharp_test: gfx.raytracing – BLAS, TLAS, Ray Queries (links {nl}, rechts {nr} Pixel), eigene IDs, TLAS- und BLAS-Refit");
             }
+            // Slang-Ausgaben aus ./nhal shader --files-out (tests/features/slang/files) über ShaderSource.FromFiles
+            {
+                var sdir = Directory.GetCurrentDirectory();
+                while (sdir is not null && !Directory.Exists(Path.Combine(sdir, "tests", "features", "slang", "files"))) sdir = Path.GetDirectoryName(sdir);
+                if (sdir is null) { Check(false, "tests/features/slang/files nicht gefunden"); }
+                else
+                {
+                    var sf = Path.Combine(sdir, "tests", "features", "slang", "files");
+                    try { ShaderSource.FromFiles(sf, "fehlt"); Check(false, "FromFiles ohne Dateien"); } catch (FileNotFoundException) { }
+                    using var ssh = gpu.CreateShader(ShaderSource.FromFiles(sf, "scale"));
+                    using var sdl = gpu.CreateGroupLayout((1u, BindingKind.StorageBuffer, 4u));
+                    using var spipe = gpu.CreateComputePipeline(ssh, "scale", new[] { (0u, BindingKind.ReadStorageBuffer) }, 16, 64, groups: new GpuGroupLayout?[] { null, sdl });
+                    using var sdata = gpu.CreateBuffer(Enumerable.Range(0, 256).Select(i => (float)i).ToArray(), BufferUsage.Storage | BufferUsage.CopySrc);
+                    using var sadd = gpu.CreateBuffer(Enumerable.Range(0, 256).Select(i => 0.5f * i).ToArray(), BufferUsage.Storage);
+                    using var sg = gpu.CreateGroup(sdl, new GroupEntry(1) { Buffer = sdata });
+                    using var srs = gpu.CreateShader(ShaderSource.FromFiles(sf, "render"));
+                    using var stl = gpu.CreateGroupLayout((0u, BindingKind.UniformBuffer, 2u));
+                    var stv = new float[64]; stv[1] = 0.5f; stv[3] = 1;
+                    using var stint = gpu.CreateBuffer(stv, BufferUsage.Uniform);
+                    using var stg = gpu.CreateGroup(stl, new GroupEntry(0) { Buffer = stint, Size = 16 });
+                    using var smrt = gpu.CreateRenderPipeline(srs, new RenderPipelineDesc
+                    {
+                        VertexEntry = "tri", FragmentEntry = "mrt", Groups = new GpuGroupLayout?[] { stl }, ConstantsSize = 16,
+                        Colors = new[] { new ColorTarget(Format.Rgba8Unorm), new ColorTarget(Format.Rgba8Unorm) },
+                    });
+                    using var st0 = gpu.CreateTexture(16, 16, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                    using var st1 = gpu.CreateTexture(16, 16, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                    using var sb0 = gpu.CreateBuffer(256 * 16, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                    using var sb1 = gpu.CreateBuffer(256 * 16, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                    byte[] SF(params float[] v) => MemoryMarshal.AsBytes<float>(v).ToArray();
+                    using (var c = gpu.BeginCommands())
+                    {
+                        using (var p = c.BeginComputePass()) { p.SetPipeline(spipe); p.SetConstants(SF(3, 0, 0, 0)); p.SetBuffer(0, sadd); p.SetGroup(1, sg); p.Dispatch(4, 1, 1); }
+                        using (var p = c.BeginRenderPass(new RenderPassDesc(new[] { new ColorAttachment(st0) { Clear = (0, 0, 0, 1) }, new ColorAttachment(st1) { Clear = (0, 0, 0, 1) } })))
+                        { p.SetPipeline(smrt); p.SetConstants(SF(1, 1, 1, 1)); p.SetGroup(0, stg); p.Draw(3); }
+                        c.CopyTextureToBuffer(st0, sb0, 0, 256);
+                        c.CopyTextureToBuffer(st1, sb1, 0, 256);
+                        c.Submit();
+                    }
+                    var sout = sdata.ReadFloats();
+                    Check(sout.Select((v, i) => v == 3.5f * i).All(x => x), "Slang-Compute");
+                    var sp0 = sb0.Read(0, 256 * 16).Skip(8 * 256 + 32).Take(4).ToArray();
+                    var sp1 = sb1.Read(0, 256 * 16).Skip(8 * 256 + 32).Take(4).ToArray();
+                    Check(sp0.SequenceEqual(new byte[] { 255, 255, 255, 255 }) && sp1[0] == 0 && Math.Abs(sp1[1] - 128) <= 1 && sp1[2] == 0 && sp1[3] == 255, "Slang-Render");
+                    Console.WriteLine("csharp_test: Slang-Dateien (ShaderSource.FromFiles) – Compute und Render mit zwei Farbzielen richtig");
+                }
+            }
             if (ctx.Windows is { } swins)
             {
                 using var swin = swins.Create("NHAL – Oberfläche", 32, 16, WindowFlags.Hidden);

@@ -181,6 +181,15 @@ jobs:
       - name: Header neu erzeugen und vergleichen (SPIR-V ohne ID-Reihenfolge, die je Plattform schwankt)
         run: |
           ./nhal shader --compare tests/features/slang/gen tests/features/slang/*.slang || { echo "neu erzeugen: ./nhal shader --header-out tests/features/slang/gen tests/features/slang/*.slang"; exit 1; }
+          # Einzeldateien für die Bindings: Text exakt, SPIR-V gleich lang
+          ./nhal shader --files-out "$RUNNER_TEMP/files" tests/features/slang/scale.slang tests/features/slang/render.slang
+          for f in tests/features/slang/files/*; do
+            n="$RUNNER_TEMP/files/$(basename "$f")"
+            case "$f" in
+              *.spv) [ "$(stat -c%s "$f")" = "$(stat -c%s "$n")" ] ;;
+              *) cmp "$f" "$n" ;;
+            esac || { echo "veraltet: $f – neu erzeugen mit ./nhal shader --files-out tests/features/slang/files …"; exit 1; }
+          done
 
   check:
     runs-on: ubuntu-latest
