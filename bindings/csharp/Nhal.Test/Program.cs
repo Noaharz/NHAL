@@ -30,7 +30,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
-                             Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1)))
+                             Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1),
+                             Request.Want("gfx2d.batch", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -591,6 +592,52 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                     Check(Near(tr.Download(), new float[] { 59, 0, 140, 54 }), "tensor_gpu add mit Broadcast und relu");
                     Check(Near(tt.Download(), new float[] { 58, 139, 64, 154 }) && Near(tsum.Download(), new float[] { 122, 293 }), "tensor_gpu transpose und sum_last");
                     Console.WriteLine("csharp_test: compute.tensor_gpu – matmul, add mit Broadcast, relu, transpose, sum_last");
+                }
+            }
+            using (var b2 = gpu.CreateBatch2d())
+            {
+                if (b2 is null) Console.WriteLine("csharp_test: gfx2d.batch nicht aktiv");
+                else
+                {
+                    const uint Red = 0xFF0000FF, Green = 0xFF00FF00, Blue = 0xFFFF0000, White = 0xFFFFFFFF, Yellow = 0xFF00FFFF, Cyan = 0xFFFFFF00;
+                    using var small2 = gpu.CreateBatch2d(maxVertices: 8, maxIndices: 12)!;
+                    using var checker = gpu.CreateTexture(2, 2, Format.Rgba8Unorm, TextureUsage.Sampled | TextureUsage.CopyDst);
+                    checker.WriteRgba(new[] { Red, Green, Blue, White });
+                    using var atlas2 = gpu.CreateTexture(2, 1, Format.Rgba8Unorm, TextureUsage.Sampled | TextureUsage.CopyDst);
+                    atlas2.WriteRgba(new[] { Yellow, Cyan });
+                    using var target = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                    using var rb2 = gpu.CreateBuffer(256 * 64, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                    Check(b2.Measure(null, 2, "Hi") == (24f, 18f) && b2.Measure(null, 1, "Ä\nÖüß€") == (24f, 18f), "gfx2d measure");
+                    b2.Begin(64, 64);
+                    b2.Rect(0, 0, 32, 64, Red);
+                    b2.Text(null, 2, 2, 2, White, "H");
+                    b2.SetClip(new Rect2d(0, 40, 8, 8));
+                    b2.Triangles(null, new[] { new Vertex2d(-64, -64, 0, 0, Green), new Vertex2d(200, -64, 0, 0, Green), new Vertex2d(-64, 200, 0, 0, Green) }, new uint[] { 0, 1, 2 });
+                    b2.SetClip(null);
+                    b2.Sprite(checker, new Sprite(32, 0, 32, 32));
+                    b2.Tilemap(atlas2, 2, 1, new ushort[] { 0, 1, 1, 0xFFFF }, 2, 2, 32, 32, 16, 16);
+                    using (var c = gpu.BeginCommands())
+                    {
+                        using (var p = c.BeginRenderPass(target, (0, 0, 0, 1)))
+                        {
+                            Check(b2.End(p), "gfx2d End");
+                            small2.Begin(64, 64);
+                            for (int k = 0; k < 3; ++k) small2.Rect(60, 60, 1, 1, Blue);
+                            Check(!small2.End(p), "gfx2d Überlauf gemeldet");
+                        }
+                        c.CopyTextureToBuffer(target, rb2, 0, 256);
+                        c.Submit();
+                    }
+                    var px = rb2.Read(0, 256 * 64);
+                    uint At(int x, int y) => BitConverter.ToUInt32(px, y * 256 + x * 4);
+                    var want = new (int X, int Y, uint C, string What)[] {
+                        (20, 30, Red, "Rechteck"), (2, 2, White, "Text H"), (4, 2, Red, "Text Lücke"), (4, 8, White, "Text Querstrich"),
+                        (2, 44, Green, "Dreieck im Clip"), (10, 44, Red, "Dreieck außerhalb"), (2, 38, Red, "Dreieck über dem Clip"),
+                        (36, 4, Red, "Sprite oben links"), (60, 4, Green, "Sprite oben rechts"), (36, 28, Blue, "Sprite unten links"),
+                        (60, 28, White, "Sprite unten rechts"), (36, 36, Yellow, "Kachel 0"), (60, 36, Cyan, "Kachel 1"),
+                        (36, 60, Cyan, "Kachel 1 unten"), (56, 56, 0xFF000000, "leere Kachel"), (60, 60, Blue, "Überlauf zeichnet, was passt") };
+                    foreach (var w in want) Check(At(w.X, w.Y) == w.C, $"gfx2d {w.What} bei ({w.X},{w.Y}): 0x{At(w.X, w.Y):X8}");
+                    Console.WriteLine("csharp_test: gfx2d.batch – Rechteck, Text, Clip, Dreiecke, Sprite, Tilemap, Überlauf; Pixel zurückgelesen");
                 }
             }
             var gi = gpu.Info;

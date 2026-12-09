@@ -681,9 +681,9 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, ulong, void*, ulong, Status> BufferWrite;
     public delegate* unmanaged[Cdecl]<nint, ulong, ulong, void*, delegate* unmanaged[Cdecl]<nint, Status, void>, nint, Status> BufferRead;
     public nint BufferMapped;
-    public nint TextureCreate;
-    public nint TextureDestroy;
-    public nint TextureWrite;
+    public delegate* unmanaged[Cdecl]<GfxTextureDesc*, nint*, Status> TextureCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> TextureDestroy;
+    public delegate* unmanaged[Cdecl]<nint, void*, uint, Status> TextureWrite;
     public nint SamplerCreate;
     public nint SamplerDestroy;
     public delegate* unmanaged[Cdecl]<GfxShaderDesc*, nint*, Status> ShaderCreate;
@@ -702,9 +702,9 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<ulong> Completed;
     public delegate* unmanaged[Cdecl]<ulong, ulong, Status> Wait;
     public delegate* unmanaged[Cdecl]<nint, nint, ulong, nint, ulong, ulong, void> CommandsCopyBuffer;
-    public nint CommandsCopyTextureToBuffer;
+    public delegate* unmanaged[Cdecl]<nint, nint, nint, ulong, uint, void> CommandsCopyTextureToBuffer;
     public nint CommandsResolveQueries;
-    public nint RenderPassBegin;
+    public delegate* unmanaged[Cdecl]<nint, GfxRenderPassDesc*, nint> RenderPassBegin;
     public delegate* unmanaged[Cdecl]<nint, void*, nint> ComputePassBegin;
     public delegate* unmanaged[Cdecl]<nint, void> PassEnd;
     public delegate* unmanaged[Cdecl]<nint, nint, void> PassSetPipeline;
@@ -715,8 +715,8 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, void*, uint, void> PassSetConstants;
     public nint PassSetVertexBuffer;
     public nint PassSetIndexBuffer;
-    public nint PassSetViewport;
-    public nint PassSetScissor;
+    public delegate* unmanaged[Cdecl]<nint, float, float, float, float, void> PassSetViewport;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, uint, void> PassSetScissor;
     public nint PassDraw;
     public nint PassDrawIndexed;
     public nint PassDrawIndirect;
@@ -770,4 +770,67 @@ public unsafe struct TensorGpuV1
     public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, Status> Sigmoid, Tanh, Gelu;
     public delegate* unmanaged[Cdecl]<nint, nint, nint, float, nint, Status> LayerNorm;
     public delegate* unmanaged[Cdecl]<nint, nint, nint, nint, Status> MaxLast, Transpose;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxTextureDesc { public uint Width, Height; public int Format; public uint Usage, SampleCount, MipLevels, ArrayLayers; public int Dimension; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxColorAttachment { public nint Texture, Resolve; public int Load, Store; public fixed float ClearColor[4]; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxRenderPassDesc
+{
+    public uint ColorCount;
+    public GfxColorAttachment Color0, Color1, Color2, Color3;
+    public nint Depth;
+    public int DepthLoad, DepthStore;
+    public float ClearDepth;
+    public nint Occlusion, TsSet;
+    public uint TsBegin, TsEnd;
+    public int StencilLoad, StencilStore;
+    public uint ClearStencil;
+    public nint DepthResolve;
+    public int DepthResolveMode, StencilResolveMode;
+}
+
+// gfx2d.batch v1
+[StructLayout(LayoutKind.Sequential)]
+public struct Gfx2dDesc { public int ColorFormat; public uint SampleCount; public int Filter; public uint MaxVertices, MaxIndices; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Gfx2dSprite { public float X, Y, W, H, U, V, Uw, Vh, Rotation, OriginX, OriginY; public uint Color; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Gfx2dTilemap
+{
+    public nint Atlas;
+    public uint AtlasColumns, AtlasRows;
+    public ushort* Tiles;
+    public uint MapWidth, MapHeight;
+    public float X, Y, TileWidth, TileHeight;
+    public uint Color;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Gfx2dFontDesc { public nint Atlas; public uint AtlasWidth, AtlasHeight; public Nhal.Glyph* Glyphs; public uint GlyphCount, LineHeight; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct Gfx2dBatchV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<GfxDeviceV2*, Gfx2dDesc*, nint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, void> Begin;
+    public delegate* unmanaged[Cdecl]<nint, nint, Status> End;
+    public delegate* unmanaged[Cdecl]<nint, Nhal.Rect2d*, void> SetClip;
+    public delegate* unmanaged[Cdecl]<nint, float, float, float, float, uint, void> Rect;
+    public delegate* unmanaged[Cdecl]<nint, nint, Gfx2dSprite*, void> Sprite;
+    public delegate* unmanaged[Cdecl]<nint, Gfx2dTilemap*, void> Tilemap;
+    public delegate* unmanaged[Cdecl]<nint, nint, Nhal.Vertex2d*, uint, uint*, uint, void> Triangles;
+    public delegate* unmanaged[Cdecl]<nint, nint> FontBuiltin;
+    public delegate* unmanaged[Cdecl]<nint, Gfx2dFontDesc*, nint*, Status> FontCreate;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> FontDestroy;
+    public delegate* unmanaged[Cdecl]<nint, nint, float, float, float, uint, byte*, float> Text;
+    public delegate* unmanaged[Cdecl]<nint, nint, float, byte*, float*, float> Measure;
 }

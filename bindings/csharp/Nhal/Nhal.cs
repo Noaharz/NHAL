@@ -2,7 +2,7 @@
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
 // input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
-// compute.tensor_gpu
+// compute.tensor_gpu, gfx2d.batch
 // und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
@@ -2370,6 +2370,29 @@ public sealed unsafe class Gpu
     internal ulong LastSerial;
     internal Gpu(Context ctx, N.GfxDeviceV2* t) { _ctx = ctx; T = t; }
 
+    /// <summary>2D-Textur ohne Mip-Stufen; sampleCount 1 oder 4 (MSAA, nur RenderTarget).</summary>
+    public GpuTexture CreateTexture(uint width, uint height, Format format, TextureUsage usage, uint sampleCount = 1)
+    {
+        _ctx.EnsureAlive();
+        var d = new N.GfxTextureDesc { Width = width, Height = height, Format = (int)format, Usage = (uint)usage, SampleCount = sampleCount, MipLevels = 1, ArrayLayers = 1 };
+        nint t = 0;
+        NhalException.Check(T->TextureCreate(&d, &t));
+        return new GpuTexture(this, t, width, height);
+    }
+
+    /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
+    public Batch2d? CreateBatch2d(Format colorFormat = Format.Rgba8Unorm, uint sampleCount = 1, bool linear = false,
+                                  uint maxVertices = 0, uint maxIndices = 0)
+    {
+        _ctx.EnsureAlive();
+        var t = (N.Gfx2dBatchV1*)_ctx.Table("gfx2d.batch", 1);
+        if (t == null) return null;
+        var d = new N.Gfx2dDesc { ColorFormat = (int)colorFormat, SampleCount = sampleCount, Filter = linear ? 1 : 0, MaxVertices = maxVertices, MaxIndices = maxIndices };
+        nint b = 0;
+        NhalException.Check(t->Create(T, &d, &b));
+        return new Batch2d(this, t, b);
+    }
+
     /// <summary>compute.tensor_gpu für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
     public GpuTensors? CreateTensors()
     {
@@ -2573,6 +2596,24 @@ public sealed unsafe class GpuCommands : IDisposable
         if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "compute_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
         return new GpuComputePass(_gpu, p);
     }
+    /// <summary>Render-Pass mit einem Farbziel; clear null = Inhalt behalten. resolve: bei MSAA das Ziel des Auflösens.</summary>
+    public GpuRenderPass BeginRenderPass(GpuTexture target, (float R, float G, float B, float A)? clear, GpuTexture? resolve = null)
+    {
+        var d = new N.GfxRenderPassDesc { ColorCount = 1, ClearDepth = 1 };
+        d.Color0.Texture = target.Raw;
+        d.Color0.Resolve = resolve?.Raw ?? 0;
+        d.Color0.Load = clear is null ? 1 : 0;
+        d.Color0.Store = resolve is null ? 0 : 1;
+        if (clear is { } c) { d.Color0.ClearColor[0] = c.R; d.Color0.ClearColor[1] = c.G; d.Color0.ClearColor[2] = c.B; d.Color0.ClearColor[3] = c.A; }
+        var p = _gpu.T->RenderPassBegin(Raw, &d);
+        if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "render_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
+        return new GpuRenderPass(_gpu, p);
+    }
+
+    /// <summary>Kopiert die ganze Textur (Usage CopySrc) in einen Puffer; bytesPerRow Vielfaches von 256.</summary>
+    public void CopyTextureToBuffer(GpuTexture src, GpuBuffer dst, ulong dstOffset, uint bytesPerRow) =>
+        _gpu.T->CommandsCopyTextureToBuffer(Raw, src.Raw, dst.Raw, dstOffset, bytesPerRow);
+
     public void CopyBuffer(GpuBuffer src, ulong srcOffset, GpuBuffer dst, ulong dstOffset, ulong size) =>
         _gpu.T->CommandsCopyBuffer(Raw, src.Raw, srcOffset, dst.Raw, dstOffset, size);
 
@@ -2722,5 +2763,163 @@ public sealed unsafe class GpuTensor : IDisposable
         _gpu.Settle();
         _owner.T->TensorDestroy(_t);
         _t = 0;
+    }
+}
+
+/* ── gfx.device: Texturen und Render-Pass; gfx2d.batch ───────────────── */
+
+public enum Format
+{
+    R8Unorm = 1, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb, R32Float, Rg32Float, Rgba16Float, Rgba32Float,
+    Depth32Float, Depth16Unorm, Depth24Stencil8,
+}
+
+[Flags]
+public enum TextureUsage : uint { None = 0, Sampled = 1 << 0, Storage = 1 << 1, RenderTarget = 1 << 2, CopySrc = 1 << 3, CopyDst = 1 << 4 }
+
+/// <summary>2D-Textur; Dispose wartet die abgeschickte Arbeit ab.</summary>
+public sealed unsafe class GpuTexture : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _t;
+    public uint Width { get; }
+    public uint Height { get; }
+    internal GpuTexture(Gpu gpu, nint t, uint w, uint h) { _gpu = gpu; _t = t; Width = w; Height = h; }
+    internal nint Raw => _t != 0 ? _t : throw new ObjectDisposedException(nameof(GpuTexture));
+
+    /// <summary>Ganze Textur schreiben (Usage CopyDst); data hat bytesPerRow × Height Bytes.</summary>
+    public void Write(ReadOnlySpan<byte> data, uint bytesPerRow)
+    {
+        if ((ulong)data.Length < (ulong)bytesPerRow * Height) throw new NhalException(Code.InvalidArgument, "gfx.device", "zu wenig Daten für die Textur");
+        fixed (byte* p = data) NhalException.Check(_gpu.T->TextureWrite(Raw, p, bytesPerRow));
+    }
+
+    /// <summary>RGBA8-Pixel als 0xAABBGGRR (Byte 0 = Rot).</summary>
+    public void WriteRgba(ReadOnlySpan<uint> pixels) => Write(MemoryMarshal.AsBytes(pixels), Width * 4);
+
+    public void Dispose() { if (_t == 0) return; _gpu.Settle(); _gpu.T->TextureDestroy(_t); _t = 0; }
+}
+
+/// <summary>Offener Render-Pass; Dispose beendet ihn.</summary>
+public sealed unsafe class GpuRenderPass : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _p;
+    internal GpuRenderPass(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
+    internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuRenderPass));
+    public void SetViewport(float x, float y, float w, float h) => _gpu.T->PassSetViewport(Raw, x, y, w, h);
+    /// <summary>Pixel; muss im Ziel liegen.</summary>
+    public void SetScissor(uint x, uint y, uint w, uint h) => _gpu.T->PassSetScissor(Raw, x, y, w, h);
+    public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public record struct Rect2d(float X, float Y, float W, float H);
+
+[StructLayout(LayoutKind.Sequential)]
+public record struct Vertex2d(float X, float Y, float U, float V, uint Color);
+
+[StructLayout(LayoutKind.Sequential)]
+public record struct Glyph(uint Codepoint, ushort X, ushort Y, ushort W, ushort H, short OffsetX, short OffsetY, ushort Advance);
+
+/// <summary>Sprite: Zielrechteck in Pixeln, Ausschnitt Uv (null = ganze Textur), Drehung im Uhrzeigersinn
+/// um Origin (0..1 relativ zum Rechteck), Farbe 0xAABBGGRR (0 = weiß).</summary>
+public record struct Sprite(float X, float Y, float W, float H, Rect2d? Uv = null, float Rotation = 0, float OriginX = 0, float OriginY = 0, uint Color = 0);
+
+/// <summary>Eigene Schrift eines Batches.</summary>
+public readonly record struct FontId(int Index);
+
+/// <summary>2D-Zeichnen über gfx.device. Benutzte Texturen müssen bis zum Abschicken leben; die Befehlsliste
+/// mit dem Pass aus End muss vor dem nächsten End desselben Batches abgeschickt werden.</summary>
+public sealed unsafe class Batch2d : IDisposable
+{
+    readonly Gpu _gpu;
+    readonly N.Gfx2dBatchV1* T;
+    nint _b;
+    readonly List<nint> _fonts = new();
+    internal Batch2d(Gpu gpu, N.Gfx2dBatchV1* t, nint b) { _gpu = gpu; T = t; _b = b; }
+    nint Raw => _b != 0 ? _b : throw new ObjectDisposedException(nameof(Batch2d));
+
+    nint Font(FontId? f) => f is { } id && id.Index >= 0 && id.Index < _fonts.Count && _fonts[id.Index] != 0 ? _fonts[id.Index] : T->FontBuiltin(Raw);
+    static byte[] Utf8(string s) { var i = s.IndexOf('\0'); return Encoding.UTF8.GetBytes((i < 0 ? s : s[..i]) + "\0"); }
+
+    public void Begin(uint width, uint height) => T->Begin(Raw, width, height);
+    /// <summary>Lädt hoch und zeichnet in den Pass; false = nicht alles passte (der Rest ist gezeichnet).</summary>
+    public bool End(GpuRenderPass pass)
+    {
+        var s = T->End(Raw, pass.Raw);
+        if (s.Code == (int)Code.OutOfMemory) return false;
+        NhalException.Check(s);
+        return true;
+    }
+    /// <summary>Clip-Rechteck für alle folgenden Aufrufe; null = ganzes Bild.</summary>
+    public void SetClip(Rect2d? clip)
+    {
+        if (clip is { } c) T->SetClip(Raw, &c); else T->SetClip(Raw, null);
+    }
+    public void Rect(float x, float y, float w, float h, uint color) => T->Rect(Raw, x, y, w, h, color);
+    /// <summary>texture null = weiß.</summary>
+    public void Sprite(GpuTexture? texture, Sprite s)
+    {
+        var uv = s.Uv ?? default;
+        var r = new N.Gfx2dSprite { X = s.X, Y = s.Y, W = s.W, H = s.H, U = uv.X, V = uv.Y, Uw = uv.W, Vh = uv.H, Rotation = s.Rotation, OriginX = s.OriginX, OriginY = s.OriginY, Color = s.Color };
+        T->Sprite(Raw, texture?.Raw ?? 0, &r);
+    }
+    /// <summary>Kachelkarte; tiles zeilenweise, 0xFFFF = leer.</summary>
+    public void Tilemap(GpuTexture atlas, uint atlasColumns, uint atlasRows, ReadOnlySpan<ushort> tiles, uint mapWidth, uint mapHeight,
+                        float x, float y, float tileWidth, float tileHeight, uint color = 0)
+    {
+        if ((ulong)tiles.Length < (ulong)mapWidth * mapHeight) throw new NhalException(Code.InvalidArgument, "gfx2d.batch", "tiles hat weniger Einträge als mapWidth × mapHeight");
+        fixed (ushort* tp = tiles)
+        {
+            var m = new N.Gfx2dTilemap { Atlas = atlas.Raw, AtlasColumns = atlasColumns, AtlasRows = atlasRows, Tiles = tp, MapWidth = mapWidth, MapHeight = mapHeight, X = x, Y = y, TileWidth = tileWidth, TileHeight = tileHeight, Color = color };
+            T->Tilemap(Raw, &m);
+        }
+    }
+    /// <summary>Freie Dreiecke (z. B. aus einer Immediate-Mode-UI).</summary>
+    public void Triangles(GpuTexture? texture, ReadOnlySpan<Vertex2d> vertices, ReadOnlySpan<uint> indices)
+    {
+        foreach (var i in indices) if (i >= (uint)vertices.Length) throw new NhalException(Code.InvalidArgument, "gfx2d.batch", "Index außerhalb der Vertices");
+        fixed (Vertex2d* v = vertices) fixed (uint* ix = indices) T->Triangles(Raw, texture?.Raw ?? 0, v, (uint)vertices.Length, ix, (uint)indices.Length);
+    }
+    /// <summary>UTF-8-Text ab der linken oberen Ecke; font null = eingebaute 5×8-Schrift. Liefert die Breite.</summary>
+    public float Text(FontId? font, float x, float y, float scale, uint color, string text)
+    {
+        fixed (byte* s = Utf8(text)) return T->Text(Raw, Font(font), x, y, scale, color, s);
+    }
+    public (float Width, float Height) Measure(FontId? font, float scale, string text)
+    {
+        float h = 0;
+        float w;
+        fixed (byte* s = Utf8(text)) w = T->Measure(Raw, Font(font), scale, s, &h);
+        return (w, h);
+    }
+    /// <summary>Eigene Bitmap-Schrift; der Atlas (Usage Sampled) muss so lange leben wie der Batch.</summary>
+    public FontId CreateFont(GpuTexture atlas, ReadOnlySpan<Glyph> glyphs, uint lineHeight)
+    {
+        nint f = 0;
+        fixed (Glyph* g = glyphs)
+        {
+            var d = new N.Gfx2dFontDesc { Atlas = atlas.Raw, AtlasWidth = atlas.Width, AtlasHeight = atlas.Height, Glyphs = g, GlyphCount = (uint)glyphs.Length, LineHeight = lineHeight };
+            NhalException.Check(T->FontCreate(Raw, &d, &f));
+        }
+        _fonts.Add(f);
+        return new FontId(_fonts.Count - 1);
+    }
+    public void DestroyFont(FontId font)
+    {
+        if (font.Index < 0 || font.Index >= _fonts.Count || _fonts[font.Index] == 0) return;
+        _gpu.Settle();
+        T->FontDestroy(Raw, _fonts[font.Index]);
+        _fonts[font.Index] = 0;
+    }
+    public void Dispose()
+    {
+        if (_b == 0) return;
+        _gpu.Settle();
+        foreach (var f in _fonts) if (f != 0) T->FontDestroy(_b, f);
+        _fonts.Clear();
+        T->Destroy(_b);
+        _b = 0;
     }
 }

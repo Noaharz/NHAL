@@ -1,7 +1,10 @@
 //! gfx.device (Compute-Weg) über die Rust-Bindings: Puffer, Shader in allen
 //! Sprachen der Backends, Compute-Pipeline, Dispatch, Kopie, Zurücklesen.
 
-use nhal::{buffer_usage, BindingKind, Context, GfxDevice, Request, ShaderSource, TensorGpu};
+use nhal::{
+    buffer_usage, texture_usage, Batch2dDesc, BindingKind, Context, Format, Gfx2dBatch, GfxDevice, Rect2d, Request,
+    ShaderSource, Sprite, TensorGpu, Tilemap, Vertex2d,
+};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -17,7 +20,7 @@ const GLSL: &str = "layout(set = 0, binding = 0) buffer Data { float data[]; };\
 void double_it() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * 2.0; }\n";
 
 fn main() {
-    let ctx = Context::new(&[Request::optional::<GfxDevice>(), Request::optional::<TensorGpu>()]).expect("nhal_init");
+    let ctx = Context::new(&[Request::optional::<GfxDevice>(), Request::optional::<TensorGpu>(), Request::optional::<Gfx2dBatch>()]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
         return;
@@ -75,6 +78,7 @@ fn main() {
     assert_eq!(f32::from_le_bytes([first[0], first[1], first[2], first[3]]), 4.0);
     assert!(gpu.take_error().is_none());
     tensors(&ctx, &gpu);
+    batch2d(&ctx, &gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -132,4 +136,98 @@ fn tensors(ctx: &Context, gpu: &nhal::Gpu<'_>) {
     c.submit().unwrap();
     assert_eq!(m.download().unwrap(), vec![0.0; 4]);
     println!("gpu: compute.tensor_gpu – matmul (auch transponiert), add mit Broadcast, relu, softmax, layer_norm, transpose, sum_last, upload");
+}
+
+const RED: u32 = 0xFF0000FF;
+const GREEN: u32 = 0xFF00FF00;
+const BLUE: u32 = 0xFFFF0000;
+const WHITE: u32 = 0xFFFFFFFF;
+const YELLOW: u32 = 0xFF00FFFF;
+const CYAN: u32 = 0xFFFFFF00;
+
+/// gfx2d.batch: dasselbe Bild wie tests/features/gfx2d_test.c, Pixel zurückgelesen.
+fn batch2d(ctx: &Context, gpu: &nhal::Gpu<'_>) {
+    const W: u32 = 64;
+    const ROW: u32 = 256;
+    let checker = gpu.texture(2, 2, Format::Rgba8Unorm, texture_usage::SAMPLED | texture_usage::COPY_DST).unwrap();
+    checker.write_rgba(&[RED, GREEN, BLUE, WHITE]).unwrap();
+    let atlas = gpu.texture(2, 1, Format::Rgba8Unorm, texture_usage::SAMPLED | texture_usage::COPY_DST).unwrap();
+    atlas.write_rgba(&[YELLOW, CYAN]).unwrap();
+    assert!(atlas.write(&[0; 4], 8).is_err());
+    let target = gpu.texture(W, W, Format::Rgba8Unorm, texture_usage::RENDER_TARGET | texture_usage::COPY_SRC).unwrap();
+    let readback = gpu.buffer((ROW * W) as u64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let Some(b) = gpu.batch2d(ctx, &Batch2dDesc::default()) else {
+        println!("gpu: gfx2d.batch nicht aktiv");
+        return;
+    };
+    let mut b = b.unwrap();
+    let mut small = gpu.batch2d(ctx, &Batch2dDesc { max_vertices: 8, max_indices: 12, ..Default::default() }).unwrap().unwrap();
+    assert_eq!(b.measure(None, 2.0, "Hi"), (24.0, 18.0));
+    assert_eq!(b.measure(None, 1.0, "Ä\nÖüß€"), (24.0, 18.0));
+
+    b.begin(W, W);
+    b.rect(0., 0., 32., 64., RED);
+    b.text(None, 2., 2., 2.0, WHITE, "H");
+    b.set_clip(Some(Rect2d { x: 0., y: 40., w: 8., h: 8. }));
+    let v = |x: f32, y: f32| Vertex2d { x, y, u: 0., v: 0., color: GREEN };
+    b.triangles(None, &[v(-64., -64.), v(200., -64.), v(-64., 200.)], &[0, 1, 2]).unwrap();
+    assert!(b.triangles(None, &[v(0., 0.)], &[0, 1, 2]).is_err());
+    b.set_clip(None);
+    b.sprite(Some(&checker), &Sprite { x: 32., y: 0., w: 32., h: 32., ..Default::default() });
+    let tiles = [0u16, 1, 1, 0xFFFF];
+    let map = Tilemap {
+        atlas: &atlas,
+        atlas_columns: 2,
+        atlas_rows: 1,
+        tiles: &tiles,
+        map_width: 2,
+        map_height: 2,
+        x: 32.,
+        y: 32.,
+        tile_width: 16.,
+        tile_height: 16.,
+        color: 0,
+    };
+    b.tilemap(&map).unwrap();
+
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&target, None, Some([0., 0., 0., 1.])).unwrap();
+        b.end(&mut p).unwrap();
+        small.begin(W, W);
+        for _ in 0..3 {
+            small.rect(60., 60., 1., 1., BLUE);
+        }
+        assert_eq!(small.end(&mut p).unwrap_err().code, nhal::Code::OutOfMemory);
+    }
+    c.copy_texture_to_buffer(&target, &readback, 0, ROW);
+    c.submit().unwrap();
+    let px = readback.read(0, (ROW * W) as u64).unwrap();
+    let at = |x: usize, y: usize| {
+        let i = y * ROW as usize + x * 4;
+        u32::from_le_bytes([px[i], px[i + 1], px[i + 2], px[i + 3]])
+    };
+    for (x, y, want, what) in [
+        (20, 30, RED, "Rechteck"),
+        (2, 2, WHITE, "Text H oben links"),
+        (4, 2, RED, "Text H Lücke"),
+        (4, 8, WHITE, "Text H Querstrich"),
+        (2, 44, GREEN, "Dreieck im Clip"),
+        (10, 44, RED, "Dreieck außerhalb des Clips"),
+        (2, 38, RED, "Dreieck über dem Clip"),
+        (36, 4, RED, "Sprite oben links"),
+        (60, 4, GREEN, "Sprite oben rechts"),
+        (36, 28, BLUE, "Sprite unten links"),
+        (60, 28, WHITE, "Sprite unten rechts"),
+        (36, 36, YELLOW, "Kachel 0"),
+        (60, 36, CYAN, "Kachel 1"),
+        (36, 60, CYAN, "Kachel 1 unten"),
+        (56, 56, 0xFF000000, "leere Kachel"),
+        (60, 60, BLUE, "Überlauf-Batch zeichnet, was passt"),
+    ] {
+        assert_eq!(at(x, y), want, "{what} bei ({x},{y})");
+    }
+    /* Nach dem Abschicken ist der Batch wieder frei für das nächste Bild. */
+    b.begin(W, W);
+    println!("gpu: gfx2d.batch – Rechteck, Text, Clip, Dreiecke, Sprite, Tilemap, Überlauf; Pixel zurückgelesen");
 }

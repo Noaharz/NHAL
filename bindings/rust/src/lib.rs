@@ -3718,3 +3718,393 @@ impl<'a> Gpu<'a> {
         }))
     }
 }
+
+/* ── gfx.device: Texturen und Render-Pass (ohne eigene Shader) ──────────── */
+
+/// Texturformat (wie nhal_gfx_format).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    R8Unorm = 1,
+    Rgba8Unorm,
+    Rgba8Srgb,
+    Bgra8Unorm,
+    Bgra8Srgb,
+    R32Float,
+    Rg32Float,
+    Rgba16Float,
+    Rgba32Float,
+    Depth32Float,
+    Depth16Unorm,
+    Depth24Stencil8,
+}
+
+/// Textur-Verwendung (Bits wie NHAL_GFX_TEXTURE_*).
+pub mod texture_usage {
+    pub const SAMPLED: u32 = 1 << 0;
+    pub const STORAGE: u32 = 1 << 1;
+    pub const RENDER_TARGET: u32 = 1 << 2;
+    pub const COPY_SRC: u32 = 1 << 3;
+    pub const COPY_DST: u32 = 1 << 4;
+}
+
+/// 2D-Textur; `Drop` wartet die abgeschickte Arbeit ab.
+pub struct Texture<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_texture,
+    width: u32,
+    height: u32,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl Texture<'_> {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    /// Ganze Textur schreiben (Usage COPY_DST); `data` hat `bytes_per_row × height` Bytes.
+    pub fn write(&self, data: &[u8], bytes_per_row: u32) -> Result<(), Error> {
+        if (data.len() as u64) < bytes_per_row as u64 * self.height as u64 {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(GfxDevice::NAME.to_string()),
+                reason: "zu wenig Daten für die Textur".to_string(),
+            });
+        }
+        check(unsafe { (self.shared.t().texture_write)(self.raw, data.as_ptr().cast(), bytes_per_row) })
+    }
+    /// Bequem: RGBA8-Pixel als 0xAABBGGRR (Byte 0 = Rot).
+    pub fn write_rgba(&self, pixels: &[u32]) -> Result<(), Error> {
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
+        self.write(&bytes, self.width * 4)
+    }
+}
+
+impl Drop for Texture<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().texture_destroy)(self.raw) };
+    }
+}
+
+impl<'a> Gpu<'a> {
+    /// 2D-Textur ohne MSAA und Mip-Stufen.
+    pub fn texture(&self, width: u32, height: u32, format: Format, usage: u32) -> Result<Texture<'a>, Error> {
+        self.texture_ex(width, height, format, usage, 1)
+    }
+    /// 2D-Textur; `sample_count` 1 oder 4 (MSAA, nur RENDER_TARGET).
+    pub fn texture_ex(&self, width: u32, height: u32, format: Format, usage: u32, sample_count: u32) -> Result<Texture<'a>, Error> {
+        let d = sys::nhal_gfx_texture_desc {
+            width,
+            height,
+            format: format as c_int,
+            usage,
+            sample_count,
+            mip_levels: 1,
+            array_layers: 1,
+            dimension: 0,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().texture_create)(&d, &mut raw) })?;
+        Ok(Texture { shared: self.shared.clone(), raw, width, height, _ctx: PhantomData })
+    }
+}
+
+impl<'r> Commands<'r> {
+    /// Render-Pass mit einem Farbziel; `clear` = Some(Farbe) löscht, None behält den Inhalt.
+    /// `resolve`: bei MSAA das Ziel des Auflösens.
+    pub fn render_pass(
+        &mut self,
+        target: &'r Texture<'_>,
+        resolve: Option<&'r Texture<'_>>,
+        clear: Option<[f32; 4]>,
+    ) -> Result<RenderPass<'_, 'r>, Error> {
+        let none = sys::nhal_gfx_color_attachment {
+            texture: std::ptr::null_mut(),
+            resolve: std::ptr::null_mut(),
+            load: 0,
+            store: 0,
+            clear_color: [0.0; 4],
+        };
+        let mut d: sys::nhal_gfx_render_pass_desc = unsafe { std::mem::zeroed() };
+        d.color_count = 1;
+        d.colors = [none; 4];
+        d.colors[0] = sys::nhal_gfx_color_attachment {
+            texture: target.raw,
+            resolve: resolve.map_or(std::ptr::null_mut(), |t| t.raw),
+            load: if clear.is_some() { 0 } else { 1 },
+            store: if resolve.is_some() { 1 } else { 0 },
+            clear_color: clear.unwrap_or([0.0; 4]),
+        };
+        d.clear_depth = 1.0;
+        let p = unsafe { (self.shared.t().render_pass_begin)(self.raw, &d) };
+        if p.is_null() {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(GfxDevice::NAME.to_string()),
+                reason: "render_pass_begin fehlgeschlagen (Grund kommt beim submit)".to_string(),
+            });
+        }
+        Ok(RenderPass { shared: &self.shared, raw: p, _res: PhantomData })
+    }
+    /// Kopiert die ganze Textur (Usage COPY_SRC) in einen Puffer; `bytes_per_row` Vielfaches von 256.
+    pub fn copy_texture_to_buffer(&mut self, src: &'r Texture<'_>, dst: &'r Buffer<'_>, dst_offset: u64, bytes_per_row: u32) {
+        unsafe { (self.shared.t().commands_copy_texture_to_buffer)(self.raw, src.raw, dst.raw, dst_offset, bytes_per_row) }
+    }
+}
+
+/// Offener Render-Pass; `Drop` beendet ihn. Zeichnen darin z. B. über `Batch2d::end`.
+pub struct RenderPass<'c, 'r> {
+    shared: &'c GpuShared,
+    raw: *mut sys::nhal_gfx_pass,
+    _res: PhantomData<&'r ()>,
+}
+
+impl RenderPass<'_, '_> {
+    pub fn set_viewport(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        unsafe { (self.shared.t().pass_set_viewport)(self.raw, x, y, width, height) }
+    }
+    /// Pixel; muss im Ziel liegen.
+    pub fn set_scissor(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        unsafe { (self.shared.t().pass_set_scissor)(self.raw, x, y, width, height) }
+    }
+}
+
+impl Drop for RenderPass<'_, '_> {
+    fn drop(&mut self) {
+        unsafe { (self.shared.t().pass_end)(self.raw) };
+    }
+}
+
+/* ── gfx2d.batch ─────────────────────────────────────────────────────────── */
+
+pub struct Gfx2dBatch;
+impl Feature for Gfx2dBatch {
+    const NAME: &'static str = "gfx2d.batch";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx2d_batch_v1;
+}
+
+pub type Rect2d = sys::nhal_gfx2d_rect;
+pub type Vertex2d = sys::nhal_gfx2d_vertex;
+pub type Glyph = sys::nhal_gfx2d_glyph;
+
+/// Sprite: Zielrechteck in Pixeln, Ausschnitt `uv` (None = ganze Textur), Drehung im Uhrzeigersinn
+/// um `origin` (0..1 relativ zum Rechteck), Farbe 0xAABBGGRR (0 = weiß).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sprite {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub uv: Option<Rect2d>,
+    pub rotation: f32,
+    pub origin: (f32, f32),
+    pub color: u32,
+}
+
+/// Kachelkarte; `tiles` zeilenweise, 0xFFFF = leer.
+pub struct Tilemap<'t, 'd> {
+    pub atlas: &'t Texture<'t>,
+    pub atlas_columns: u32,
+    pub atlas_rows: u32,
+    pub tiles: &'d [u16],
+    pub map_width: u32,
+    pub map_height: u32,
+    pub x: f32,
+    pub y: f32,
+    pub tile_width: f32,
+    pub tile_height: f32,
+    pub color: u32,
+}
+
+/// Eigene Schrift eines Batches (aus `Batch2d::font_create`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontId(usize);
+
+/// Einstellungen für `Gpu::batch2d`.
+#[derive(Clone, Copy, Debug)]
+pub struct Batch2dDesc {
+    pub color_format: Format,
+    /// 1 oder 4
+    pub sample_count: u32,
+    /// true = linear, false = nächster Texel (Pixel-Grafik)
+    pub linear: bool,
+    /// 0 = 65536
+    pub max_vertices: u32,
+    /// 0 = 98304
+    pub max_indices: u32,
+}
+
+impl Default for Batch2dDesc {
+    fn default() -> Self {
+        Batch2dDesc { color_format: Format::Rgba8Unorm, sample_count: 1, linear: false, max_vertices: 0, max_indices: 0 }
+    }
+}
+
+/// 2D-Zeichnen (Sprites, Rechtecke, Tilemaps, Text, Dreiecke) über gfx.device.
+/// Texturen, die der Batch benutzt, müssen ihn überleben (`'t`). Die Befehlsliste mit dem
+/// Pass aus `end` muss vor dem nächsten `end` abgeschickt werden (prüft der Compiler).
+pub struct Batch2d<'a, 't> {
+    shared: std::rc::Rc<GpuShared>,
+    table: &'a sys::nhal_gfx2d_batch_v1,
+    raw: *mut sys::nhal_gfx2d_batch,
+    fonts: Vec<*mut sys::nhal_gfx2d_font>,
+    _tex: PhantomData<&'t ()>,
+}
+
+fn c_text(s: &str) -> CString {
+    let cut = s.split('\0').next().unwrap_or("");
+    CString::new(cut).unwrap_or_default()
+}
+
+impl<'a> Gpu<'a> {
+    /// gfx2d.batch für dieses Gerät (muss bereit sein); None, wenn das Feature nicht aktiv ist.
+    pub fn batch2d<'t>(&self, ctx: &'a Context, desc: &Batch2dDesc) -> Option<Result<Batch2d<'a, 't>, Error>> {
+        let table = ctx.table::<Gfx2dBatch>()?;
+        let d = sys::nhal_gfx2d_desc {
+            color_format: desc.color_format as c_int,
+            sample_count: desc.sample_count,
+            filter: desc.linear as c_int,
+            max_vertices: desc.max_vertices,
+            max_indices: desc.max_indices,
+        };
+        let mut raw = std::ptr::null_mut();
+        Some(check(unsafe { (table.create)(self.shared.table, &d, &mut raw) }).map(|_| Batch2d {
+            shared: self.shared.clone(),
+            table,
+            raw,
+            fonts: Vec::new(),
+            _tex: PhantomData,
+        }))
+    }
+}
+
+impl<'t> Batch2d<'_, 't> {
+    fn font(&self, font: Option<FontId>) -> *const sys::nhal_gfx2d_font {
+        match font.and_then(|f| self.fonts.get(f.0)).filter(|p| !p.is_null()) {
+            Some(p) => *p,
+            None => unsafe { (self.table.font_builtin)(self.raw) },
+        }
+    }
+    /// Beginnt ein Bild der Größe width × height Pixel.
+    pub fn begin(&mut self, width: u32, height: u32) {
+        unsafe { (self.table.begin)(self.raw, width, height) }
+    }
+    /// Lädt hoch und zeichnet in den Pass; `Code::OutOfMemory` = nicht alles passte, der Rest ist gezeichnet.
+    /// Der Batch bleibt geliehen, bis die Befehlsliste abgeschickt ist – so kann kein weiteres
+    /// `end` die Daten überschreiben, die die GPU noch lesen soll.
+    pub fn end<'r>(&'r mut self, pass: &mut RenderPass<'_, 'r>) -> Result<(), Error> {
+        check(unsafe { (self.table.end)(self.raw, pass.raw) })
+    }
+    /// Clip-Rechteck in Pixeln für alle folgenden Aufrufe; None = ganzes Bild.
+    pub fn set_clip(&mut self, clip: Option<Rect2d>) {
+        unsafe { (self.table.set_clip)(self.raw, clip.as_ref().map_or(std::ptr::null(), |c| c)) }
+    }
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: u32) {
+        unsafe { (self.table.rect)(self.raw, x, y, w, h, color) }
+    }
+    /// texture None = weiß.
+    pub fn sprite(&mut self, texture: Option<&'t Texture<'_>>, s: &Sprite) {
+        let raw = sys::nhal_gfx2d_sprite {
+            x: s.x,
+            y: s.y,
+            w: s.w,
+            h: s.h,
+            uv: s.uv.unwrap_or_default(),
+            rotation: s.rotation,
+            origin_x: s.origin.0,
+            origin_y: s.origin.1,
+            color: s.color,
+        };
+        unsafe { (self.table.sprite)(self.raw, texture.map_or(std::ptr::null_mut(), |t| t.raw), &raw) }
+    }
+    /// Zeichnet nur Kacheln im Bild bzw. Clip; zu wenige Kacheln für die Kartengröße = Fehler.
+    pub fn tilemap(&mut self, map: &Tilemap<'t, '_>) -> Result<(), Error> {
+        if (map.tiles.len() as u64) < map.map_width as u64 * map.map_height as u64 {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(Gfx2dBatch::NAME.to_string()),
+                reason: "tiles hat weniger Einträge als map_width × map_height".to_string(),
+            });
+        }
+        let raw = sys::nhal_gfx2d_tilemap {
+            atlas: map.atlas.raw,
+            atlas_columns: map.atlas_columns,
+            atlas_rows: map.atlas_rows,
+            tiles: map.tiles.as_ptr(),
+            map_width: map.map_width,
+            map_height: map.map_height,
+            x: map.x,
+            y: map.y,
+            tile_width: map.tile_width,
+            tile_height: map.tile_height,
+            color: map.color,
+        };
+        unsafe { (self.table.tilemap)(self.raw, &raw) };
+        Ok(())
+    }
+    /// Freie Dreiecke (z. B. aus einer Immediate-Mode-UI); Indizes außerhalb der Vertices = Fehler.
+    pub fn triangles(&mut self, texture: Option<&'t Texture<'_>>, vertices: &[Vertex2d], indices: &[u32]) -> Result<(), Error> {
+        if indices.iter().any(|&i| i as usize >= vertices.len()) {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(Gfx2dBatch::NAME.to_string()),
+                reason: "Index außerhalb der Vertices".to_string(),
+            });
+        }
+        let tex = texture.map_or(std::ptr::null_mut(), |t| t.raw);
+        unsafe {
+            (self.table.triangles)(self.raw, tex, vertices.as_ptr(), vertices.len() as u32, indices.as_ptr(), indices.len() as u32)
+        };
+        Ok(())
+    }
+    /// UTF-8-Text ab der linken oberen Ecke; font None = eingebaute 5×8-Schrift. Liefert die Breite.
+    pub fn text(&mut self, font: Option<FontId>, x: f32, y: f32, scale: f32, color: u32, text: &str) -> f32 {
+        let s = c_text(text);
+        unsafe { (self.table.text)(self.raw, self.font(font), x, y, scale, color, s.as_ptr()) }
+    }
+    /// Breite und Höhe wie `text`, ohne zu zeichnen.
+    pub fn measure(&mut self, font: Option<FontId>, scale: f32, text: &str) -> (f32, f32) {
+        let s = c_text(text);
+        let mut h = 0f32;
+        let w = unsafe { (self.table.measure)(self.raw, self.font(font), scale, s.as_ptr(), &mut h) };
+        (w, h)
+    }
+    /// Eigene Bitmap-Schrift; der Atlas (Usage SAMPLED) muss den Batch überleben.
+    pub fn font_create(&mut self, atlas: &'t Texture<'_>, glyphs: &[Glyph], line_height: u32) -> Result<FontId, Error> {
+        let d = sys::nhal_gfx2d_font_desc {
+            atlas: atlas.raw,
+            atlas_width: atlas.width,
+            atlas_height: atlas.height,
+            glyphs: glyphs.as_ptr(),
+            glyph_count: glyphs.len() as u32,
+            line_height,
+        };
+        let mut f = std::ptr::null_mut();
+        check(unsafe { (self.table.font_create)(self.raw, &d, &mut f) })?;
+        self.fonts.push(f);
+        Ok(FontId(self.fonts.len() - 1))
+    }
+    /// Gibt eine eigene Schrift frei; danach zeichnet die Id mit der eingebauten Schrift.
+    pub fn font_destroy(&mut self, font: FontId) {
+        if let Some(p) = self.fonts.get_mut(font.0) {
+            if !p.is_null() {
+                self.shared.settle();
+                unsafe { (self.table.font_destroy)(self.raw, *p) };
+                *p = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+impl Drop for Batch2d<'_, '_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        for f in self.fonts.drain(..).filter(|p| !p.is_null()) {
+            unsafe { (self.table.font_destroy)(self.raw, f) };
+        }
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}

@@ -917,6 +917,7 @@ pub enum nhal_gfx_shader {}
 pub enum nhal_gfx_pipeline {}
 pub enum nhal_gfx_commands {}
 pub enum nhal_gfx_pass {}
+pub enum nhal_gfx_texture {}
 pub type nhal_gfx_read_fn = Option<unsafe extern "C" fn(*mut c_void, nhal_status)>;
 pub const NHAL_GFX_BUFFER_UNIFORM: u32 = 1 << 2;
 pub const NHAL_GFX_BUFFER_STORAGE: u32 = 1 << 3;
@@ -991,9 +992,9 @@ pub struct nhal_gfx_device_v2 {
     pub buffer_write: unsafe extern "C" fn(*mut nhal_gfx_buffer, u64, *const c_void, u64) -> nhal_status,
     pub buffer_read: unsafe extern "C" fn(*mut nhal_gfx_buffer, u64, u64, *mut c_void, nhal_gfx_read_fn, *mut c_void) -> nhal_status,
     pub buffer_mapped: *const c_void, /* noch nicht verpackt */
-    pub texture_create: *const c_void, /* noch nicht verpackt */
-    pub texture_destroy: *const c_void, /* noch nicht verpackt */
-    pub texture_write: *const c_void, /* noch nicht verpackt */
+    pub texture_create: unsafe extern "C" fn(*const nhal_gfx_texture_desc, *mut *mut nhal_gfx_texture) -> nhal_status,
+    pub texture_destroy: unsafe extern "C" fn(*mut nhal_gfx_texture),
+    pub texture_write: unsafe extern "C" fn(*mut nhal_gfx_texture, *const c_void, u32) -> nhal_status,
     pub sampler_create: *const c_void, /* noch nicht verpackt */
     pub sampler_destroy: *const c_void, /* noch nicht verpackt */
     pub shader_create: unsafe extern "C" fn(*const nhal_gfx_shader_desc, *mut *mut nhal_gfx_shader) -> nhal_status,
@@ -1012,9 +1013,9 @@ pub struct nhal_gfx_device_v2 {
     pub completed: unsafe extern "C" fn() -> u64,
     pub wait: unsafe extern "C" fn(u64, u64) -> nhal_status,
     pub commands_copy_buffer: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_buffer, u64, *mut nhal_gfx_buffer, u64, u64),
-    pub commands_copy_texture_to_buffer: *const c_void, /* noch nicht verpackt */
+    pub commands_copy_texture_to_buffer: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_texture, *mut nhal_gfx_buffer, u64, u32),
     pub commands_resolve_queries: *const c_void, /* noch nicht verpackt */
-    pub render_pass_begin: *const c_void, /* noch nicht verpackt */
+    pub render_pass_begin: unsafe extern "C" fn(*mut nhal_gfx_commands, *const nhal_gfx_render_pass_desc) -> *mut nhal_gfx_pass,
     pub compute_pass_begin: unsafe extern "C" fn(*mut nhal_gfx_commands, *const c_void) -> *mut nhal_gfx_pass,
     pub pass_end: unsafe extern "C" fn(*mut nhal_gfx_pass),
     pub pass_set_pipeline: unsafe extern "C" fn(*mut nhal_gfx_pass, *mut nhal_gfx_pipeline),
@@ -1025,8 +1026,8 @@ pub struct nhal_gfx_device_v2 {
     pub pass_set_constants: unsafe extern "C" fn(*mut nhal_gfx_pass, *const c_void, u32),
     pub pass_set_vertex_buffer: *const c_void, /* noch nicht verpackt */
     pub pass_set_index_buffer: *const c_void, /* noch nicht verpackt */
-    pub pass_set_viewport: *const c_void, /* noch nicht verpackt */
-    pub pass_set_scissor: *const c_void, /* noch nicht verpackt */
+    pub pass_set_viewport: unsafe extern "C" fn(*mut nhal_gfx_pass, f32, f32, f32, f32),
+    pub pass_set_scissor: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, u32, u32, u32),
     pub pass_draw: *const c_void, /* noch nicht verpackt */
     pub pass_draw_indexed: *const c_void, /* noch nicht verpackt */
     pub pass_draw_indirect: *const c_void, /* noch nicht verpackt */
@@ -1101,3 +1102,160 @@ pub struct nhal_compute_tensor_gpu_v1 {
     pub transpose: TgUnary,
 }
 const _: () = assert!(std::mem::size_of::<nhal_compute_tensor_gpu_v1>() == 8 + 22 * 8);
+
+pub const NHAL_GFX_TEXTURE_SAMPLED: u32 = 1 << 0;
+pub const NHAL_GFX_TEXTURE_RENDER_TARGET: u32 = 1 << 2;
+pub const NHAL_GFX_TEXTURE_COPY_SRC: u32 = 1 << 3;
+pub const NHAL_GFX_TEXTURE_COPY_DST: u32 = 1 << 4;
+
+#[repr(C)]
+pub struct nhal_gfx_texture_desc {
+    pub width: u32,
+    pub height: u32,
+    pub format: c_int,
+    pub usage: u32,
+    pub sample_count: u32,
+    pub mip_levels: u32,
+    pub array_layers: u32,
+    pub dimension: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_gfx_color_attachment {
+    pub texture: *mut nhal_gfx_texture,
+    pub resolve: *mut nhal_gfx_texture,
+    pub load: c_int,
+    pub store: c_int,
+    pub clear_color: [f32; 4],
+}
+
+#[repr(C)]
+pub struct nhal_gfx_render_pass_desc {
+    pub color_count: u32,
+    pub colors: [nhal_gfx_color_attachment; 4],
+    pub depth: *mut nhal_gfx_texture,
+    pub depth_load: c_int,
+    pub depth_store: c_int,
+    pub clear_depth: f32,
+    pub occlusion: *mut c_void,
+    pub ts_set: *mut c_void,
+    pub ts_begin: u32,
+    pub ts_end: u32,
+    pub stencil_load: c_int,
+    pub stencil_store: c_int,
+    pub clear_stencil: u32,
+    pub depth_resolve: *mut nhal_gfx_texture,
+    pub depth_resolve_mode: c_int,
+    pub stencil_resolve_mode: c_int,
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_render_pass_desc>() == 248);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_texture_desc>() == 32);
+
+/* gfx2d.batch v1 */
+pub enum nhal_gfx2d_batch {}
+pub enum nhal_gfx2d_font {}
+
+#[repr(C)]
+pub struct nhal_gfx2d_desc {
+    pub color_format: c_int,
+    pub sample_count: u32,
+    pub filter: c_int,
+    pub max_vertices: u32,
+    pub max_indices: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_gfx2d_rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx2d_sprite {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub uv: nhal_gfx2d_rect,
+    pub rotation: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub color: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx2d_tilemap {
+    pub atlas: *mut nhal_gfx_texture,
+    pub atlas_columns: u32,
+    pub atlas_rows: u32,
+    pub tiles: *const u16,
+    pub map_width: u32,
+    pub map_height: u32,
+    pub x: f32,
+    pub y: f32,
+    pub tile_width: f32,
+    pub tile_height: f32,
+    pub color: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct nhal_gfx2d_glyph {
+    pub codepoint: u32,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub offset_x: i16,
+    pub offset_y: i16,
+    pub advance: u16,
+}
+
+#[repr(C)]
+pub struct nhal_gfx2d_font_desc {
+    pub atlas: *mut nhal_gfx_texture,
+    pub atlas_width: u32,
+    pub atlas_height: u32,
+    pub glyphs: *const nhal_gfx2d_glyph,
+    pub glyph_count: u32,
+    pub line_height: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct nhal_gfx2d_vertex {
+    pub x: f32,
+    pub y: f32,
+    pub u: f32,
+    pub v: f32,
+    pub color: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx2d_batch_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*const nhal_gfx_device_v2, *const nhal_gfx2d_desc, *mut *mut nhal_gfx2d_batch) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(*mut nhal_gfx2d_batch),
+    pub begin: unsafe extern "C" fn(*mut nhal_gfx2d_batch, u32, u32),
+    pub end: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *mut nhal_gfx_pass) -> nhal_status,
+    pub set_clip: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *const nhal_gfx2d_rect),
+    pub rect: unsafe extern "C" fn(*mut nhal_gfx2d_batch, f32, f32, f32, f32, u32),
+    pub sprite: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *mut nhal_gfx_texture, *const nhal_gfx2d_sprite),
+    pub tilemap: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *const nhal_gfx2d_tilemap),
+    pub triangles: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *mut nhal_gfx_texture, *const nhal_gfx2d_vertex, u32, *const u32, u32),
+    pub font_builtin: unsafe extern "C" fn(*mut nhal_gfx2d_batch) -> *const nhal_gfx2d_font,
+    pub font_create: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *const nhal_gfx2d_font_desc, *mut *mut nhal_gfx2d_font) -> nhal_status,
+    pub font_destroy: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *mut nhal_gfx2d_font),
+    pub text: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *const nhal_gfx2d_font, f32, f32, f32, u32, *const c_char) -> f32,
+    pub measure: unsafe extern "C" fn(*mut nhal_gfx2d_batch, *const nhal_gfx2d_font, f32, *const c_char, *mut f32) -> f32,
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_batch_v1>() == 120);
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_sprite>() == 48);
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_tilemap>() == 56);
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_glyph>() == 20);
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_font_desc>() == 32);
+const _: () = assert!(std::mem::size_of::<nhal_gfx2d_desc>() == 20);
