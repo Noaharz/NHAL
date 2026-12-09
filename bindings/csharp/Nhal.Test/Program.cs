@@ -763,6 +763,48 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 Check(same, "Render: Textur mit Sampler");
                 Console.WriteLine("csharp_test: Render-Pipelines – Vertex/Index-Puffer, Uniform, Culling, Textur mit Sampler, fehlende Bindung gemeldet");
             }
+            // Gruppen, Push-Konstanten, Fence, Mip-Stufen, Views wie in tests/features/gfx2_test.c
+            {
+                using var gsh = gpu.CreateShader(new ShaderSource { Msl = "#include <metal_stdlib>\nusing namespace metal;\nstruct C { float4 color; };\nstruct Tint { float4 color; };\nstruct M { float mul; float p0; float p1; float p2; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut tri(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    VOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0); return o;\n}\nstruct FOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\nfragment FOut mrt(constant C& c [[buffer(30)]], constant Tint& t [[buffer(0)]]) {\n    FOut o; o.c0 = c.color; o.c1 = t.color; return o;\n}\nconstant float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nvertex VOut rect(uint i [[vertex_id]]) { VOut o; o.pos = float4(kPos[i], 0.5, 1.0); return o; }\nfragment float4 solid(constant C& c [[buffer(30)]]) { return c.color; }\nkernel void scale(device const float* addv [[buffer(0)]], device float* data [[buffer(1)]],\n                  constant M& m [[buffer(30)]], uint id [[thread_position_in_grid]]) {\n    data[id] = data[id] * m.mul + addv[id];\n}\n", Wgsl = "struct M { mul: f32, p0: f32, p1: f32, p2: f32 };\n@group(0) @binding(0) var<storage, read> addv: array<f32>;\n@group(1) @binding(1) var<storage, read_write> data: array<f32>;\n@group(3) @binding(0) var<uniform> m: M;\n@compute @workgroup_size(64) fn scale(@builtin(global_invocation_id) id: vec3<u32>) {\n    if (id.x < arrayLength(&data)) { data[id.x] = data[id.x] * m.mul + addv[id.x]; }\n}\n", Hlsl = "StructuredBuffer<float> addv : register(t0, space0);\nRWStructuredBuffer<float> data : register(u1, space1);\ncbuffer M : register(b0, space3) { float mul; float p0; float p1; float p2; };\n[numthreads(NHAL_WORKGROUP_SIZE)] void scale(uint3 id : SV_DispatchThreadID) {\n    uint n, stride; data.GetDimensions(n, stride);\n    if (id.x < n) data[id.x] = data[id.x] * mul + addv[id.x];\n}\n", Glsl = "layout(set = 0, binding = 0) readonly buffer A { float addv[]; };\nlayout(set = 1, binding = 1) buffer D { float data[]; };\nlayout(push_constant) uniform M { float mul; float p0; float p1; float p2; } m;\nvoid scale() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * m.mul + addv[i]; }\n" });
+                GpuPipeline gpipe;
+                using (var dl = gpu.CreateGroupLayout((1u, BindingKind.StorageBuffer, 4u)))
+                    gpipe = gpu.CreateComputePipeline(gsh, "scale", new[] { (0u, BindingKind.ReadStorageBuffer) }, 16, 64, groups: new GpuGroupLayout?[] { null, dl });
+                using var gpipeU = gpipe;
+                using var gdata = gpu.CreateBuffer(Enumerable.Range(0, 256).Select(i => (float)i).ToArray(), BufferUsage.Storage | BufferUsage.CopySrc);
+                using var gadd = gpu.CreateBuffer(Enumerable.Range(0, 256).Select(i => 0.5f * i).ToArray(), BufferUsage.Storage);
+                using var gl2 = gpu.CreateGroupLayout((1u, BindingKind.StorageBuffer, 4u));
+                using var grp = gpu.CreateGroup(gl2, new GroupEntry(1) { Buffer = gdata });
+                try { gpu.CreateGroup(gl2).Dispose(); Check(false, "Gruppe ohne Eintrag"); }
+                catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Gruppe ohne Eintrag abgelehnt"); }
+                using var fence = gpu.CreateFence();
+                try { _ = fence.Reached; Check(false, "Fence nie abgeschickt"); } catch (NhalException) { }
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginComputePass())
+                    {
+                        p.SetConstants(MemoryMarshal.AsBytes<float>(new float[] { 3, 0, 0, 0 }));
+                        p.SetPipeline(gpipeU); p.SetBuffer(0, gadd); p.SetGroup(1, grp); p.Dispatch(4);
+                    }
+                    c.SignalFence(fence);
+                    c.Submit();
+                }
+                Check(fence.Wait(ulong.MaxValue) && fence.Reached, "Fence erreicht");
+                Check(gdata.ReadFloats().Select((v, i) => v == 3.5f * i).All(x => x), "Gruppe + Slot + Push-Konstanten");
+                fence.Reset();
+                using var mtex = gpu.CreateTexture(new TextureDesc(8, 8, Format.Rgba8Unorm, TextureUsage.Sampled | TextureUsage.RenderTarget | TextureUsage.CopySrc | TextureUsage.CopyDst) { MipLevels = 4 });
+                mtex.WriteRgba(Enumerable.Range(0, 64).Select(i => i % 2 == 0 ? 0xFF0000FFu : 0xFFFF0000u).ToArray());
+                using var mv1 = mtex.CreateView(new ViewDesc { BaseMip = 1 });
+                using var mv3 = mtex.CreateView(new ViewDesc { BaseMip = 3 });
+                using var mrb1 = gpu.CreateBuffer(256 * 4, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using var mrb3 = gpu.CreateBuffer(256, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using (var c = gpu.BeginCommands()) { c.GenerateMipmaps(mtex); c.CopyTextureToBuffer(mv1, mrb1, 0, 256); c.Submit(); }
+                var m1 = mrb1.Read(0, 4);
+                Check(Math.Abs(m1[0] - 128) <= 2 && m1[1] == 0 && Math.Abs(m1[2] - 128) <= 2 && m1[3] == 255 && mv1.Width == 4, $"Mip-Stufe 1: {string.Join(",", m1)}");
+                mtex.WriteLevel(3, 0, BitConverter.GetBytes(0xFF00FF00u), 4);
+                using (var c = gpu.BeginCommands()) { c.CopyTextureToBuffer(mv3, mrb3, 0, 256); c.Submit(); }
+                Check(BitConverter.ToUInt32(mrb3.Read(0, 4)) == 0xFF00FF00u, "WriteLevel Stufe 3");
+                Console.WriteLine("csharp_test: Gruppen, Push-Konstanten, Fence, Mip-Stufen erzeugt, Views, WriteLevel");
+            }
             if (ctx.Windows is { } swins)
             {
                 using var swin = swins.Create("NHAL – Oberfläche", 32, 16, WindowFlags.Hidden);

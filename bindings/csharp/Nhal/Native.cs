@@ -688,10 +688,10 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, void> SamplerDestroy;
     public delegate* unmanaged[Cdecl]<GfxShaderDesc*, nint*, Status> ShaderCreate;
     public delegate* unmanaged[Cdecl]<nint, void> ShaderDestroy;
-    public nint GroupLayoutCreate;
-    public nint GroupLayoutDestroy;
-    public nint GroupCreate;
-    public nint GroupDestroy;
+    public delegate* unmanaged[Cdecl]<GfxGroupLayoutDesc*, nint*, Status> GroupLayoutCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> GroupLayoutDestroy;
+    public delegate* unmanaged[Cdecl]<GfxGroupDesc*, nint*, Status> GroupCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> GroupDestroy;
     public delegate* unmanaged[Cdecl]<GfxRenderPipelineDesc*, nint*, Status> RenderPipelineCreate;
     public delegate* unmanaged[Cdecl]<GfxComputePipelineDesc*, nint*, Status> ComputePipelineCreate;
     public delegate* unmanaged[Cdecl]<nint, void> PipelineDestroy;
@@ -711,7 +711,7 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, uint, nint, ulong, ulong, void> PassSetBuffer;
     public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetTexture;
     public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetSampler;
-    public nint PassSetGroup;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetGroup;
     public delegate* unmanaged[Cdecl]<nint, void*, uint, void> PassSetConstants;
     public delegate* unmanaged[Cdecl]<nint, uint, nint, ulong, void> PassSetVertexBuffer;
     public delegate* unmanaged[Cdecl]<nint, nint, int, ulong, void> PassSetIndexBuffer;
@@ -731,22 +731,22 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, int> SurfaceFormat;
     public delegate* unmanaged[Cdecl]<nint, nint*, Status> SurfaceAcquire;
     public delegate* unmanaged[Cdecl]<nint, Status> SurfacePresent;
-    public nint TextureViewCreate;
-    public nint TextureWriteLevel;
+    public delegate* unmanaged[Cdecl]<nint, GfxViewDesc*, nint*, Status> TextureViewCreate;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, void*, uint, Status> TextureWriteLevel;
     public nint PassSetStencilReference;
     public nint PassBarrier;
-    public nint FenceCreate;
-    public nint FenceDestroy;
-    public nint CommandsSignalFence;
-    public nint FenceStatus;
-    public nint FenceWait;
-    public nint FenceReset;
+    public delegate* unmanaged[Cdecl]<nint*, Status> FenceCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> FenceDestroy;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsSignalFence;
+    public delegate* unmanaged[Cdecl]<nint, Status> FenceStatus;
+    public delegate* unmanaged[Cdecl]<nint, ulong, Status> FenceWait;
+    public delegate* unmanaged[Cdecl]<nint, void> FenceReset;
     public nint GroupPoolCreate;
     public nint GroupPoolReset;
     public nint GroupPoolDestroy;
     public delegate* unmanaged[Cdecl]<nint, GfxSurfaceConfig*, Status> SurfaceConfigureEx;
     public nint SurfaceDepth;
-    public nint CommandsGenerateMipmaps;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsGenerateMipmaps;
     public nint DepthResolveSupport;
 }
 
@@ -926,3 +926,15 @@ public unsafe struct GfxRenderPipelineDesc
     public int DepthBias;
     public float DepthBiasSlope, DepthBiasClamp;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxGroupLayoutDesc { public uint BindingCount; public GfxBindingDesc* Bindings; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxGroupEntry { public uint Slot; public nint Buffer; public ulong Offset, Size; public nint Texture, Sampler; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxGroupDesc { public nint Layout; public uint EntryCount; public GfxGroupEntry* Entries; public nint Pool; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxViewDesc { public int Format, Dimension; public uint BaseMip, MipCount, BaseLayer, LayerCount; }

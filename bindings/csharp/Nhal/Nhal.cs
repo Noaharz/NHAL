@@ -2418,6 +2418,7 @@ public sealed unsafe class Gpu
             for (int k = 0; k < at.Length; ++k) span[k] = new N.GfxVertexAttribute { Format = (int)at[k].Format, Offset = at[k].Offset, Location = at[k].Location };
             layouts[i] = l;
         }
+        var gl = Groups3(d.Groups);
         var bs = d.Bindings ?? Array.Empty<(uint, BindingKind)>();
         var b = new N.GfxBindingDesc[bs.Length];
         for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bs[i].Item1, Kind = (int)bs[i].Item2, Stages = 3 };
@@ -2430,6 +2431,7 @@ public sealed unsafe class Gpu
                 Shader = shader.Raw, VertexEntry = ve, FragmentEntry = fe,
                 VertexBufferCount = (uint)layouts.Length, VertexBuffers = lp, BindingCount = (uint)b.Length, Bindings = bp,
                 ConstantsSize = d.ConstantsSize, ColorCount = 1,
+                Group0 = gl[0]?.Raw ?? 0, Group1 = gl[1]?.Raw ?? 0, Group2 = gl[2]?.Raw ?? 0,
                 Color0 = new N.GfxColorTarget { Format = (int)d.ColorFormat, Blend = (int)d.Blend },
                 DepthFormat = d.DepthFormat is { } df ? (int)df : 0,
                 DepthTest = d.DepthFormat is null ? (byte)0 : (byte)1,
@@ -2438,7 +2440,7 @@ public sealed unsafe class Gpu
             };
             NhalException.Check(T->RenderPipelineCreate(&r, &pl));
         }
-        return new GpuPipeline(this, pl);
+        return new GpuPipeline(this, pl, gl);
     }
 
     /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
@@ -2537,19 +2539,80 @@ public sealed unsafe class Gpu
 
     /// <summary>Compute-Pipeline mit Slot-Bindungen; workgroupSize muss zum Shader passen.</summary>
     public GpuPipeline CreateComputePipeline(GpuShader shader, string entry, (uint Slot, BindingKind Kind)[] bindings,
-                                             uint constantsSize, uint wx, uint wy = 1, uint wz = 1)
+                                             uint constantsSize, uint wx, uint wy = 1, uint wz = 1, GpuGroupLayout?[]? groups = null)
     {
+        var gl = Groups3(groups);
         _ctx.EnsureAlive();
         var b = new N.GfxBindingDesc[bindings.Length];
         for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bindings[i].Slot, Kind = (int)bindings[i].Kind, Stages = 1u << 2 };
         nint pl = 0;
         fixed (byte* e = Encoding.UTF8.GetBytes(entry + "\0")) fixed (N.GfxBindingDesc* bp = b)
         {
-            var d = new N.GfxComputePipelineDesc { Shader = shader.Raw, Entry = e, BindingCount = (uint)b.Length, Bindings = bp, ConstantsSize = constantsSize };
+            var d = new N.GfxComputePipelineDesc { Shader = shader.Raw, Entry = e, BindingCount = (uint)b.Length, Bindings = bp, ConstantsSize = constantsSize,
+                                                    Group0 = gl[0]?.Raw ?? 0, Group1 = gl[1]?.Raw ?? 0, Group2 = gl[2]?.Raw ?? 0 };
             d.WorkgroupSize[0] = wx; d.WorkgroupSize[1] = wy; d.WorkgroupSize[2] = wz;
             NhalException.Check(T->ComputePipelineCreate(&d, &pl));
         }
-        return new GpuPipeline(this, pl);
+        return new GpuPipeline(this, pl, gl);
+    }
+
+    static GpuGroupLayout?[] Groups3(GpuGroupLayout?[]? g)
+    {
+        if (g is { Length: > 3 }) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens drei Gruppen");
+        var r = new GpuGroupLayout?[3];
+        if (g is not null) Array.Copy(g, r, g.Length);
+        return r;
+    }
+
+    /// <summary>Gruppen-Layout; stages je Bindung: 1 Vertex, 2 Fragment, 4 Compute.</summary>
+    public GpuGroupLayout CreateGroupLayout(params (uint Slot, BindingKind Kind, uint Stages)[] bindings)
+    {
+        _ctx.EnsureAlive();
+        var b = new N.GfxBindingDesc[bindings.Length];
+        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bindings[i].Slot, Kind = (int)bindings[i].Kind, Stages = bindings[i].Stages };
+        nint l = 0;
+        fixed (N.GfxBindingDesc* bp = b)
+        {
+            var d = new N.GfxGroupLayoutDesc { BindingCount = (uint)b.Length, Bindings = bp };
+            NhalException.Check(T->GroupLayoutCreate(&d, &l));
+        }
+        return new GpuGroupLayout(this, l);
+    }
+
+    /// <summary>Gruppe zu einem Layout; Einträge: Puffer, Textur oder Sampler je Slot.</summary>
+    public GpuGroup CreateGroup(GpuGroupLayout layout, params GroupEntry[] entries)
+    {
+        _ctx.EnsureAlive();
+        var e = new N.GfxGroupEntry[entries.Length];
+        for (int i = 0; i < e.Length; ++i)
+            e[i] = new N.GfxGroupEntry { Slot = entries[i].Slot, Buffer = entries[i].Buffer?.Raw ?? 0, Offset = entries[i].Offset, Size = entries[i].Size,
+                                         Texture = entries[i].Texture?.Raw ?? 0, Sampler = entries[i].Sampler?.Raw ?? 0 };
+        nint g = 0;
+        fixed (N.GfxGroupEntry* ep = e)
+        {
+            var d = new N.GfxGroupDesc { Layout = layout.Raw, EntryCount = (uint)e.Length, Entries = ep };
+            NhalException.Check(T->GroupCreate(&d, &g));
+        }
+        return new GpuGroup(this, g, layout, entries);
+    }
+
+    public GpuFence CreateFence()
+    {
+        _ctx.EnsureAlive();
+        nint f = 0;
+        NhalException.Check(T->FenceCreate(&f));
+        return new GpuFence(this, f);
+    }
+
+    /// <summary>Textur mit Mip-Stufen, Layern oder als Cubemap.</summary>
+    public GpuTexture CreateTexture(TextureDesc d)
+    {
+        _ctx.EnsureAlive();
+        var r = new N.GfxTextureDesc { Width = d.Width, Height = d.Height, Format = (int)d.Format, Usage = (uint)d.Usage, SampleCount = d.SampleCount,
+                                       MipLevels = d.MipLevels, ArrayLayers = d.ArrayLayers, Dimension = (int)d.Dimension };
+        nint t = 0;
+        NhalException.Check(T->TextureCreate(&r, &t));
+        return new GpuTexture(this, t, d.Width, d.Height);
     }
 
     /// <summary>Neue Befehlsliste.</summary>
@@ -2639,9 +2702,21 @@ public sealed unsafe class GpuPipeline : IDisposable
 {
     readonly Gpu _gpu;
     nint _p;
-    internal GpuPipeline(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
+    readonly GpuGroupLayout?[]? _layouts; // hält die Layouts am Leben
+    internal GpuPipeline(Gpu gpu, nint p, GpuGroupLayout?[]? layouts = null)
+    {
+        _gpu = gpu; _p = p; _layouts = layouts;
+        if (layouts is not null) foreach (var l in layouts) l?.AddRef();
+    }
     internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuPipeline));
-    public void Dispose() { if (_p == 0) return; _gpu.Settle(); _gpu.T->PipelineDestroy(_p); _p = 0; }
+    public void Dispose()
+    {
+        if (_p == 0) return;
+        _gpu.Settle();
+        _gpu.T->PipelineDestroy(_p);
+        _p = 0;
+        if (_layouts is not null) foreach (var l in _layouts) l?.Release();
+    }
 }
 
 /// <summary>Befehlsliste; Submit schickt ab. Dispose ohne Submit schickt sie trotzdem ab (NHAL kann keine verwerfen).</summary>
@@ -2675,6 +2750,11 @@ public sealed unsafe class GpuCommands : IDisposable
         if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "render_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
         return new GpuRenderPass(_gpu, p);
     }
+
+    /// <summary>Signalisiert die Fence, wenn diese Liste fertig ist (höchstens 8 je Liste).</summary>
+    public void SignalFence(GpuFence f) => _gpu.T->CommandsSignalFence(Raw, f.Raw);
+    /// <summary>Füllt Stufe 1.. aller Layer aus Stufe 0; Farbtextur mit Sampled | RenderTarget, keine View.</summary>
+    public void GenerateMipmaps(GpuTexture t) => _gpu.T->CommandsGenerateMipmaps(Raw, t.Raw);
 
     /// <summary>Kopiert die ganze Textur (Usage CopySrc) in einen Puffer; bytesPerRow Vielfaches von 256.</summary>
     public void CopyTextureToBuffer(GpuTexture src, GpuBuffer dst, ulong dstOffset, uint bytesPerRow) =>
@@ -2720,6 +2800,8 @@ public sealed unsafe class GpuComputePass : IDisposable
         fixed (byte* d = data) _gpu.T->PassSetConstants(Raw, d, (uint)data.Length);
     }
     public void Dispatch(uint x, uint y = 1, uint z = 1) => _gpu.T->PassDispatch(Raw, x, y, z);
+    /// <summary>Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.</summary>
+    public void SetGroup(uint index, GpuGroup g) => _gpu.T->PassSetGroup(Raw, index, g.Raw);
     public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
 }
 
@@ -2864,6 +2946,25 @@ public sealed unsafe class GpuTexture : IDisposable
     /// <summary>RGBA8-Pixel als 0xAABBGGRR (Byte 0 = Rot).</summary>
     public void WriteRgba(ReadOnlySpan<uint> pixels) => Write(MemoryMarshal.AsBytes(pixels), Width * 4);
 
+    /// <summary>Ganze Stufe mip eines Layers; Größe der Stufe: max(1, Width >> mip).</summary>
+    public void WriteLevel(uint mip, uint layer, ReadOnlySpan<byte> data, uint bytesPerRow)
+    {
+        var h = Math.Max(1u, Height >> (int)Math.Min(mip, 31));
+        if ((ulong)data.Length < (ulong)bytesPerRow * h) throw new NhalException(Code.InvalidArgument, "gfx.device", "zu wenig Daten für die Stufe");
+        fixed (byte* p = data) NhalException.Check(_gpu.T->TextureWriteLevel(Raw, mip, layer, p, bytesPerRow));
+    }
+
+    /// <summary>Sicht auf Mip-Stufen oder Layer; vor der Textur freigeben.</summary>
+    public GpuTexture CreateView(ViewDesc d)
+    {
+        var r = new N.GfxViewDesc { Format = d.Format is { } f ? (int)f : 0, Dimension = (int)d.Dimension, BaseMip = d.BaseMip, MipCount = d.MipCount,
+                                    BaseLayer = d.BaseLayer, LayerCount = d.LayerCount };
+        nint v = 0;
+        NhalException.Check(_gpu.T->TextureViewCreate(Raw, &r, &v));
+        var sh = (int)Math.Min(d.BaseMip, 31);
+        return new GpuTexture(_gpu, v, Math.Max(1u, Width >> sh), Math.Max(1u, Height >> sh));
+    }
+
     public void Dispose()
     {
         if (_t == 0) return;
@@ -2888,6 +2989,8 @@ public sealed unsafe class GpuRenderPass : IDisposable
     public void SetBuffer(uint slot, GpuBuffer b, ulong offset = 0, ulong size = 0) => _gpu.T->PassSetBuffer(Raw, slot, b.Raw, offset, size);
     public void SetTexture(uint slot, GpuTexture t) => _gpu.T->PassSetTexture(Raw, slot, t.Raw);
     public void SetSampler(uint slot, GpuSampler s) => _gpu.T->PassSetSampler(Raw, slot, s.Raw);
+    /// <summary>Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.</summary>
+    public void SetGroup(uint index, GpuGroup g) => _gpu.T->PassSetGroup(Raw, index, g.Raw);
     /// <summary>Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).</summary>
     public void SetConstants(ReadOnlySpan<byte> data) { fixed (byte* d = data) _gpu.T->PassSetConstants(Raw, d, (uint)data.Length); }
     public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
@@ -3205,6 +3308,8 @@ public sealed record RenderPipelineDesc
     public uint SampleCount { get; init; } = 1;
     public Format? DepthFormat { get; init; }
     public bool DepthWrite { get; init; } = true;
+    /// <summary>Gruppen-Layouts für die Gruppen 0–2 (Slot-Bindungen liegen in Gruppe 0).</summary>
+    public GpuGroupLayout?[]? Groups { get; init; }
 }
 
 public sealed unsafe class GpuSampler : IDisposable
@@ -3262,4 +3367,102 @@ public sealed unsafe class GpuSurface : IDisposable
         _gpu.T->SurfaceDestroy(_s);
         _s = 0;
     }
+}
+
+/* ── gfx.device: Gruppen, Fences, Texturen mit Stufen ─────────────────── */
+
+public enum Dimension { Default, D2, D2Array, Cube }
+
+public sealed record TextureDesc(uint Width, uint Height, Format Format, TextureUsage Usage)
+{
+    public uint SampleCount { get; init; } = 1;
+    public uint MipLevels { get; init; } = 1;
+    public uint ArrayLayers { get; init; } = 1;
+    public Dimension Dimension { get; init; }
+}
+
+public sealed record ViewDesc
+{
+    /// <summary>null = wie die Textur; sonst nur das sRGB-/UNORM-Gegenstück.</summary>
+    public Format? Format { get; init; }
+    public Dimension Dimension { get; init; }
+    public uint BaseMip { get; init; }
+    public uint MipCount { get; init; } = 1;
+    public uint BaseLayer { get; init; }
+    public uint LayerCount { get; init; } = 1;
+}
+
+/// <summary>Eintrag einer Gruppe: genau eins von Buffer, Texture, Sampler.</summary>
+public sealed record GroupEntry(uint Slot)
+{
+    public GpuBuffer? Buffer { get; init; }
+    /// <summary>Vielfaches von 256.</summary>
+    public ulong Offset { get; init; }
+    /// <summary>0 = bis zum Ende.</summary>
+    public ulong Size { get; init; }
+    public GpuTexture? Texture { get; init; }
+    public GpuSampler? Sampler { get; init; }
+}
+
+/// <summary>Gruppen-Layout; wird erst freigegeben, wenn auch keine Pipeline und keine Gruppe es mehr braucht.</summary>
+public sealed unsafe class GpuGroupLayout : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _l;
+    int _refs = 1;
+    internal GpuGroupLayout(Gpu gpu, nint l) { _gpu = gpu; _l = l; }
+    internal nint Raw => _l != 0 && _refs > 0 ? _l : throw new ObjectDisposedException(nameof(GpuGroupLayout));
+    bool _disposed;
+    internal void AddRef() => ++_refs;
+    internal void Release()
+    {
+        if (--_refs > 0 || _l == 0) return;
+        _gpu.Settle();
+        _gpu.T->GroupLayoutDestroy(_l);
+        _l = 0;
+    }
+    public void Dispose() { if (_disposed) return; _disposed = true; Release(); }
+}
+
+public sealed unsafe class GpuGroup : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _g;
+    readonly GpuGroupLayout _layout;
+    readonly GroupEntry[] _entries; // hält die Ressourcen erreichbar
+    internal GpuGroup(Gpu gpu, nint g, GpuGroupLayout layout, GroupEntry[] entries) { _gpu = gpu; _g = g; _layout = layout; _entries = entries; layout.AddRef(); }
+    internal nint Raw => _g != 0 ? _g : throw new ObjectDisposedException(nameof(GpuGroup));
+    public void Dispose()
+    {
+        if (_g == 0) return;
+        _gpu.Settle();
+        _gpu.T->GroupDestroy(_g);
+        _g = 0;
+        _layout.Release();
+    }
+}
+
+/// <summary>Fence: wird erreicht, wenn die Befehlsliste fertig ist, die sie signalisiert.</summary>
+public sealed unsafe class GpuFence : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _f;
+    internal GpuFence(Gpu gpu, nint f) { _gpu = gpu; _f = f; }
+    internal nint Raw => _f != 0 ? _f : throw new ObjectDisposedException(nameof(GpuFence));
+    /// <summary>true = erreicht, false = noch nicht; Ausnahme, wenn sie nie abgeschickt wurde.</summary>
+    public bool Reached
+    {
+        get { var s = _gpu.T->FenceStatus(Raw); if (s.Code == (int)Code.Busy) return false; NhalException.Check(s); return true; }
+    }
+    /// <summary>Wartet bis zu timeoutNs; true = erreicht.</summary>
+    public bool Wait(ulong timeoutNs)
+    {
+        var s = _gpu.T->FenceWait(Raw, timeoutNs);
+        if (s.Code == (int)Code.Busy) return false;
+        NhalException.Check(s);
+        return true;
+    }
+    /// <summary>Zurück auf „nie abgeschickt“.</summary>
+    public void Reset() => _gpu.T->FenceReset(Raw);
+    public void Dispose() { if (_f == 0) return; _gpu.Settle(); _gpu.T->FenceDestroy(_f); _f = 0; }
 }

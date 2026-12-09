@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{window_flags, Cull, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{window_flags, Cull, GroupEntry, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -90,6 +90,7 @@ fn main() {
     ui(&ctx, &gpu);
     surface(&ctx, &gpu);
     render(&gpu);
+    groups_fences_mips(&gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -547,4 +548,85 @@ fn render(gpu: &nhal::Gpu<'_>) {
         assert_eq!(&px[y * ROW..y * ROW + 16], &checker[y * 16..y * 16 + 16], "Zeile {y}");
     }
     println!("gpu: Render-Pipelines – Vertex/Index-Puffer, Uniform, Culling, Tiefe, MSAA, Textur mit Sampler, fehlende Bindung gemeldet");
+}
+
+/* Compute mit Gruppe, Slot-Bindung und Push-Konstanten wie in tests/features/gfx2_test.c. */
+const G_MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\nstruct C { float4 color; };\nstruct Tint { float4 color; };\nstruct M { float mul; float p0; float p1; float p2; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut tri(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    VOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0); return o;\n}\nstruct FOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\nfragment FOut mrt(constant C& c [[buffer(30)]], constant Tint& t [[buffer(0)]]) {\n    FOut o; o.c0 = c.color; o.c1 = t.color; return o;\n}\nconstant float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nvertex VOut rect(uint i [[vertex_id]]) { VOut o; o.pos = float4(kPos[i], 0.5, 1.0); return o; }\nfragment float4 solid(constant C& c [[buffer(30)]]) { return c.color; }\nkernel void scale(device const float* addv [[buffer(0)]], device float* data [[buffer(1)]],\n                  constant M& m [[buffer(30)]], uint id [[thread_position_in_grid]]) {\n    data[id] = data[id] * m.mul + addv[id];\n}\n";
+const G_WGSL: &str = "struct M { mul: f32, p0: f32, p1: f32, p2: f32 };\n@group(0) @binding(0) var<storage, read> addv: array<f32>;\n@group(1) @binding(1) var<storage, read_write> data: array<f32>;\n@group(3) @binding(0) var<uniform> m: M;\n@compute @workgroup_size(64) fn scale(@builtin(global_invocation_id) id: vec3<u32>) {\n    if (id.x < arrayLength(&data)) { data[id.x] = data[id.x] * m.mul + addv[id.x]; }\n}\n";
+const G_HLSL: &str = "StructuredBuffer<float> addv : register(t0, space0);\nRWStructuredBuffer<float> data : register(u1, space1);\ncbuffer M : register(b0, space3) { float mul; float p0; float p1; float p2; };\n[numthreads(NHAL_WORKGROUP_SIZE)] void scale(uint3 id : SV_DispatchThreadID) {\n    uint n, stride; data.GetDimensions(n, stride);\n    if (id.x < n) data[id.x] = data[id.x] * mul + addv[id.x];\n}\n";
+const G_GLSL: &str = "layout(set = 0, binding = 0) readonly buffer A { float addv[]; };\nlayout(set = 1, binding = 1) buffer D { float data[]; };\nlayout(push_constant) uniform M { float mul; float p0; float p1; float p2; } m;\nvoid scale() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * m.mul + addv[i]; }\n";
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// Gruppen (Layout in der Pipeline, Gruppe 1 im Pass), Push-Konstanten, Fence, Mip-Stufen, Views, write_level.
+fn groups_fences_mips(gpu: &nhal::Gpu<'_>) {
+    const N: usize = 256;
+    let shader = gpu
+        .shader(&ShaderSource { msl: Some(G_MSL.into()), wgsl: Some(G_WGSL.into()), hlsl: Some(G_HLSL.into()), glsl: Some(G_GLSL.into()), spirv: None })
+        .unwrap();
+    let data_layout = gpu.group_layout(&[(1, BindingKind::StorageBuffer, 4)]).unwrap();
+    let pipe = gpu
+        .compute_pipeline_with_groups(&shader, "scale", &[(0, BindingKind::ReadStorageBuffer)], [None, Some(&data_layout), None], 16, [64, 1, 1])
+        .unwrap();
+    drop(data_layout); /* Pipeline und Gruppe halten das Layout selbst */
+    let data_v: Vec<f32> = (0..N).map(|i| i as f32).collect();
+    let add_v: Vec<f32> = (0..N).map(|i| 0.5 * i as f32).collect();
+    let data = gpu.buffer_f32(&data_v, buffer_usage::STORAGE | buffer_usage::COPY_SRC).unwrap();
+    let add = gpu.buffer_f32(&add_v, buffer_usage::STORAGE).unwrap();
+    let layout2 = gpu.group_layout(&[(1, BindingKind::StorageBuffer, 4)]).unwrap();
+    let group = gpu.group(&layout2, &[GroupEntry::Buffer { slot: 1, buffer: &data, offset: 0, size: 0 }]).unwrap();
+    assert!(gpu.group(&layout2, &[]).is_err()); /* Eintrag fehlt */
+    let mut fence = gpu.fence().unwrap();
+    assert!(fence.status().is_err()); /* nie abgeschickt */
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.compute_pass().unwrap();
+        p.set_constants(&f32s(&[3.0, 0., 0., 0.]));
+        p.set_pipeline(&pipe);
+        p.set_buffer(0, &add, 0, 0);
+        p.set_group(1, &group);
+        p.dispatch((N / 64) as u32, 1, 1);
+    }
+    c.signal_fence(&fence);
+    c.submit().unwrap();
+    assert!(fence.wait(u64::MAX).unwrap() && fence.status().unwrap());
+    let out = data.read_f32().unwrap();
+    assert!(out.iter().enumerate().all(|(i, &v)| v == 3.5 * i as f32), "{:?}", &out[..4]);
+    fence.reset();
+    assert!(fence.status().is_err());
+
+    /* Mip-Stufen: Spalten abwechselnd rot und blau; Stufe 1 ist der Mittelwert. */
+    let tex = gpu
+        .texture_with(&TextureDesc {
+            width: 8,
+            height: 8,
+            usage: texture_usage::SAMPLED | texture_usage::RENDER_TARGET | texture_usage::COPY_SRC | texture_usage::COPY_DST,
+            mip_levels: 4,
+            ..Default::default()
+        })
+        .unwrap();
+    let px: Vec<u32> = (0..64).map(|i| if i % 2 == 0 { RED } else { BLUE }).collect();
+    tex.write_rgba(&px).unwrap();
+    let mip1 = tex.view(&ViewDesc { base_mip: 1, mip_count: 1, layer_count: 1, ..Default::default() }).unwrap();
+    let mip3 = tex.view(&ViewDesc { base_mip: 3, mip_count: 1, layer_count: 1, ..Default::default() }).unwrap();
+    assert_eq!((mip1.width(), mip3.width()), (4, 1));
+    let rb1 = gpu.buffer(256 * 4, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let rb3 = gpu.buffer(256, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let mut c = gpu.commands().unwrap();
+    c.generate_mipmaps(&tex);
+    c.copy_texture_to_buffer(&mip1, &rb1, 0, 256);
+    c.submit().unwrap();
+    let m1 = rb1.read(0, 16).unwrap();
+    let near = |v: u8, w: u8| (v as i32 - w as i32).abs() <= 2;
+    assert!(near(m1[0], 128) && m1[1] == 0 && near(m1[2], 128) && m1[3] == 255, "Stufe 1: {:?}", &m1[..4]);
+    /* write_level wirkt vor der nächsten Liste. */
+    tex.write_level(3, 0, &GREEN.to_le_bytes(), 4).unwrap();
+    let mut c = gpu.commands().unwrap();
+    c.copy_texture_to_buffer(&mip3, &rb3, 0, 256);
+    c.submit().unwrap();
+    assert_eq!(rb3.read(0, 4).unwrap(), GREEN.to_le_bytes());
+    assert!(tex.write_level(4, 0, &[0; 4], 4).is_err()); /* Stufe gibt es nicht */
+    println!("gpu: Gruppen, Push-Konstanten, Fence, Mip-Stufen erzeugt, Views, write_level");
 }

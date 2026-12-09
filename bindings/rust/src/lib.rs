@@ -3311,6 +3311,20 @@ impl<'a> Gpu<'a> {
         constants_size: u32,
         workgroup_size: [u32; 3],
     ) -> Result<Pipeline<'a>, Error> {
+        self.compute_pipeline_with_groups(shader, entry, bindings, [None, None, None], constants_size, workgroup_size)
+    }
+
+    /// Wie `compute_pipeline`, dazu Gruppen-Layouts für die Gruppen 0–2 (Slot-Bindungen liegen in Gruppe 0).
+    pub fn compute_pipeline_with_groups(
+        &self,
+        shader: &Shader<'_>,
+        entry: &str,
+        bindings: &[(u32, BindingKind)],
+        groups: [Option<&GroupLayout<'_>>; 3],
+        constants_size: u32,
+        workgroup_size: [u32; 3],
+    ) -> Result<Pipeline<'a>, Error> {
+        let layouts_keep: Vec<_> = groups.iter().flatten().map(|g| g.inner.clone()).collect();
         let e = c_path(entry)?;
         let b: Vec<sys::nhal_gfx_binding_desc> = bindings
             .iter()
@@ -3327,13 +3341,13 @@ impl<'a> Gpu<'a> {
             entry: e.as_ptr(),
             binding_count: b.len() as u32,
             bindings: b.as_ptr(),
-            groups: [std::ptr::null(); 3],
+            groups: groups.map(|g| g.map_or(std::ptr::null(), |g| g.inner.raw.cast_const().cast())),
             constants_size,
             workgroup_size,
         };
         let mut raw = std::ptr::null_mut();
         check(unsafe { (self.t().compute_pipeline_create)(&desc, &mut raw) })?;
-        Ok(Pipeline { shared: self.shared.clone(), raw, _ctx: PhantomData })
+        Ok(Pipeline { shared: self.shared.clone(), raw, _layouts: layouts_keep, _ctx: PhantomData })
     }
     /// Neue Befehlsliste; Ressourcen, die sie benutzt, müssen sie überleben.
     pub fn commands<'r>(&self) -> Result<Commands<'r>, Error> {
@@ -3434,6 +3448,7 @@ impl Drop for Shader<'_> {
 pub struct Pipeline<'a> {
     shared: std::rc::Rc<GpuShared>,
     raw: *mut sys::nhal_gfx_pipeline,
+    _layouts: Vec<std::rc::Rc<LayoutInner>>,
     _ctx: PhantomData<&'a Context>,
 }
 
@@ -3508,6 +3523,10 @@ impl<'r> ComputePass<'_, 'r> {
     /// Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).
     pub fn set_constants(&mut self, data: &[u8]) {
         unsafe { (self.shared.t().pass_set_constants)(self.raw, data.as_ptr().cast(), data.len() as u32) }
+    }
+    /// Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.
+    pub fn set_group(&mut self, index: u32, group: &'r Group<'_, '_>) {
+        unsafe { (self.shared.t().pass_set_group)(self.raw, index, group.raw) }
     }
     pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
         unsafe { (self.shared.t().pass_dispatch)(self.raw, x, y, z) }
@@ -3915,6 +3934,10 @@ impl<'r> RenderPass<'_, 'r> {
     /// Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128); gelten für die folgenden Draws.
     pub fn set_constants(&mut self, data: &[u8]) {
         unsafe { (self.shared.t().pass_set_constants)(self.raw, data.as_ptr().cast(), data.len() as u32) }
+    }
+    /// Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.
+    pub fn set_group(&mut self, index: u32, group: &'r Group<'_, '_>) {
+        unsafe { (self.shared.t().pass_set_group)(self.raw, index, group.raw) }
     }
     pub fn draw(&mut self, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) {
         unsafe { (self.shared.t().pass_draw)(self.raw, vertex_count, instance_count, first_vertex, first_instance) }
@@ -4597,6 +4620,8 @@ pub struct RenderPipelineDesc<'d> {
     /// Some = Tiefentest (LESS) mit diesem Format; der Pass braucht dann eine Tiefentextur.
     pub depth_format: Option<Format>,
     pub depth_write: bool,
+    /// Gruppen-Layouts für die Gruppen 0–2 (Slot-Bindungen liegen in Gruppe 0)
+    pub groups: [Option<&'d GroupLayout<'d>>; 3],
 }
 
 impl Default for RenderPipelineDesc<'_> {
@@ -4614,6 +4639,7 @@ impl Default for RenderPipelineDesc<'_> {
             sample_count: 1,
             depth_format: None,
             depth_write: true,
+            groups: [None, None, None],
         }
     }
 }
@@ -4667,6 +4693,7 @@ impl<'a> Gpu<'a> {
             })
             .collect();
         let (ve, fe) = (c_path(d.vertex_entry)?, c_path(d.fragment_entry)?);
+        let layouts_keep: Vec<_> = d.groups.iter().flatten().map(|g| g.inner.clone()).collect();
         let mut colors = [sys::nhal_gfx_color_target::default(); 4];
         colors[0] = sys::nhal_gfx_color_target { format: d.color_format as c_int, blend: d.blend as c_int, write_mask: 0 };
         let raw_desc = sys::nhal_gfx_render_pipeline_desc {
@@ -4677,7 +4704,7 @@ impl<'a> Gpu<'a> {
             vertex_buffers: layouts.as_ptr(),
             binding_count: b.len() as u32,
             bindings: b.as_ptr(),
-            groups: [std::ptr::null(); 3],
+            groups: d.groups.map(|g| g.map_or(std::ptr::null(), |g| g.inner.raw.cast_const().cast())),
             constants_size: d.constants_size,
             color_count: 1,
             colors,
@@ -4700,7 +4727,7 @@ impl<'a> Gpu<'a> {
         };
         let mut raw = std::ptr::null_mut();
         check(unsafe { (self.t().render_pipeline_create)(&raw_desc, &mut raw) })?;
-        Ok(Pipeline { shared: self.shared.clone(), raw, _ctx: PhantomData })
+        Ok(Pipeline { shared: self.shared.clone(), raw, _layouts: layouts_keep, _ctx: PhantomData })
     }
 }
 
@@ -4715,5 +4742,265 @@ impl<'r> Commands<'r> {
         clear_depth: Option<f32>,
     ) -> Result<RenderPass<'_, 'r>, Error> {
         self.render_pass_raw(target, resolve, clear, Some((depth, clear_depth)))
+    }
+}
+
+/* ── gfx.device: Gruppen, Fences, Mip-Stufen, Views ─────────────────────── */
+
+struct LayoutInner {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_group_layout,
+}
+
+impl Drop for LayoutInner {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().group_layout_destroy)(self.raw) };
+    }
+}
+
+/// Gruppen-Layout; Pipelines und Gruppen halten es selbst am Leben.
+#[derive(Clone)]
+pub struct GroupLayout<'a> {
+    inner: std::rc::Rc<LayoutInner>,
+    _ctx: PhantomData<&'a Context>,
+}
+
+/// Eintrag einer Gruppe; je Bindung des Layouts genau einer.
+pub enum GroupEntry<'res> {
+    /// offset Vielfaches von 256; size 0 = bis zum Ende
+    Buffer { slot: u32, buffer: &'res Buffer<'res>, offset: u64, size: u64 },
+    Texture { slot: u32, texture: &'res Texture<'res> },
+    Sampler { slot: u32, sampler: &'res Sampler<'res> },
+}
+
+/// Gruppe von Ressourcen; leiht sie, solange sie lebt.
+pub struct Group<'a, 'res> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_group,
+    _layout: std::rc::Rc<LayoutInner>,
+    _res: PhantomData<(&'a Context, &'res ())>,
+}
+
+impl Drop for Group<'_, '_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().group_destroy)(self.raw) };
+    }
+}
+
+/// Fence: wird erreicht, wenn die Befehlsliste fertig ist, die sie signalisiert.
+pub struct Fence<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_fence,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl Fence<'_> {
+    /// true = erreicht, false = noch nicht; Fehler, wenn sie nie abgeschickt wurde.
+    pub fn status(&self) -> Result<bool, Error> {
+        let s = unsafe { (self.shared.t().fence_status)(self.raw) };
+        if s.code == sys::NHAL_ERR_BUSY {
+            return Ok(false);
+        }
+        check(s).map(|_| true)
+    }
+    /// Wartet bis zu timeout_ns; true = erreicht.
+    pub fn wait(&self, timeout_ns: u64) -> Result<bool, Error> {
+        let s = unsafe { (self.shared.t().fence_wait)(self.raw, timeout_ns) };
+        if s.code == sys::NHAL_ERR_BUSY {
+            return Ok(false);
+        }
+        check(s).map(|_| true)
+    }
+    /// Zurück auf „nie abgeschickt“.
+    pub fn reset(&mut self) {
+        unsafe { (self.shared.t().fence_reset)(self.raw) }
+    }
+}
+
+impl Drop for Fence<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().fence_destroy)(self.raw) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dimension {
+    /// 2D (bei Views: wie die Textur)
+    #[default]
+    Default,
+    D2,
+    D2Array,
+    /// 6 Layer: +X, −X, +Y, −Y, +Z, −Z
+    Cube,
+}
+
+/// Vollständige Textur-Beschreibung für `Gpu::texture_with`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: Format,
+    pub usage: u32,
+    /// 1 oder 4
+    pub sample_count: u32,
+    pub mip_levels: u32,
+    pub array_layers: u32,
+    pub dimension: Dimension,
+}
+
+impl Default for TextureDesc {
+    fn default() -> Self {
+        TextureDesc {
+            width: 1,
+            height: 1,
+            format: Format::Rgba8Unorm,
+            usage: texture_usage::SAMPLED,
+            sample_count: 1,
+            mip_levels: 1,
+            array_layers: 1,
+            dimension: Dimension::Default,
+        }
+    }
+}
+
+/// Ausschnitt einer Textur für `Texture::view`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewDesc {
+    /// None = wie die Textur; sonst nur das sRGB-/UNORM-Gegenstück
+    pub format: Option<Format>,
+    pub dimension: Dimension,
+    pub base_mip: u32,
+    pub mip_count: u32,
+    pub base_layer: u32,
+    pub layer_count: u32,
+}
+
+/// Sicht auf eine Textur; leiht sie, solange sie lebt. Lässt sich wie eine Textur verwenden.
+pub struct TextureView<'t, 'a> {
+    texture: Texture<'a>,
+    _parent: PhantomData<&'t Texture<'a>>,
+}
+
+impl<'a> std::ops::Deref for TextureView<'_, 'a> {
+    type Target = Texture<'a>;
+    fn deref(&self) -> &Texture<'a> {
+        &self.texture
+    }
+}
+
+impl<'a> Texture<'a> {
+    /// Ganze Stufe `mip` eines Layers; Größe der Stufe: max(1, width >> mip).
+    pub fn write_level(&self, mip: u32, layer: u32, data: &[u8], bytes_per_row: u32) -> Result<(), Error> {
+        let h = (self.height >> mip).max(1);
+        if (data.len() as u64) < bytes_per_row as u64 * h as u64 {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(GfxDevice::NAME.to_string()), reason: "zu wenig Daten für die Stufe".to_string() });
+        }
+        check(unsafe { (self.shared.t().texture_write_level)(self.raw, mip, layer, data.as_ptr().cast(), bytes_per_row) })
+    }
+    /// Sicht auf Mip-Stufen oder Layer (keine Oberflächen-Textur, kein MSAA, keine View einer View).
+    pub fn view(&self, d: &ViewDesc) -> Result<TextureView<'_, 'a>, Error> {
+        let raw_d = sys::nhal_gfx_view_desc {
+            format: d.format.map_or(0, |f| f as c_int),
+            dimension: d.dimension as c_int,
+            base_mip: d.base_mip,
+            mip_count: d.mip_count,
+            base_layer: d.base_layer,
+            layer_count: d.layer_count,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.shared.t().texture_view_create)(self.raw, &raw_d, &mut raw) })?;
+        let w = (self.width >> d.base_mip).max(1);
+        let h = (self.height >> d.base_mip).max(1);
+        Ok(TextureView {
+            texture: Texture { shared: self.shared.clone(), raw, owned: true, width: w, height: h, _ctx: PhantomData },
+            _parent: PhantomData,
+        })
+    }
+}
+
+impl<'a> Gpu<'a> {
+    pub fn texture_with(&self, d: &TextureDesc) -> Result<Texture<'a>, Error> {
+        let raw_d = sys::nhal_gfx_texture_desc {
+            width: d.width,
+            height: d.height,
+            format: d.format as c_int,
+            usage: d.usage,
+            sample_count: d.sample_count,
+            mip_levels: d.mip_levels,
+            array_layers: d.array_layers,
+            dimension: d.dimension as c_int,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().texture_create)(&raw_d, &mut raw) })?;
+        Ok(Texture { shared: self.shared.clone(), raw, owned: true, width: d.width, height: d.height, _ctx: PhantomData })
+    }
+    /// Gruppen-Layout; `stages` je Bindung: Bits wie NHAL_GFX_STAGE_* (1 Vertex, 2 Fragment, 4 Compute).
+    pub fn group_layout(&self, bindings: &[(u32, BindingKind, u32)]) -> Result<GroupLayout<'a>, Error> {
+        let b: Vec<sys::nhal_gfx_binding_desc> = bindings
+            .iter()
+            .map(|(slot, k, stages)| sys::nhal_gfx_binding_desc { slot: *slot, kind: k.raw(), stages: *stages, storage_format: 0, dimension: 0 })
+            .collect();
+        let d = sys::nhal_gfx_group_layout_desc { binding_count: b.len() as u32, bindings: b.as_ptr() };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().group_layout_create)(&d, &mut raw) })?;
+        Ok(GroupLayout { inner: std::rc::Rc::new(LayoutInner { shared: self.shared.clone(), raw }), _ctx: PhantomData })
+    }
+    /// Gruppe zu einem Layout; prüft Usage, Format und Ausrichtung sofort.
+    pub fn group<'res>(&self, layout: &GroupLayout<'_>, entries: &[GroupEntry<'res>]) -> Result<Group<'a, 'res>, Error> {
+        let e: Vec<sys::nhal_gfx_group_entry> = entries
+            .iter()
+            .map(|e| {
+                let mut r = sys::nhal_gfx_group_entry {
+                    slot: 0,
+                    buffer: std::ptr::null_mut(),
+                    offset: 0,
+                    size: 0,
+                    texture: std::ptr::null_mut(),
+                    sampler: std::ptr::null_mut(),
+                };
+                match e {
+                    GroupEntry::Buffer { slot, buffer, offset, size } => {
+                        (r.slot, r.buffer, r.offset, r.size) = (*slot, buffer.raw, *offset, *size);
+                    }
+                    GroupEntry::Texture { slot, texture } => (r.slot, r.texture) = (*slot, texture.raw),
+                    GroupEntry::Sampler { slot, sampler } => (r.slot, r.sampler) = (*slot, sampler.raw),
+                }
+                r
+            })
+            .collect();
+        let d = sys::nhal_gfx_group_desc {
+            layout: layout.inner.raw,
+            entry_count: e.len() as u32,
+            entries: e.as_ptr(),
+            pool: std::ptr::null_mut(),
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().group_create)(&d, &mut raw) })?;
+        Ok(Group { shared: self.shared.clone(), raw, _layout: layout.inner.clone(), _res: PhantomData })
+    }
+    pub fn fence(&self) -> Result<Fence<'a>, Error> {
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().fence_create)(&mut raw) })?;
+        Ok(Fence { shared: self.shared.clone(), raw, _ctx: PhantomData })
+    }
+}
+
+impl<'r> Commands<'r> {
+    /// Signalisiert die Fence, wenn diese Liste fertig ist (höchstens 8 je Liste).
+    pub fn signal_fence(&mut self, fence: &'r Fence<'_>) {
+        unsafe { (self.shared.t().commands_signal_fence)(self.raw, fence.raw) }
+    }
+    /// Füllt Stufe 1.. aller Layer aus Stufe 0; Farbtextur mit SAMPLED | RENDER_TARGET, keine View.
+    pub fn generate_mipmaps(&mut self, texture: &'r Texture<'_>) {
+        unsafe { (self.shared.t().commands_generate_mipmaps)(self.raw, texture.raw) }
+    }
+}
+
+impl std::fmt::Debug for GroupLayout<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GroupLayout")
     }
 }
