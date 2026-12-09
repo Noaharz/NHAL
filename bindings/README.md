@@ -27,7 +27,11 @@ Puffer bleiben gehalten bzw. angeheftet, solange der Mischer sie lesen kann),
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;
-`bake` nicht, das braucht `gfx.2d`). Weitere
+`bake` nicht, das braucht `gfx.2d`) sowie die erste Stufe von `gfx.device`:
+der Compute-Weg (Gerät, Puffer, Shader, Compute-Pipelines, Befehlslisten,
+Dispatch, Kopie, Zurücklesen). Ein Shader bekommt die Quelltexte der Sprachen,
+die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte
+Arbeit ab, damit die GPU nie freigegebenen Speicher liest. Weitere
 Features kommen nach demselben Muster dazu (rohe Struktur mit gleichem
 Layout + sichere Hülle).
 

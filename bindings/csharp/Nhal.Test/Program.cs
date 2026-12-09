@@ -29,7 +29,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
-                             Request.Want("audio.mixer", 1), Request.Want("audio.output", 1)))
+                             Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
+                             Request.Want("gfx.device", 2)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -510,6 +511,60 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             }
         }
         catch (NhalException e) when (e.Code == Code.Unavailable) { Console.WriteLine($"csharp_test: audio.output – kein Gerät ({e.Reason})"); }
+    }
+    if (ctx.Gpu is { } gpu)
+    {
+        bool ready = true;
+        try { gpu.WaitReady(TimeSpan.FromSeconds(10)); }
+        catch (NhalException e) { ready = false; Console.WriteLine($"csharp_test: gfx.device – kein Gerät ({e.Reason})"); }
+        if (ready)
+        {
+            var src = new ShaderSource
+            {
+                Msl = "#include <metal_stdlib>\nusing namespace metal;\n" +
+                      "kernel void double_it(device float* data [[buffer(0)]], uint id [[thread_position_in_grid]]) {\n" +
+                      "    data[id] = data[id] * 2.0;\n}\n",
+                Wgsl = "@group(0) @binding(0) var<storage, read_write> data: array<f32>;\n" +
+                       "@compute @workgroup_size(64) fn double_it(@builtin(global_invocation_id) id: vec3<u32>) {\n" +
+                       "    if (id.x < arrayLength(&data)) { data[id.x] = data[id.x] * 2.0; }\n}\n",
+                Hlsl = "RWStructuredBuffer<float> data : register(u0);\n" +
+                       "[numthreads(NHAL_WORKGROUP_SIZE)] void double_it(uint3 id : SV_DispatchThreadID) {\n" +
+                       "    uint n, stride; data.GetDimensions(n, stride);\n    if (id.x < n) data[id.x] = data[id.x] * 2.0;\n}\n",
+                Glsl = "layout(set = 0, binding = 0) buffer Data { float data[]; };\n" +
+                       "void double_it() { uint i = gl_GlobalInvocationID.x; if (i < data.length()) data[i] = data[i] * 2.0; }\n",
+            };
+            var input = Enumerable.Range(0, 256).Select(i => (float)i).ToArray();
+            using var data = gpu.CreateBuffer(input, BufferUsage.Storage | BufferUsage.CopySrc | BufferUsage.CopyDst);
+            using var readback = gpu.CreateBuffer(data.Size, BufferUsage.CopyDst | BufferUsage.CopySrc);
+            try { gpu.CreateBuffer(6, BufferUsage.Storage).Dispose(); Check(false, "Puffergröße 6"); }
+            catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Puffergröße 6 abgelehnt"); }
+            using var shader = gpu.CreateShader(src);
+            using var pipe = gpu.CreateComputePipeline(shader, "double_it", new[] { (0u, BindingKind.StorageBuffer) }, 0, 64);
+            ulong serial;
+            using (var c = gpu.BeginCommands())
+            {
+                using (var p = c.BeginComputePass())
+                {
+                    p.SetPipeline(pipe);
+                    p.SetBuffer(0, data);
+                    p.Dispatch(256 / 64);
+                }
+                c.CopyBuffer(data, 0, readback, 0, data.Size);
+                serial = c.Submit();
+            }
+            var outF = readback.ReadFloats();
+            Check(outF.Select((v, i) => v == 2f * i).All(x => x) && gpu.Completed >= serial, "Dispatch verdoppelt");
+            data.Write(0, BitConverter.GetBytes(1.0f));
+            for (int k = 0; k < 2; ++k)
+            {
+                using var c = gpu.BeginCommands();
+                using (var p = c.BeginComputePass()) { p.SetPipeline(pipe); p.SetBuffer(0, data); p.Dispatch(4); }
+                c.Submit();
+            }
+            Check(BitConverter.ToSingle(data.Read(0, 4)) == 4f && gpu.TakeError() is null, "buffer_write vor der nächsten Liste");
+            var gi = gpu.Info;
+            Console.WriteLine($"csharp_test: gfx.device – {gi.Backend} ({gi.DeviceName}): Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen");
+        }
     }
     if (ctx.Shell is { } sh)
     {

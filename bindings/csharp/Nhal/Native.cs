@@ -633,3 +633,119 @@ public unsafe struct AudioMixerV1
     public delegate* unmanaged[Cdecl]<nint, uint, uint> StreamPlayed;
     public delegate* unmanaged[Cdecl]<nint, uint, float, float, float, Status> BusSetReverb;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxInfo
+{
+    public byte* Backend;
+    public fixed byte DeviceName[128];
+    public int ShaderLanguage;
+    public byte UnifiedMemory, PersistentMapping, BlockingWait, TimestampQueries, IndirectFirstInstance;
+    public double TimestampPeriod;
+    public uint MaxTextureSize;
+    public ulong MaxBufferSize;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxBufferDesc { public ulong Size; public uint Usage; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxShaderDesc { public byte* Msl, Wgsl, Hlsl; public void* Spirv; public nuint SpirvSize; public byte* Glsl; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct GfxBindingDesc { public uint Slot; public int Kind; public uint Stages; public int StorageFormat, Dimension; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxComputePipelineDesc
+{
+    public nint Shader;
+    public byte* Entry;
+    public uint BindingCount;
+    public GfxBindingDesc* Bindings;
+    public nint Group0, Group1, Group2;
+    public uint ConstantsSize;
+    public fixed uint WorkgroupSize[3];
+}
+
+// gfx.device v2, erste Stufe (Compute-Weg); nint-Einträge sind noch nicht verpackt.
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxDeviceV2
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<Status> Ready;
+    public delegate* unmanaged[Cdecl]<void> Poll;
+    public delegate* unmanaged[Cdecl]<GfxInfo*, void> Info;
+    public delegate* unmanaged[Cdecl]<byte*, nuint, byte> TakeError;
+    public delegate* unmanaged[Cdecl]<GfxBufferDesc*, void*, nint*, Status> BufferCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> BufferDestroy;
+    public delegate* unmanaged[Cdecl]<nint, ulong, void*, ulong, Status> BufferWrite;
+    public delegate* unmanaged[Cdecl]<nint, ulong, ulong, void*, delegate* unmanaged[Cdecl]<nint, Status, void>, nint, Status> BufferRead;
+    public nint BufferMapped;
+    public nint TextureCreate;
+    public nint TextureDestroy;
+    public nint TextureWrite;
+    public nint SamplerCreate;
+    public nint SamplerDestroy;
+    public delegate* unmanaged[Cdecl]<GfxShaderDesc*, nint*, Status> ShaderCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> ShaderDestroy;
+    public nint GroupLayoutCreate;
+    public nint GroupLayoutDestroy;
+    public nint GroupCreate;
+    public nint GroupDestroy;
+    public nint RenderPipelineCreate;
+    public delegate* unmanaged[Cdecl]<GfxComputePipelineDesc*, nint*, Status> ComputePipelineCreate;
+    public delegate* unmanaged[Cdecl]<nint, void> PipelineDestroy;
+    public nint QuerySetCreate;
+    public nint QuerySetDestroy;
+    public delegate* unmanaged[Cdecl]<nint*, Status> CommandsBegin;
+    public delegate* unmanaged[Cdecl]<nint, ulong*, Status> CommandsSubmit;
+    public delegate* unmanaged[Cdecl]<ulong> Completed;
+    public delegate* unmanaged[Cdecl]<ulong, ulong, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, nint, ulong, nint, ulong, ulong, void> CommandsCopyBuffer;
+    public nint CommandsCopyTextureToBuffer;
+    public nint CommandsResolveQueries;
+    public nint RenderPassBegin;
+    public delegate* unmanaged[Cdecl]<nint, void*, nint> ComputePassBegin;
+    public delegate* unmanaged[Cdecl]<nint, void> PassEnd;
+    public delegate* unmanaged[Cdecl]<nint, nint, void> PassSetPipeline;
+    public delegate* unmanaged[Cdecl]<nint, uint, nint, ulong, ulong, void> PassSetBuffer;
+    public nint PassSetTexture;
+    public nint PassSetSampler;
+    public nint PassSetGroup;
+    public delegate* unmanaged[Cdecl]<nint, void*, uint, void> PassSetConstants;
+    public nint PassSetVertexBuffer;
+    public nint PassSetIndexBuffer;
+    public nint PassSetViewport;
+    public nint PassSetScissor;
+    public nint PassDraw;
+    public nint PassDrawIndexed;
+    public nint PassDrawIndirect;
+    public nint PassDrawIndexedIndirect;
+    public delegate* unmanaged[Cdecl]<nint, uint, uint, uint, void> PassDispatch;
+    public nint PassDispatchIndirect;
+    public nint PassBeginOcclusion;
+    public nint PassEndOcclusion;
+    public nint SurfaceCreate;
+    public nint SurfaceDestroy;
+    public nint SurfaceConfigure;
+    public nint SurfaceFormat;
+    public nint SurfaceAcquire;
+    public nint SurfacePresent;
+    public nint TextureViewCreate;
+    public nint TextureWriteLevel;
+    public nint PassSetStencilReference;
+    public nint PassBarrier;
+    public nint FenceCreate;
+    public nint FenceDestroy;
+    public nint CommandsSignalFence;
+    public nint FenceStatus;
+    public nint FenceWait;
+    public nint FenceReset;
+    public nint GroupPoolCreate;
+    public nint GroupPoolReset;
+    public nint GroupPoolDestroy;
+    public nint SurfaceConfigureEx;
+    public nint SurfaceDepth;
+    public nint CommandsGenerateMipmaps;
+    public nint DepthResolveSupport;
+}

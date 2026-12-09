@@ -1,7 +1,8 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
-// input.state, input.gamepad, input.actions, audio.output, audio.mixer und text.truetype.
+// input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg)
+// und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -325,6 +326,12 @@ public sealed unsafe class Context : IDisposable
     public Mixers? Mixers
     {
         get { var t = Table("audio.mixer", 1); return t == 0 ? null : new Mixers(this, (N.AudioMixerV1*)t); }
+    }
+
+    /// <summary>GPU-Gerät aus gfx.device (Compute-Weg); null, wenn nicht aktiv. Einmal holen und weiterreichen.</summary>
+    public Gpu? Gpu
+    {
+        get { var t = Table("gfx.device", 2); return t == 0 ? null : new Gpu(this, (N.GfxDeviceV2*)t); }
     }
 
     /// <summary>Ordner der App aus sys.shell; null, wenn nicht aktiv.</summary>
@@ -2325,4 +2332,274 @@ public sealed unsafe class Mixer : IDisposable
         foreach (var (q, _) in _streams.Values) while (q.Count > 0) q.Dequeue().Free();
         _streams.Clear();
     }
+}
+
+/* ── gfx.device (erste Stufe: Compute-Weg) ────────────────────────────── */
+
+public enum ShaderLanguage { Msl = 1, Wgsl = 2, Glsl = 3, Hlsl = 4 }
+
+public sealed record GpuInfo(string Backend, string DeviceName, ShaderLanguage ShaderLanguage, bool UnifiedMemory,
+                             bool BlockingWait, ulong MaxBufferSize);
+
+/// <summary>Quelltexte eines Shader-Moduls; das Backend nimmt seine Sprache.</summary>
+public sealed record ShaderSource
+{
+    public string? Msl { get; init; }
+    public string? Wgsl { get; init; }
+    public string? Hlsl { get; init; }
+    /// <summary>Vulkan-GLSL ohne #version (siehe gfx/device.h).</summary>
+    public string? Glsl { get; init; }
+    /// <summary>Vulkan: fertiges SPIR-V statt GLSL.</summary>
+    public byte[]? Spirv { get; init; }
+}
+
+[Flags]
+public enum BufferUsage : uint
+{
+    None = 0, Vertex = 1 << 0, Index = 1 << 1, Uniform = 1 << 2, Storage = 1 << 3, CopySrc = 1 << 4, CopyDst = 1 << 5,
+}
+
+public enum BindingKind { UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3 }
+
+/// <summary>GPU-Gerät (Compute-Weg). Nur aus einem Thread.</summary>
+public sealed unsafe class Gpu
+{
+    readonly Context _ctx;
+    internal readonly N.GfxDeviceV2* T;
+    internal ulong LastSerial;
+    internal Gpu(Context ctx, N.GfxDeviceV2* t) { _ctx = ctx; T = t; }
+
+    /// <summary>Vor dem Freigeben: abgeschickte Arbeit abwarten (gleiches Verhalten auf allen Backends).</summary>
+    internal void Settle()
+    {
+        if (LastSerial != 0 && T->Completed() < LastSerial) T->Wait(LastSerial, ulong.MaxValue);
+    }
+
+    /// <summary>Pollt, bis das Gerät bereit ist (im Web kommt es asynchron).</summary>
+    public void WaitReady(TimeSpan timeout)
+    {
+        _ctx.EnsureAlive();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (;;)
+        {
+            T->Poll();
+            var s = T->Ready();
+            if (s.Code != (int)Code.Busy || sw.Elapsed >= timeout) { NhalException.Check(s); return; }
+            System.Threading.Thread.Sleep(1);
+        }
+    }
+
+    public GpuInfo Info
+    {
+        get
+        {
+            N.GfxInfo i;
+            T->Info(&i);
+            i.DeviceName[127] = 0;
+            return new GpuInfo(Marshal.PtrToStringUTF8((nint)i.Backend) ?? "", Marshal.PtrToStringUTF8((nint)i.DeviceName) ?? "",
+                               (ShaderLanguage)i.ShaderLanguage, i.UnifiedMemory != 0, i.BlockingWait != 0, i.MaxBufferSize);
+        }
+    }
+
+    /// <summary>Älteste asynchrone Fehlermeldung oder null.</summary>
+    public string? TakeError()
+    {
+        var buf = stackalloc byte[512];
+        return T->TakeError(buf, 512) != 0 ? Marshal.PtrToStringUTF8((nint)buf) : null;
+    }
+
+    /// <summary>Puffer mit size Bytes (Vielfaches von 4); initial null = Nullen, sonst genau size Bytes.</summary>
+    public GpuBuffer CreateBuffer(ulong size, BufferUsage usage, ReadOnlySpan<byte> initial = default)
+    {
+        _ctx.EnsureAlive();
+        if (!initial.IsEmpty && (ulong)initial.Length != size)
+            throw new NhalException(Code.InvalidArgument, "gfx.device", "initial muss genau size Bytes haben");
+        var d = new N.GfxBufferDesc { Size = size, Usage = (uint)usage };
+        nint b = 0;
+        fixed (byte* p = initial) NhalException.Check(T->BufferCreate(&d, initial.IsEmpty ? null : p, &b));
+        return new GpuBuffer(this, b, size);
+    }
+
+    public GpuBuffer CreateBuffer(ReadOnlySpan<float> data, BufferUsage usage) =>
+        CreateBuffer((ulong)data.Length * 4, usage, MemoryMarshal.AsBytes(data));
+
+    public GpuShader CreateShader(ShaderSource src)
+    {
+        _ctx.EnsureAlive();
+        static byte[]? U(string? s) => s is null ? null : Encoding.UTF8.GetBytes(s + "\0");
+        byte[]? msl = U(src.Msl), wgsl = U(src.Wgsl), hlsl = U(src.Hlsl), glsl = U(src.Glsl);
+        nint sh = 0;
+        fixed (byte* a = msl) fixed (byte* b = wgsl) fixed (byte* c = hlsl) fixed (byte* g = glsl) fixed (byte* sp = src.Spirv)
+        {
+            var d = new N.GfxShaderDesc { Msl = a, Wgsl = b, Hlsl = c, Glsl = g, Spirv = sp, SpirvSize = (nuint)(src.Spirv?.Length ?? 0) };
+            NhalException.Check(T->ShaderCreate(&d, &sh));
+        }
+        return new GpuShader(this, sh);
+    }
+
+    /// <summary>Compute-Pipeline mit Slot-Bindungen; workgroupSize muss zum Shader passen.</summary>
+    public GpuPipeline CreateComputePipeline(GpuShader shader, string entry, (uint Slot, BindingKind Kind)[] bindings,
+                                             uint constantsSize, uint wx, uint wy = 1, uint wz = 1)
+    {
+        _ctx.EnsureAlive();
+        var b = new N.GfxBindingDesc[bindings.Length];
+        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bindings[i].Slot, Kind = (int)bindings[i].Kind, Stages = 1u << 2 };
+        nint pl = 0;
+        fixed (byte* e = Encoding.UTF8.GetBytes(entry + "\0")) fixed (N.GfxBindingDesc* bp = b)
+        {
+            var d = new N.GfxComputePipelineDesc { Shader = shader.Raw, Entry = e, BindingCount = (uint)b.Length, Bindings = bp, ConstantsSize = constantsSize };
+            d.WorkgroupSize[0] = wx; d.WorkgroupSize[1] = wy; d.WorkgroupSize[2] = wz;
+            NhalException.Check(T->ComputePipelineCreate(&d, &pl));
+        }
+        return new GpuPipeline(this, pl);
+    }
+
+    /// <summary>Neue Befehlsliste.</summary>
+    public GpuCommands BeginCommands()
+    {
+        _ctx.EnsureAlive();
+        nint c = 0;
+        NhalException.Check(T->CommandsBegin(&c));
+        return new GpuCommands(this, c);
+    }
+
+    public ulong Completed => T->Completed();
+    /// <summary>Wartet bis zu timeoutNs auf serial; false = noch nicht fertig.</summary>
+    public bool Wait(ulong serial, ulong timeoutNs)
+    {
+        var s = T->Wait(serial, timeoutNs);
+        if (s.Code == (int)Code.Busy) return false;
+        NhalException.Check(s);
+        return true;
+    }
+}
+
+/// <summary>GPU-Puffer; Dispose wartet die abgeschickte Arbeit ab.</summary>
+public sealed unsafe class GpuBuffer : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _b;
+    public ulong Size { get; }
+    internal GpuBuffer(Gpu gpu, nint b, ulong size) { _gpu = gpu; _b = b; Size = size; }
+    internal nint Raw => _b != 0 ? _b : throw new ObjectDisposedException(nameof(GpuBuffer));
+
+    /// <summary>Wirkt vor allen danach abgeschickten Befehlslisten (Usage CopyDst).</summary>
+    public void Write(ulong offset, ReadOnlySpan<byte> data)
+    {
+        fixed (byte* p = data) NhalException.Check(_gpu.T->BufferWrite(Raw, offset, p, (ulong)data.Length));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    static void ReadDone(nint user, N.Status s)
+    {
+        var st = (int*)user;
+        st[0] = 1;
+        st[1] = s.Code;
+    }
+
+    /// <summary>Liest nach aller bisher abgeschickten Arbeit (Usage CopySrc); blockiert bis dahin.</summary>
+    public byte[] Read(ulong offset, ulong size)
+    {
+        var outBuf = new byte[size];
+        int* st = stackalloc int[2];
+        st[0] = 0;
+        st[1] = 0;
+        fixed (byte* o = outBuf)
+        {
+            NhalException.Check(_gpu.T->BufferRead(Raw, offset, size, o, &ReadDone, (nint)st));
+            while (st[0] == 0) // die Meldung kommt aus poll()
+            {
+                _gpu.T->Poll();
+                if (st[0] == 0) System.Threading.Thread.Sleep(0);
+            }
+        }
+        if (st[1] != 0) throw new NhalException((Code)st[1], "gfx.device", "buffer_read fehlgeschlagen");
+        return outBuf;
+    }
+
+    public float[] ReadFloats() => MemoryMarshal.Cast<byte, float>(Read(0, Size)).ToArray();
+
+    public void Dispose()
+    {
+        if (_b == 0) return;
+        _gpu.Settle();
+        _gpu.T->BufferDestroy(_b);
+        _b = 0;
+    }
+}
+
+public sealed unsafe class GpuShader : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _s;
+    internal GpuShader(Gpu gpu, nint s) { _gpu = gpu; _s = s; }
+    internal nint Raw => _s != 0 ? _s : throw new ObjectDisposedException(nameof(GpuShader));
+    public void Dispose() { if (_s == 0) return; _gpu.Settle(); _gpu.T->ShaderDestroy(_s); _s = 0; }
+}
+
+public sealed unsafe class GpuPipeline : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _p;
+    internal GpuPipeline(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
+    internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuPipeline));
+    public void Dispose() { if (_p == 0) return; _gpu.Settle(); _gpu.T->PipelineDestroy(_p); _p = 0; }
+}
+
+/// <summary>Befehlsliste; Submit schickt ab. Dispose ohne Submit schickt sie trotzdem ab (NHAL kann keine verwerfen).</summary>
+public sealed unsafe class GpuCommands : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _c;
+    internal GpuCommands(Gpu gpu, nint c) { _gpu = gpu; _c = c; }
+    nint Raw => _c != 0 ? _c : throw new ObjectDisposedException(nameof(GpuCommands));
+
+    /// <summary>Compute-Pass; höchstens einer gleichzeitig.</summary>
+    public GpuComputePass BeginComputePass()
+    {
+        var p = _gpu.T->ComputePassBegin(Raw, null);
+        if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "compute_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
+        return new GpuComputePass(_gpu, p);
+    }
+    public void CopyBuffer(GpuBuffer src, ulong srcOffset, GpuBuffer dst, ulong dstOffset, ulong size) =>
+        _gpu.T->CommandsCopyBuffer(Raw, src.Raw, srcOffset, dst.Raw, dstOffset, size);
+
+    /// <summary>Schickt ab; liefert die Seriennummer.</summary>
+    public ulong Submit()
+    {
+        var c = Raw;
+        _c = 0;
+        ulong serial = 0;
+        NhalException.Check(_gpu.T->CommandsSubmit(c, &serial));
+        _gpu.LastSerial = serial;
+        return serial;
+    }
+
+    public void Dispose()
+    {
+        if (_c == 0) return;
+        ulong serial = 0;
+        _gpu.T->CommandsSubmit(_c, &serial);
+        if (serial != 0) _gpu.LastSerial = serial;
+        _c = 0;
+    }
+}
+
+/// <summary>Offener Compute-Pass; Dispose beendet ihn.</summary>
+public sealed unsafe class GpuComputePass : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _p;
+    internal GpuComputePass(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
+    nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuComputePass));
+    public void SetPipeline(GpuPipeline p) => _gpu.T->PassSetPipeline(Raw, p.Raw);
+    /// <summary>size 0 = bis zum Ende des Puffers.</summary>
+    public void SetBuffer(uint slot, GpuBuffer b, ulong offset = 0, ulong size = 0) => _gpu.T->PassSetBuffer(Raw, slot, b.Raw, offset, size);
+    /// <summary>Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).</summary>
+    public void SetConstants(ReadOnlySpan<byte> data)
+    {
+        fixed (byte* d = data) _gpu.T->PassSetConstants(Raw, d, (uint)data.Length);
+    }
+    public void Dispatch(uint x, uint y = 1, uint z = 1) => _gpu.T->PassDispatch(Raw, x, y, z);
+    public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
 }

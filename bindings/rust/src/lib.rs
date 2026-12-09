@@ -3117,3 +3117,405 @@ impl Context {
         self.table::<AudioMixer>().map(|t| Mixers { table: t })
     }
 }
+
+/* ── gfx.device (erste Stufe: Compute-Weg) ───────────────────────────────── */
+
+pub struct GfxDevice;
+impl Feature for GfxDevice {
+    const NAME: &'static str = "gfx.device";
+    const VERSION: u32 = 2;
+    type Table = sys::nhal_gfx_device_v2;
+}
+
+/// Shader-Sprache, die das Backend braucht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaderLanguage {
+    Msl,
+    Wgsl,
+    Glsl,
+    Hlsl,
+    Other(i32),
+}
+
+/// Angaben zum GPU-Gerät.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpuInfo {
+    /// "metal", "webgpu", "vulkan", "d3d12"
+    pub backend: String,
+    pub device_name: String,
+    pub shader_language: ShaderLanguage,
+    pub unified_memory: bool,
+    pub blocking_wait: bool,
+    pub max_buffer_size: u64,
+}
+
+/// Quelltexte eines Shader-Moduls; das Backend nimmt seine Sprache (siehe `GpuInfo::shader_language`).
+#[derive(Clone, Debug, Default)]
+pub struct ShaderSource {
+    pub msl: Option<String>,
+    pub wgsl: Option<String>,
+    pub hlsl: Option<String>,
+    /// Vulkan-GLSL ohne #version (siehe gfx/device.h).
+    pub glsl: Option<String>,
+    /// Vulkan: fertiges SPIR-V statt GLSL.
+    pub spirv: Option<Vec<u8>>,
+}
+
+/// Puffer-Verwendung (Bits wie NHAL_GFX_BUFFER_*).
+pub mod buffer_usage {
+    pub const VERTEX: u32 = 1 << 0;
+    pub const INDEX: u32 = 1 << 1;
+    pub const UNIFORM: u32 = 1 << 2;
+    pub const STORAGE: u32 = 1 << 3;
+    pub const COPY_SRC: u32 = 1 << 4;
+    pub const COPY_DST: u32 = 1 << 5;
+}
+
+/// Art einer Slot-Bindung im Compute-Weg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingKind {
+    UniformBuffer,
+    /// Lesen und schreiben.
+    StorageBuffer,
+    ReadStorageBuffer,
+}
+
+/// Gemeinsamer Zustand: letzte abgeschickte Seriennummer (zum Warten vor dem Freigeben).
+struct GpuShared {
+    table: *const sys::nhal_gfx_device_v2,
+    last_serial: std::cell::Cell<u64>,
+}
+
+impl GpuShared {
+    fn t(&self) -> &sys::nhal_gfx_device_v2 {
+        unsafe { &*self.table }
+    }
+    /// Vor dem Freigeben: alle abgeschickte Arbeit abwarten (gleiches Verhalten auf allen Backends).
+    fn settle(&self) {
+        let s = self.last_serial.get();
+        if s != 0 && unsafe { (self.t().completed)() } < s {
+            unsafe { (self.t().wait)(s, u64::MAX) };
+        }
+    }
+}
+
+/// GPU-Gerät aus gfx.device (Compute-Weg). Ein Gerät pro Kontext, nur aus einem Thread.
+pub struct Gpu<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl<'a> Gpu<'a> {
+    fn t(&self) -> &sys::nhal_gfx_device_v2 {
+        self.shared.t()
+    }
+    /// Pollt, bis das Gerät bereit ist (im Web kommt es asynchron).
+    pub fn wait_ready(&self, timeout: std::time::Duration) -> Result<(), Error> {
+        let start = std::time::Instant::now();
+        loop {
+            unsafe { (self.t().poll)() };
+            let s = unsafe { (self.t().ready)() };
+            if s.code != sys::NHAL_ERR_BUSY {
+                return check(s);
+            }
+            if start.elapsed() >= timeout {
+                return check(s);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    pub fn info(&self) -> GpuInfo {
+        let mut i: sys::nhal_gfx_info = unsafe { std::mem::zeroed() };
+        unsafe { (self.t().info)(&mut i) };
+        let lang = match i.shader_language {
+            1 => ShaderLanguage::Msl,
+            2 => ShaderLanguage::Wgsl,
+            3 => ShaderLanguage::Glsl,
+            4 => ShaderLanguage::Hlsl,
+            v => ShaderLanguage::Other(v),
+        };
+        i.device_name[127] = 0;
+        GpuInfo {
+            backend: if i.backend.is_null() { String::new() } else { text(i.backend) },
+            device_name: text(i.device_name.as_ptr()),
+            shader_language: lang,
+            unified_memory: i.unified_memory,
+            blocking_wait: i.blocking_wait,
+            max_buffer_size: i.max_buffer_size,
+        }
+    }
+    /// Älteste asynchrone Fehlermeldung, falls es eine gibt.
+    pub fn take_error(&self) -> Option<String> {
+        let mut buf = [0 as c_char; 512];
+        unsafe { (self.t().take_error)(buf.as_mut_ptr(), buf.len()) }.then(|| text(buf.as_ptr()))
+    }
+    /// Puffer mit `size` Bytes (Vielfaches von 4); `initial` = None für Nullen, sonst genau `size` Bytes.
+    pub fn buffer(&self, size: u64, usage: u32, initial: Option<&[u8]>) -> Result<Buffer<'a>, Error> {
+        if let Some(d) = initial {
+            if d.len() as u64 != size {
+                return Err(Error {
+                    code: Code::InvalidArgument,
+                    feature: Some(GfxDevice::NAME.to_string()),
+                    reason: "initial muss genau size Bytes haben".to_string(),
+                });
+            }
+        }
+        let desc = sys::nhal_gfx_buffer_desc { size, usage };
+        let mut raw = std::ptr::null_mut();
+        let init = initial.map_or(std::ptr::null(), |d| d.as_ptr().cast());
+        check(unsafe { (self.t().buffer_create)(&desc, init, &mut raw) })?;
+        Ok(Buffer { shared: self.shared.clone(), raw, size, _ctx: PhantomData })
+    }
+    /// Bequem: Puffer aus f32-Werten.
+    pub fn buffer_f32(&self, data: &[f32], usage: u32) -> Result<Buffer<'a>, Error> {
+        let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.buffer(bytes.len() as u64, usage, Some(&bytes))
+    }
+    pub fn shader(&self, src: &ShaderSource) -> Result<Shader<'a>, Error> {
+        let c = |s: &Option<String>| s.as_deref().map(c_path).transpose();
+        let (msl, wgsl, hlsl, glsl) = (c(&src.msl)?, c(&src.wgsl)?, c(&src.hlsl)?, c(&src.glsl)?);
+        let p = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let desc = sys::nhal_gfx_shader_desc {
+            msl: p(&msl),
+            wgsl: p(&wgsl),
+            hlsl: p(&hlsl),
+            spirv: src.spirv.as_ref().map_or(std::ptr::null(), |v| v.as_ptr().cast()),
+            spirv_size: src.spirv.as_ref().map_or(0, |v| v.len()),
+            glsl: p(&glsl),
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().shader_create)(&desc, &mut raw) })?;
+        Ok(Shader { shared: self.shared.clone(), raw, _ctx: PhantomData })
+    }
+    /// Compute-Pipeline mit Slot-Bindungen (slot, Art); `workgroup_size` muss zum Shader passen.
+    pub fn compute_pipeline(
+        &self,
+        shader: &Shader<'_>,
+        entry: &str,
+        bindings: &[(u32, BindingKind)],
+        constants_size: u32,
+        workgroup_size: [u32; 3],
+    ) -> Result<Pipeline<'a>, Error> {
+        let e = c_path(entry)?;
+        let b: Vec<sys::nhal_gfx_binding_desc> = bindings
+            .iter()
+            .map(|(slot, k)| sys::nhal_gfx_binding_desc {
+                slot: *slot,
+                kind: match k {
+                    BindingKind::UniformBuffer => sys::NHAL_GFX_BIND_UNIFORM_BUFFER,
+                    BindingKind::StorageBuffer => sys::NHAL_GFX_BIND_STORAGE_BUFFER,
+                    BindingKind::ReadStorageBuffer => sys::NHAL_GFX_BIND_READ_STORAGE_BUFFER,
+                },
+                stages: sys::NHAL_GFX_STAGE_COMPUTE,
+                storage_format: 0,
+                dimension: 0,
+            })
+            .collect();
+        let desc = sys::nhal_gfx_compute_pipeline_desc {
+            shader: shader.raw,
+            entry: e.as_ptr(),
+            binding_count: b.len() as u32,
+            bindings: b.as_ptr(),
+            groups: [std::ptr::null(); 3],
+            constants_size,
+            workgroup_size,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().compute_pipeline_create)(&desc, &mut raw) })?;
+        Ok(Pipeline { shared: self.shared.clone(), raw, _ctx: PhantomData })
+    }
+    /// Neue Befehlsliste; Ressourcen, die sie benutzt, müssen sie überleben.
+    pub fn commands<'r>(&self) -> Result<Commands<'r>, Error> {
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.t().commands_begin)(&mut raw) })?;
+        Ok(Commands { shared: self.shared.clone(), raw, _res: PhantomData })
+    }
+    /// Höchste Seriennummer, bis zu der alle Arbeit fertig ist.
+    pub fn completed(&self) -> u64 {
+        unsafe { (self.t().completed)() }
+    }
+    /// Wartet bis zu `timeout_ns` auf `serial`; `Code::Busy` = noch nicht fertig.
+    pub fn wait(&self, serial: u64, timeout_ns: u64) -> Result<(), Error> {
+        check(unsafe { (self.t().wait)(serial, timeout_ns) })
+    }
+}
+
+/// GPU-Puffer; `Drop` wartet die abgeschickte Arbeit ab und gibt ihn frei.
+pub struct Buffer<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_buffer,
+    size: u64,
+    _ctx: PhantomData<&'a Context>,
+}
+
+struct ReadState {
+    done: bool,
+    code: c_int,
+}
+
+unsafe extern "C" fn read_done(user: *mut std::ffi::c_void, s: sys::nhal_status) {
+    let st = unsafe { &mut *user.cast::<ReadState>() };
+    st.done = true;
+    st.code = s.code;
+}
+
+impl Buffer<'_> {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+    /// Wirkt vor allen danach abgeschickten Befehlslisten (Usage COPY_DST).
+    pub fn write(&self, offset: u64, data: &[u8]) -> Result<(), Error> {
+        check(unsafe { (self.shared.t().buffer_write)(self.raw, offset, data.as_ptr().cast(), data.len() as u64) })
+    }
+    /// Liest nach aller bisher abgeschickten Arbeit (Usage COPY_SRC); blockiert bis dahin.
+    pub fn read(&self, offset: u64, size: u64) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0u8; size as usize];
+        let mut st = ReadState { done: false, code: 0 };
+        let t = self.shared.t();
+        check(unsafe {
+            (t.buffer_read)(self.raw, offset, size, out.as_mut_ptr().cast(), Some(read_done), (&mut st as *mut ReadState).cast())
+        })?;
+        /* Die Meldung kommt aus poll(); so lange abfragen. */
+        while !st.done {
+            unsafe { (t.poll)() };
+            if !st.done {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        }
+        if st.code != 0 {
+            return Err(Error {
+                code: Code::from_raw(st.code),
+                feature: Some(GfxDevice::NAME.to_string()),
+                reason: "buffer_read fehlgeschlagen".to_string(),
+            });
+        }
+        Ok(out)
+    }
+    /// Bequem: ganzen Puffer als f32 lesen.
+    pub fn read_f32(&self) -> Result<Vec<f32>, Error> {
+        let b = self.read(0, self.size)?;
+        Ok(b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    }
+}
+
+impl Drop for Buffer<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().buffer_destroy)(self.raw) };
+    }
+}
+
+/// Shader-Modul.
+pub struct Shader<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_shader,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl Drop for Shader<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().shader_destroy)(self.raw) };
+    }
+}
+
+/// Pipeline (hier: Compute).
+pub struct Pipeline<'a> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_pipeline,
+    _ctx: PhantomData<&'a Context>,
+}
+
+impl Drop for Pipeline<'_> {
+    fn drop(&mut self) {
+        self.shared.settle();
+        unsafe { (self.shared.t().pipeline_destroy)(self.raw) };
+    }
+}
+
+/// Befehlsliste; `submit` schickt sie ab. Ohne submit schickt `Drop` sie leer bzw. wie aufgezeichnet ab,
+/// weil NHAL keine Liste verwerfen kann.
+pub struct Commands<'r> {
+    shared: std::rc::Rc<GpuShared>,
+    raw: *mut sys::nhal_gfx_commands,
+    _res: PhantomData<&'r ()>,
+}
+
+impl<'r> Commands<'r> {
+    /// Compute-Pass; höchstens einer gleichzeitig (der Pass leiht die Liste).
+    pub fn compute_pass(&mut self) -> Result<ComputePass<'_, 'r>, Error> {
+        let p = unsafe { (self.shared.t().compute_pass_begin)(self.raw, std::ptr::null()) };
+        if p.is_null() {
+            return Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(GfxDevice::NAME.to_string()),
+                reason: "compute_pass_begin fehlgeschlagen (Grund kommt beim submit)".to_string(),
+            });
+        }
+        Ok(ComputePass { shared: &self.shared, raw: p, _res: PhantomData })
+    }
+    pub fn copy_buffer(&mut self, src: &'r Buffer<'_>, src_offset: u64, dst: &'r Buffer<'_>, dst_offset: u64, size: u64) {
+        unsafe { (self.shared.t().commands_copy_buffer)(self.raw, src.raw, src_offset, dst.raw, dst_offset, size) }
+    }
+    /// Schickt ab; liefert die Seriennummer.
+    pub fn submit(mut self) -> Result<u64, Error> {
+        let raw = std::mem::replace(&mut self.raw, std::ptr::null_mut());
+        let mut serial = 0u64;
+        check(unsafe { (self.shared.t().commands_submit)(raw, &mut serial) })?;
+        self.shared.last_serial.set(serial);
+        Ok(serial)
+    }
+}
+
+impl Drop for Commands<'_> {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            let mut serial = 0u64;
+            unsafe { (self.shared.t().commands_submit)(self.raw, &mut serial) };
+            if serial != 0 {
+                self.shared.last_serial.set(serial);
+            }
+        }
+    }
+}
+
+/// Offener Compute-Pass; `Drop` beendet ihn.
+pub struct ComputePass<'c, 'r> {
+    shared: &'c GpuShared,
+    raw: *mut sys::nhal_gfx_pass,
+    _res: PhantomData<&'r ()>,
+}
+
+impl<'r> ComputePass<'_, 'r> {
+    pub fn set_pipeline(&mut self, pipeline: &'r Pipeline<'_>) {
+        unsafe { (self.shared.t().pass_set_pipeline)(self.raw, pipeline.raw) }
+    }
+    /// size 0 = bis zum Ende des Puffers.
+    pub fn set_buffer(&mut self, slot: u32, buffer: &'r Buffer<'_>, offset: u64, size: u64) {
+        unsafe { (self.shared.t().pass_set_buffer)(self.raw, slot, buffer.raw, offset, size) }
+    }
+    /// Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).
+    pub fn set_constants(&mut self, data: &[u8]) {
+        unsafe { (self.shared.t().pass_set_constants)(self.raw, data.as_ptr().cast(), data.len() as u32) }
+    }
+    pub fn dispatch(&mut self, x: u32, y: u32, z: u32) {
+        unsafe { (self.shared.t().pass_dispatch)(self.raw, x, y, z) }
+    }
+}
+
+impl Drop for ComputePass<'_, '_> {
+    fn drop(&mut self) {
+        unsafe { (self.shared.t().pass_end)(self.raw) };
+    }
+}
+
+impl Context {
+    /// GPU-Gerät aus gfx.device, falls aktiv. Mehrere Aufrufe teilen sich kein Warten-Wissen;
+    /// am besten einmal holen und weiterreichen.
+    pub fn gpu(&self) -> Option<Gpu<'_>> {
+        self.table::<GfxDevice>().map(|t| Gpu {
+            shared: std::rc::Rc::new(GpuShared { table: t, last_serial: std::cell::Cell::new(0) }),
+            _ctx: PhantomData,
+        })
+    }
+}

@@ -13,3 +13,8 @@ build = "build.rs"
 [[test]]
 name = "window"
 harness = false
+
+# GPU: ebenfalls im Hauptthread, ohne Test-Harness.
+[[test]]
+name = "gpu"
+harness = false

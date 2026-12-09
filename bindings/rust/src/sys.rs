@@ -910,3 +910,157 @@ pub struct nhal_audio_mixer_v1 {
     pub stream_played: unsafe extern "C" fn(*const nhal_audio_mixer, u32) -> u32,
     pub bus_set_reverb: unsafe extern "C" fn(*mut nhal_audio_mixer, u32, f32, f32, f32) -> nhal_status,
 }
+
+/* gfx.device v2 (erste Stufe: Compute-Weg; übrige Einträge noch nicht verpackt) */
+pub enum nhal_gfx_buffer {}
+pub enum nhal_gfx_shader {}
+pub enum nhal_gfx_pipeline {}
+pub enum nhal_gfx_commands {}
+pub enum nhal_gfx_pass {}
+pub type nhal_gfx_read_fn = Option<unsafe extern "C" fn(*mut c_void, nhal_status)>;
+pub const NHAL_GFX_BUFFER_UNIFORM: u32 = 1 << 2;
+pub const NHAL_GFX_BUFFER_STORAGE: u32 = 1 << 3;
+pub const NHAL_GFX_BUFFER_COPY_SRC: u32 = 1 << 4;
+pub const NHAL_GFX_BUFFER_COPY_DST: u32 = 1 << 5;
+pub const NHAL_GFX_STAGE_COMPUTE: u32 = 1 << 2;
+pub const NHAL_GFX_BIND_UNIFORM_BUFFER: c_int = 1;
+pub const NHAL_GFX_BIND_STORAGE_BUFFER: c_int = 2;
+pub const NHAL_GFX_BIND_READ_STORAGE_BUFFER: c_int = 3;
+
+#[repr(C)]
+pub struct nhal_gfx_info {
+    pub backend: *const c_char,
+    pub device_name: [c_char; 128],
+    pub shader_language: c_int,
+    pub unified_memory: bool,
+    pub persistent_mapping: bool,
+    pub blocking_wait: bool,
+    pub timestamp_queries: bool,
+    pub indirect_first_instance: bool,
+    pub timestamp_period: f64,
+    pub max_texture_size: u32,
+    pub max_buffer_size: u64,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_buffer_desc {
+    pub size: u64,
+    pub usage: u32,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_shader_desc {
+    pub msl: *const c_char,
+    pub wgsl: *const c_char,
+    pub hlsl: *const c_char,
+    pub spirv: *const c_void,
+    pub spirv_size: usize,
+    pub glsl: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_gfx_binding_desc {
+    pub slot: u32,
+    pub kind: c_int,
+    pub stages: u32,
+    pub storage_format: c_int,
+    pub dimension: c_int,
+}
+
+#[repr(C)]
+pub struct nhal_gfx_compute_pipeline_desc {
+    pub shader: *const nhal_gfx_shader,
+    pub entry: *const c_char,
+    pub binding_count: u32,
+    pub bindings: *const nhal_gfx_binding_desc,
+    pub groups: [*const c_void; 3],
+    pub constants_size: u32,
+    pub workgroup_size: [u32; 3],
+}
+
+#[repr(C)]
+pub struct nhal_gfx_device_v2 {
+    pub struct_size: u32,
+    pub ready: unsafe extern "C" fn() -> nhal_status,
+    pub poll: unsafe extern "C" fn(),
+    pub info: unsafe extern "C" fn(*mut nhal_gfx_info),
+    pub take_error: unsafe extern "C" fn(*mut c_char, usize) -> bool,
+    pub buffer_create: unsafe extern "C" fn(*const nhal_gfx_buffer_desc, *const c_void, *mut *mut nhal_gfx_buffer) -> nhal_status,
+    pub buffer_destroy: unsafe extern "C" fn(*mut nhal_gfx_buffer),
+    pub buffer_write: unsafe extern "C" fn(*mut nhal_gfx_buffer, u64, *const c_void, u64) -> nhal_status,
+    pub buffer_read: unsafe extern "C" fn(*mut nhal_gfx_buffer, u64, u64, *mut c_void, nhal_gfx_read_fn, *mut c_void) -> nhal_status,
+    pub buffer_mapped: *const c_void, /* noch nicht verpackt */
+    pub texture_create: *const c_void, /* noch nicht verpackt */
+    pub texture_destroy: *const c_void, /* noch nicht verpackt */
+    pub texture_write: *const c_void, /* noch nicht verpackt */
+    pub sampler_create: *const c_void, /* noch nicht verpackt */
+    pub sampler_destroy: *const c_void, /* noch nicht verpackt */
+    pub shader_create: unsafe extern "C" fn(*const nhal_gfx_shader_desc, *mut *mut nhal_gfx_shader) -> nhal_status,
+    pub shader_destroy: unsafe extern "C" fn(*mut nhal_gfx_shader),
+    pub group_layout_create: *const c_void, /* noch nicht verpackt */
+    pub group_layout_destroy: *const c_void, /* noch nicht verpackt */
+    pub group_create: *const c_void, /* noch nicht verpackt */
+    pub group_destroy: *const c_void, /* noch nicht verpackt */
+    pub render_pipeline_create: *const c_void, /* noch nicht verpackt */
+    pub compute_pipeline_create: unsafe extern "C" fn(*const nhal_gfx_compute_pipeline_desc, *mut *mut nhal_gfx_pipeline) -> nhal_status,
+    pub pipeline_destroy: unsafe extern "C" fn(*mut nhal_gfx_pipeline),
+    pub query_set_create: *const c_void, /* noch nicht verpackt */
+    pub query_set_destroy: *const c_void, /* noch nicht verpackt */
+    pub commands_begin: unsafe extern "C" fn(*mut *mut nhal_gfx_commands) -> nhal_status,
+    pub commands_submit: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut u64) -> nhal_status,
+    pub completed: unsafe extern "C" fn() -> u64,
+    pub wait: unsafe extern "C" fn(u64, u64) -> nhal_status,
+    pub commands_copy_buffer: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_buffer, u64, *mut nhal_gfx_buffer, u64, u64),
+    pub commands_copy_texture_to_buffer: *const c_void, /* noch nicht verpackt */
+    pub commands_resolve_queries: *const c_void, /* noch nicht verpackt */
+    pub render_pass_begin: *const c_void, /* noch nicht verpackt */
+    pub compute_pass_begin: unsafe extern "C" fn(*mut nhal_gfx_commands, *const c_void) -> *mut nhal_gfx_pass,
+    pub pass_end: unsafe extern "C" fn(*mut nhal_gfx_pass),
+    pub pass_set_pipeline: unsafe extern "C" fn(*mut nhal_gfx_pass, *mut nhal_gfx_pipeline),
+    pub pass_set_buffer: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, *mut nhal_gfx_buffer, u64, u64),
+    pub pass_set_texture: *const c_void, /* noch nicht verpackt */
+    pub pass_set_sampler: *const c_void, /* noch nicht verpackt */
+    pub pass_set_group: *const c_void, /* noch nicht verpackt */
+    pub pass_set_constants: unsafe extern "C" fn(*mut nhal_gfx_pass, *const c_void, u32),
+    pub pass_set_vertex_buffer: *const c_void, /* noch nicht verpackt */
+    pub pass_set_index_buffer: *const c_void, /* noch nicht verpackt */
+    pub pass_set_viewport: *const c_void, /* noch nicht verpackt */
+    pub pass_set_scissor: *const c_void, /* noch nicht verpackt */
+    pub pass_draw: *const c_void, /* noch nicht verpackt */
+    pub pass_draw_indexed: *const c_void, /* noch nicht verpackt */
+    pub pass_draw_indirect: *const c_void, /* noch nicht verpackt */
+    pub pass_draw_indexed_indirect: *const c_void, /* noch nicht verpackt */
+    pub pass_dispatch: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, u32, u32),
+    pub pass_dispatch_indirect: *const c_void, /* noch nicht verpackt */
+    pub pass_begin_occlusion: *const c_void, /* noch nicht verpackt */
+    pub pass_end_occlusion: *const c_void, /* noch nicht verpackt */
+    pub surface_create: *const c_void, /* noch nicht verpackt */
+    pub surface_destroy: *const c_void, /* noch nicht verpackt */
+    pub surface_configure: *const c_void, /* noch nicht verpackt */
+    pub surface_format: *const c_void, /* noch nicht verpackt */
+    pub surface_acquire: *const c_void, /* noch nicht verpackt */
+    pub surface_present: *const c_void, /* noch nicht verpackt */
+    pub texture_view_create: *const c_void, /* noch nicht verpackt */
+    pub texture_write_level: *const c_void, /* noch nicht verpackt */
+    pub pass_set_stencil_reference: *const c_void, /* noch nicht verpackt */
+    pub pass_barrier: *const c_void, /* noch nicht verpackt */
+    pub fence_create: *const c_void, /* noch nicht verpackt */
+    pub fence_destroy: *const c_void, /* noch nicht verpackt */
+    pub commands_signal_fence: *const c_void, /* noch nicht verpackt */
+    pub fence_status: *const c_void, /* noch nicht verpackt */
+    pub fence_wait: *const c_void, /* noch nicht verpackt */
+    pub fence_reset: *const c_void, /* noch nicht verpackt */
+    pub group_pool_create: *const c_void, /* noch nicht verpackt */
+    pub group_pool_reset: *const c_void, /* noch nicht verpackt */
+    pub group_pool_destroy: *const c_void, /* noch nicht verpackt */
+    pub surface_configure_ex: *const c_void, /* noch nicht verpackt */
+    pub surface_depth: *const c_void, /* noch nicht verpackt */
+    pub commands_generate_mipmaps: *const c_void, /* noch nicht verpackt */
+    pub depth_resolve_support: *const c_void, /* noch nicht verpackt */
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 616);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 176);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_binding_desc>() == 20);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pipeline_desc>() == 72);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_shader_desc>() == 48);

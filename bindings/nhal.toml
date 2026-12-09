@@ -12,4 +12,5 @@ optional = ["sys.info", "fs.file", "fs.async_read", "fs.nworld", "compute.tensor
             "sys.crash_report", "thread.scheduler",
             "window.basic", "input.state",
             "input.gamepad", "input.actions",
-            "audio.mixer", "audio.output"]
+            "audio.mixer", "audio.output",
+            "gfx.device"]
