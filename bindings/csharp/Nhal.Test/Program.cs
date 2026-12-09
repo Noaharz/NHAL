@@ -27,7 +27,8 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
                              Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
                              Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
-                             Request.Want("window.basic", 1)))
+                             Request.Want("window.basic", 1), Request.Want("input.state", 1),
+                             Request.Want("input.gamepad", 1), Request.Want("input.actions", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -424,6 +425,50 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 Check(frames == 3, "Run mit 3 Bildern");
             }
             Console.WriteLine("csharp_test: window.basic – Fenster, Größe, Titel, InjectKey, SetSize mit RESIZE, Run (3 Bilder)");
+        }
+    }
+    if (ctx.Input is { } inp)
+    {
+        Event KeyEv(Key k, bool down = true) => new(down ? EventType.KeyDown : EventType.KeyUp, 1) { Key = new KeyEvent(k, Mods.None) };
+        inp.BeginFrame();
+        inp.Feed(KeyEv(Key.Space));
+        inp.Feed(new Event(EventType.MouseDown, 1) { Mouse = new MouseEvent(10, 20, 0, 0, MouseButton.Left, 1, 2, Mods.None) });
+        inp.Feed(new Event(EventType.TextInput, 1) { Text = "hi" });
+        inp.Feed(new Event(EventType.MouseWheel, 1) { Wheel = new WheelEvent(0, 1.5f, false, Mods.None, 10, 20) });
+        Check(inp.KeyPressed(Key.Space) && inp.KeyDown(Key.Space) && !inp.KeyDown(Key.A), "Taste gedrückt");
+        Check(inp.MousePressed(MouseButton.Left) && inp.MouseClicks(MouseButton.Left) == 2, "Doppelklick");
+        Check(inp.MousePosition == (10, 20) && inp.Wheel == (0, 1.5f) && inp.Text == "hi", "Maus, Rad, Text");
+        inp.BeginFrame();
+        Check(inp.KeyDown(Key.Space) && !inp.KeyPressed(Key.Space) && inp.Text == "", "Flanken nur einen Frame");
+        inp.Feed(KeyEv(Key.Space, false));
+        Check(inp.KeyReleased(Key.Space) && !inp.KeyDown(Key.Space), "losgelassen");
+        inp.Reset();
+        Console.WriteLine("csharp_test: input.state – Tasten, Maus mit Doppelklick, Rad, Text, Flanken über zwei Frames");
+
+        var pads = ctx.Gamepads;
+        if (pads is not null)
+        {
+            pads.Poll();
+            Check(pads.State(0) is not null && pads.State(99) is null, "Gamepad-Plätze");
+            Console.WriteLine($"csharp_test: input.gamepad – {pads.ConnectedCount} verbunden, Plätze geprüft");
+        }
+        if (ctx.Actions is { } act)
+        {
+            act.LoadDefault();
+            int jump = act.Find("jump")!.Value, moveX = act.Find("move_x")!.Value;
+            Check(act.Find("gibt-es-nicht") is null, "unbekannte Aktion");
+            int boost = act.Define("boost");
+            Check(act.Define("boost") == boost && act.Name(boost) == "boost", "Aktion definieren");
+            act.Bind(boost, new Binding.OnKey(Key.B), 0.5f);
+            act.Bind(boost, new Binding.OnMouseWheelY());
+            inp.BeginFrame();
+            inp.Feed(KeyEv(Key.Space));
+            inp.Feed(KeyEv(Key.D));
+            inp.Feed(KeyEv(Key.B));
+            act.Update(inp, pads);
+            Check(act.Pressed(jump) && act.Down(jump) && act.Value(moveX) == 1 && act.Value(boost) == 0.5f, "Aktionswerte");
+            Check(act.Down(boost) && act.Count >= 9, "Aktionen zählen");
+            Console.WriteLine("csharp_test: input.actions – Standardbelegung, eigene Aktion mit Taste und Rad, Werte und Flanken");
         }
     }
     if (ctx.Shell is { } sh)

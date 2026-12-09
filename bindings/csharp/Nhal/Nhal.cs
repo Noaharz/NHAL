@@ -1,6 +1,7 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket, sys.crash_report, thread.scheduler, window.basic und text.truetype.
+// ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
+// input.state, input.gamepad, input.actions und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
 // holen. Höchstens ein aktiver Kontext pro Prozess (sonst Code.Busy).
 using System;
@@ -294,6 +295,24 @@ public sealed unsafe class Context : IDisposable
             var t = Table("window.basic", 1);
             return t == 0 ? null : new Windows(this, (N.WindowBasicV1*)t);
         }
+    }
+
+    /// <summary>Eingabezustand aus input.state; null, wenn nicht aktiv.</summary>
+    public Input? Input
+    {
+        get { var t = Table("input.state", 1); return t == 0 ? null : new Input(this, (N.InputStateV1*)t); }
+    }
+
+    /// <summary>Gamepads aus input.gamepad; null, wenn nicht aktiv.</summary>
+    public Gamepads? Gamepads
+    {
+        get { var t = Table("input.gamepad", 1); return t == 0 ? null : new Gamepads(this, (N.InputGamepadV1*)t); }
+    }
+
+    /// <summary>Aktionen aus input.actions; null, wenn nicht aktiv.</summary>
+    public Actions? Actions
+    {
+        get { var t = Table("input.actions", 1); return t == 0 ? null : new Actions(this, (N.InputActionsV1*)t); }
     }
 
     /// <summary>Ordner der App aus sys.shell; null, wenn nicht aktiv.</summary>
@@ -1870,7 +1889,15 @@ public sealed unsafe class Windows
     public void PushEvent(Event ev)
     {
         _ctx.EnsureAlive();
-        var e = new N.InputEvent { Type = (int)ev.Type, Window = ev.Window, Time = ev.Time, Synthetic = 1 };
+        var e = ToRaw(ev, out var str);
+        try { NhalException.Check(_t->PushEvent(&e)); }
+        finally { Marshal.FreeCoTaskMem(str); }
+    }
+
+    /// <summary>Rohes C-Ereignis; str (Text oder Pfad) gibt der Aufrufer mit FreeCoTaskMem frei.</summary>
+    internal static N.InputEvent ToRaw(Event ev, out nint str)
+    {
+        var e = new N.InputEvent { Type = (int)ev.Type, Window = ev.Window, Time = ev.Time, Synthetic = ev.Synthetic ? (byte)1 : (byte)0 };
         if (ev.Key is { } k) e.Key = new N.KeyEventRaw { Key = (int)k.Key, Mods = (uint)k.Mods, Repeat = k.Repeat ? (byte)1 : (byte)0, Native = k.Native };
         if (ev.Mouse is { } m)
             e.Mouse = new N.MouseEventRaw { X = m.X, Y = m.Y, Dx = m.Dx, Dy = m.Dy, Button = (int)m.Button, Buttons = m.Buttons, Clicks = m.Clicks, Mods = (uint)m.Mods };
@@ -1885,13 +1912,10 @@ public sealed unsafe class Windows
                 Id = p.Id, Phase = (int)p.Phase, X = p.X, Y = p.Y, Pressure = p.Pressure, TiltX = p.TiltX, TiltY = p.TiltY,
                 Eraser = p.Eraser ? (byte)1 : (byte)0, Contact = p.Contact ? (byte)1 : (byte)0, Buttons = p.Buttons,
             };
-        var str = ev.Drop is { } dr ? dr.Path : ev.Text;
-        fixed (byte* s = str is null ? null : Encoding.UTF8.GetBytes(str + "\0"))
-        {
-            if (ev.Drop is { } d) e.Drop = new N.DropEventRaw { Path = (nint)s, X = d.X, Y = d.Y, Index = d.Index, Count = d.Count };
-            else if (ev.Text is not null) e.Text = new N.TextEventRaw { Text = (nint)s, Cursor = ev.Cursor, SelectionLength = ev.SelectionLength };
-            NhalException.Check(_t->PushEvent(&e));
-        }
+        str = Marshal.StringToCoTaskMemUTF8(ev.Drop is { } dr ? dr.Path : ev.Text);
+        if (ev.Drop is { } d) e.Drop = new N.DropEventRaw { Path = str, X = d.X, Y = d.Y, Index = d.Index, Count = d.Count };
+        else if (ev.Text is not null) e.Text = new N.TextEventRaw { Text = str, Cursor = ev.Cursor, SelectionLength = ev.SelectionLength };
+        return e;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
@@ -1950,4 +1974,163 @@ public sealed unsafe class Window : IDisposable
         if (_id != 0) _t->Destroy(_id);
         _id = 0;
     }
+}
+
+/* ── input.state, input.gamepad, input.actions ────────────────────────── */
+
+public readonly record struct TouchPoint(ulong Id, float X, float Y, float Pressure);
+
+/// <summary>Zustand von Tastatur, Maus und Touch mit Flanken pro Frame.</summary>
+public sealed unsafe class Input
+{
+    readonly Context _ctx;
+    internal readonly N.InputStateV1* T;
+    internal Input(Context ctx, N.InputStateV1* t) { _ctx = ctx; T = t; }
+
+    public void BeginFrame() { _ctx.EnsureAlive(); T->BeginFrame(); }
+    public void Feed(Event ev)
+    {
+        _ctx.EnsureAlive();
+        var e = Windows.ToRaw(ev, out var str);
+        try { T->Feed(&e); }
+        finally { Marshal.FreeCoTaskMem(str); }
+    }
+    /// <summary>Alles los, ohne Flanken.</summary>
+    public void Reset() => T->Reset();
+    /// <summary>Nur Ereignisse dieses Fensters; 0 = alle.</summary>
+    public void FilterWindow(uint window) => T->FilterWindow(window);
+    public bool KeyDown(Key k) => T->KeyDown((int)k) != 0;
+    public bool KeyPressed(Key k) => T->KeyPressed((int)k) != 0;
+    public bool KeyReleased(Key k) => T->KeyReleased((int)k) != 0;
+    public Mods Mods => (Mods)T->Mods();
+    public bool MouseDown(MouseButton b) => T->MouseDown((int)b) != 0;
+    public bool MousePressed(MouseButton b) => T->MousePressed((int)b) != 0;
+    public bool MouseReleased(MouseButton b) => T->MouseReleased((int)b) != 0;
+    /// <summary>clicks des letzten Drückens im Frame, sonst 0.</summary>
+    public uint MouseClicks(MouseButton b) => T->MouseClicks((int)b);
+    static (float, float) Pair(delegate* unmanaged[Cdecl]<float*, float*, void> f) { float a = 0, b = 0; f(&a, &b); return (a, b); }
+    public (float X, float Y) MousePosition => Pair(T->MousePosition);
+    /// <summary>Summe der Bewegungen im Frame.</summary>
+    public (float Dx, float Dy) MouseDelta => Pair(T->MouseDelta);
+    /// <summary>Summe der Raddrehung im Frame.</summary>
+    public (float Dx, float Dy) Wheel => Pair(T->Wheel);
+    public bool MouseInside => T->MouseInside() != 0;
+    /// <summary>Text des Frames.</summary>
+    public string Text => Marshal.PtrToStringUTF8((nint)T->Text()) ?? "";
+    public List<TouchPoint> Touches
+    {
+        get
+        {
+            var list = new List<TouchPoint>();
+            uint n = T->TouchCount();
+            for (uint i = 0; i < n; ++i)
+            {
+                N.TouchPointRaw p;
+                if (T->TouchAt(i, &p) != 0) list.Add(new TouchPoint(p.Id, p.X, p.Y, p.Pressure));
+            }
+            return list;
+        }
+    }
+}
+
+/// <summary>Knöpfe (Bits wie NHAL_GAMEPAD_*), Positionen wie beim Standard-Gamepad.</summary>
+[Flags]
+public enum GamepadButtons : uint
+{
+    None = 0, South = 1 << 0, East = 1 << 1, West = 1 << 2, North = 1 << 3, LeftShoulder = 1 << 4, RightShoulder = 1 << 5,
+    Back = 1 << 6, Start = 1 << 7, LeftStick = 1 << 8, RightStick = 1 << 9, DpadUp = 1 << 10, DpadDown = 1 << 11,
+    DpadLeft = 1 << 12, DpadRight = 1 << 13, Guide = 1 << 14,
+}
+
+public enum GamepadAxis { LeftX = 0, LeftY, RightX, RightY, LeftTrigger, RightTrigger }
+
+public sealed record GamepadState(bool Connected, bool StandardMapping, GamepadButtons Buttons, float[] Axes, string Name);
+
+/// <summary>Gamepads (bis zu 8 Plätze).</summary>
+public sealed unsafe class Gamepads
+{
+    readonly Context _ctx;
+    internal readonly N.InputGamepadV1* T;
+    internal Gamepads(Context ctx, N.InputGamepadV1* t) { _ctx = ctx; T = t; }
+
+    public void Poll() { _ctx.EnsureAlive(); T->Poll(); }
+    /// <summary>null bei ungültigem Platz; sonst gefüllt, auch wenn nichts verbunden ist.</summary>
+    public GamepadState? State(uint slot)
+    {
+        _ctx.EnsureAlive();
+        N.GamepadStateRaw s;
+        if (T->State(slot, &s) == 0) return null;
+        var axes = new float[6];
+        for (int i = 0; i < 6; ++i) axes[i] = s.Axes[i];
+        s.Name[63] = 0;
+        return new GamepadState(s.Connected != 0, s.StandardMapping != 0, (GamepadButtons)s.Buttons, axes,
+                                Marshal.PtrToStringUTF8((nint)s.Name) ?? "");
+    }
+    public uint ConnectedCount => T->ConnectedCount();
+}
+
+/// <summary>Woran eine Aktion hängt.</summary>
+public abstract record Binding
+{
+    public sealed record OnKey(Key Key) : Binding;
+    public sealed record OnMouseButton(MouseButton Button) : Binding;
+    public sealed record OnMouseWheelX : Binding;
+    public sealed record OnMouseWheelY : Binding;
+    public sealed record OnGamepadButton(GamepadButtons Button) : Binding;
+    public sealed record OnGamepadAxis(GamepadAxis Axis) : Binding;
+}
+
+/// <summary>Aktionen statt Tasten ("jump" statt Leertaste). IDs aus Define/Find.</summary>
+public sealed unsafe class Actions
+{
+    readonly Context _ctx;
+    readonly N.InputActionsV1* _t;
+    internal Actions(Context ctx, N.InputActionsV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Gleicher Name → dieselbe ID.</summary>
+    public int Define(string name)
+    {
+        _ctx.EnsureAlive();
+        int id;
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0")) id = _t->Define(n);
+        return id >= 0 ? id : throw new NhalException(Code.InvalidArgument, "input.actions", "Name leer oder zu lang, oder Tabelle voll");
+    }
+    /// <summary>null = unbekannt.</summary>
+    public int? Find(string name)
+    {
+        _ctx.EnsureAlive();
+        int id;
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0")) id = _t->Find(n);
+        return id >= 0 ? id : null;
+    }
+    /// <summary>scale 0 gilt als 1; deadzone nur für Achsen (0..1).</summary>
+    public void Bind(int action, Binding binding, float scale = 1, float deadzone = 0)
+    {
+        _ctx.EnsureAlive();
+        var (kind, code) = binding switch
+        {
+            Binding.OnKey k => (1, (uint)k.Key),
+            Binding.OnMouseButton m => (2, (uint)m.Button),
+            Binding.OnMouseWheelX => (3, 0u),
+            Binding.OnMouseWheelY => (4, 0u),
+            Binding.OnGamepadButton g => (5, (uint)g.Button),
+            Binding.OnGamepadAxis a => (6, (uint)a.Axis),
+            _ => throw new ArgumentException("unbekannte Bindung", nameof(binding)),
+        };
+        var b = new N.ActionBinding { Kind = kind, Code = code, Scale = scale, Deadzone = deadzone };
+        NhalException.Check(_t->Bind(action, &b));
+    }
+    public void UnbindAll(int action) => _t->UnbindAll(action);
+    public void Clear() => _t->Clear();
+    /// <summary>move_x, move_y, look_x, look_y, jump, confirm, cancel, pause … (ersetzt alle Aktionen).</summary>
+    public void LoadDefault() { _ctx.EnsureAlive(); NhalException.Check(_t->LoadDefault()); }
+    /// <summary>Pro Frame nach Input; ohne Gamepad null.</summary>
+    public void Update(Input input, Gamepads? gamepads = null, uint slot = 0) =>
+        _t->Update(input.T, gamepads is null ? null : gamepads.T, slot);
+    public float Value(int action) => _t->Value(action);
+    public bool Down(int action) => _t->Down(action) != 0;
+    public bool Pressed(int action) => _t->Pressed(action) != 0;
+    public bool Released(int action) => _t->Released(action) != 0;
+    public uint Count => _t->Count();
+    public string? Name(int action) => Marshal.PtrToStringUTF8((nint)_t->Name(action));
 }

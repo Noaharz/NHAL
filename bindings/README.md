@@ -18,7 +18,9 @@ auch die später angehängten Rechenarten – geprüft über `struct_size`),
 C#-`Action`, ein Panic bzw. eine Ausnahme bleibt in der Aufgabe),
 `window.basic` (Fenster und alle Ereignisarten, `push_event`, `inject_key`,
 `run`; ohne `native`, weil Produktcode keine OS-Handles braucht; macOS: nur im
-Hauptthread, darum läuft der Rust-Test ohne Test-Harness), `audio.decode` (WAV, FLAC, MP3 und Ogg
+Hauptthread, darum läuft der Rust-Test ohne Test-Harness), `input.state`,
+`input.gamepad` und `input.actions` (Zustand mit Flanken, Gamepads, Aktionen
+mit Standardbelegung), `audio.decode` (WAV, FLAC, MP3 und Ogg
 Vorbis zu float-PCM, auch als Strom mit `seek`), `sys.shell`
 (Programm-, Ressourcen- und Nutzerdaten-Ordner, im System öffnen) und
 `text.truetype` (laden, Maße, rastern, `shape`, Achsen und Variationen;

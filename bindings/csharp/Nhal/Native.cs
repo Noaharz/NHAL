@@ -512,3 +512,71 @@ public unsafe struct WindowBasicV1
     public delegate* unmanaged[Cdecl]<uint, int, byte, uint, Status> InjectKey;
     public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<nint, byte>, nint, nint, Status> Run;
 }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct TouchPointRaw { public ulong Id; public float X, Y, Pressure; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct InputStateV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<void> BeginFrame;
+    public delegate* unmanaged[Cdecl]<InputEvent*, void> Feed;
+    public delegate* unmanaged[Cdecl]<void> Reset;
+    public delegate* unmanaged[Cdecl]<uint, void> FilterWindow;
+    public delegate* unmanaged[Cdecl]<int, byte> KeyDown;
+    public delegate* unmanaged[Cdecl]<int, byte> KeyPressed;
+    public delegate* unmanaged[Cdecl]<int, byte> KeyReleased;
+    public delegate* unmanaged[Cdecl]<uint> Mods;
+    public delegate* unmanaged[Cdecl]<int, byte> MouseDown;
+    public delegate* unmanaged[Cdecl]<int, byte> MousePressed;
+    public delegate* unmanaged[Cdecl]<int, byte> MouseReleased;
+    public delegate* unmanaged[Cdecl]<int, uint> MouseClicks;
+    public delegate* unmanaged[Cdecl]<float*, float*, void> MousePosition;
+    public delegate* unmanaged[Cdecl]<float*, float*, void> MouseDelta;
+    public delegate* unmanaged[Cdecl]<float*, float*, void> Wheel;
+    public delegate* unmanaged[Cdecl]<byte> MouseInside;
+    public delegate* unmanaged[Cdecl]<byte*> Text;
+    public delegate* unmanaged[Cdecl]<uint> TouchCount;
+    public delegate* unmanaged[Cdecl]<uint, TouchPointRaw*, byte> TouchAt;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GamepadStateRaw
+{
+    public byte Connected, StandardMapping;
+    public uint Buttons;
+    public fixed float Axes[6];
+    public fixed byte Name[64];
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct InputGamepadV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<void> Poll;
+    public delegate* unmanaged[Cdecl]<uint, GamepadStateRaw*, byte> State;
+    public delegate* unmanaged[Cdecl]<uint> ConnectedCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ActionBinding { public int Kind; public uint Code; public float Scale, Deadzone; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct InputActionsV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, int> Define;
+    public delegate* unmanaged[Cdecl]<byte*, int> Find;
+    public delegate* unmanaged[Cdecl]<int, ActionBinding*, Status> Bind;
+    public delegate* unmanaged[Cdecl]<int, void> UnbindAll;
+    public delegate* unmanaged[Cdecl]<void> Clear;
+    public delegate* unmanaged[Cdecl]<Status> LoadDefault;
+    public delegate* unmanaged[Cdecl]<InputStateV1*, InputGamepadV1*, uint, void> Update;
+    public delegate* unmanaged[Cdecl]<int, float> Value;
+    public delegate* unmanaged[Cdecl]<int, byte> Down;
+    public delegate* unmanaged[Cdecl]<int, byte> Pressed;
+    public delegate* unmanaged[Cdecl]<int, byte> Released;
+    public delegate* unmanaged[Cdecl]<uint> Count;
+    public delegate* unmanaged[Cdecl]<int, byte*> Name;
+}

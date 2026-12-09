@@ -2197,6 +2197,105 @@ impl Event {
         Event { window, time: 0.0, synthetic: true, kind }
     }
 
+    /// Rohes C-Ereignis; ein Text darin zeigt in `keep` und gilt, solange `keep` lebt.
+    fn to_raw(&self, keep: &mut Option<CString>) -> Result<sys::nhal_input_event, Error> {
+        let mut cstr = |s: &str| -> Result<*const c_char, Error> {
+            *keep = Some(c_path(s)?);
+            Ok(keep.as_ref().unwrap().as_ptr())
+        };
+        let mut raw: sys::nhal_input_event = unsafe { std::mem::zeroed() };
+        raw.window = self.window;
+        raw.time = self.time;
+        raw.synthetic = self.synthetic;
+        let key = |k: &KeyEvent| sys::nhal_key_event { key: k.key.0 as c_int, mods: k.mods, repeat: k.repeat, native: k.native };
+        let mouse = |m: &MouseEvent| sys::nhal_mouse_event {
+            x: m.x,
+            y: m.y,
+            dx: m.dx,
+            dy: m.dy,
+            button: m.button.to_raw(),
+            buttons: m.buttons,
+            clicks: m.clicks,
+            mods: m.mods,
+        };
+        let (t, data) = match &self.kind {
+            EventKind::Quit => (sys::NHAL_EVENT_QUIT, None),
+            EventKind::WindowClose => (sys::NHAL_EVENT_WINDOW_CLOSE, None),
+            EventKind::Resize(s) => (
+                sys::NHAL_EVENT_WINDOW_RESIZE,
+                Some(sys::nhal_input_event_data {
+                    resize: sys::nhal_resize_event {
+                        width: s.width,
+                        height: s.height,
+                        pixel_width: s.pixel_width,
+                        pixel_height: s.pixel_height,
+                        scale: s.scale,
+                    },
+                }),
+            ),
+            EventKind::Focus => (sys::NHAL_EVENT_WINDOW_FOCUS, None),
+            EventKind::Blur => (sys::NHAL_EVENT_WINDOW_BLUR, None),
+            EventKind::KeyDown(k) => (sys::NHAL_EVENT_KEY_DOWN, Some(sys::nhal_input_event_data { key: key(k) })),
+            EventKind::KeyUp(k) => (sys::NHAL_EVENT_KEY_UP, Some(sys::nhal_input_event_data { key: key(k) })),
+            EventKind::TextInput(s) => (
+                sys::NHAL_EVENT_TEXT_INPUT,
+                Some(sys::nhal_input_event_data { text: sys::nhal_text_event { text: cstr(s)?, cursor: -1, selection_length: 0 } }),
+            ),
+            EventKind::TextEditing { text, cursor, selection_length } => (
+                sys::NHAL_EVENT_TEXT_EDITING,
+                Some(sys::nhal_input_event_data {
+                    text: sys::nhal_text_event { text: cstr(text)?, cursor: *cursor, selection_length: *selection_length },
+                }),
+            ),
+            EventKind::MouseMove(m) => (sys::NHAL_EVENT_MOUSE_MOVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseDown(m) => (sys::NHAL_EVENT_MOUSE_DOWN, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseUp(m) => (sys::NHAL_EVENT_MOUSE_UP, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseWheel(w) => (
+                sys::NHAL_EVENT_MOUSE_WHEEL,
+                Some(sys::nhal_input_event_data {
+                    wheel: sys::nhal_wheel_event { dx: w.dx, dy: w.dy, precise: w.precise, mods: w.mods, x: w.x, y: w.y },
+                }),
+            ),
+            EventKind::MouseEnter(m) => (sys::NHAL_EVENT_MOUSE_ENTER, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::MouseLeave(m) => (sys::NHAL_EVENT_MOUSE_LEAVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
+            EventKind::FileDrop { path, x, y, index, count } => (
+                sys::NHAL_EVENT_FILE_DROP,
+                Some(sys::nhal_input_event_data {
+                    drop: sys::nhal_drop_event { path: cstr(path)?, x: *x, y: *y, index: *index, count: *count },
+                }),
+            ),
+            EventKind::Touch(p) => (
+                sys::NHAL_EVENT_TOUCH,
+                Some(sys::nhal_input_event_data {
+                    touch: sys::nhal_touch_event { id: p.id, phase: p.phase.to_raw(), x: p.x, y: p.y, pressure: p.pressure },
+                }),
+            ),
+            EventKind::Pen(p) => (
+                sys::NHAL_EVENT_PEN,
+                Some(sys::nhal_input_event_data {
+                    pen: sys::nhal_pen_event {
+                        id: p.id,
+                        phase: p.phase.to_raw(),
+                        x: p.x,
+                        y: p.y,
+                        pressure: p.pressure,
+                        tilt_x: p.tilt_x,
+                        tilt_y: p.tilt_y,
+                        eraser: p.eraser,
+                        contact: p.contact,
+                        buttons: p.buttons,
+                    },
+                }),
+            ),
+            EventKind::Other(t) => (*t as c_int, None),
+        };
+        raw.type_ = t;
+        if let Some(d) = data {
+            raw.data = d;
+        }
+        Ok(raw)
+    }
+
     fn from_raw(e: &sys::nhal_input_event) -> Event {
         let d = &e.data;
         let key = |k: &sys::nhal_key_event| KeyEvent { key: Key(k.key as u32), mods: k.mods, repeat: k.repeat, native: k.native };
@@ -2317,104 +2416,9 @@ impl<'a> Windows<'a> {
     }
     /// Fertiges Ereignis einreihen (für Tests und Replays); `synthetic` setzt NHAL selbst.
     pub fn push_event(&self, event: &Event) -> Result<(), Error> {
-        let mut keep: Option<CString> = None;
-        let mut cstr = |s: &str| -> Result<*const c_char, Error> {
-            keep = Some(c_path(s)?);
-            Ok(keep.as_ref().unwrap().as_ptr())
-        };
-        let mut raw: sys::nhal_input_event = unsafe { std::mem::zeroed() };
-        raw.window = event.window;
-        raw.time = event.time;
-        raw.synthetic = true;
-        let key = |k: &KeyEvent| sys::nhal_key_event { key: k.key.0 as c_int, mods: k.mods, repeat: k.repeat, native: k.native };
-        let mouse = |m: &MouseEvent| sys::nhal_mouse_event {
-            x: m.x,
-            y: m.y,
-            dx: m.dx,
-            dy: m.dy,
-            button: m.button.to_raw(),
-            buttons: m.buttons,
-            clicks: m.clicks,
-            mods: m.mods,
-        };
-        let (t, data) = match &event.kind {
-            EventKind::Quit => (sys::NHAL_EVENT_QUIT, None),
-            EventKind::WindowClose => (sys::NHAL_EVENT_WINDOW_CLOSE, None),
-            EventKind::Resize(s) => (
-                sys::NHAL_EVENT_WINDOW_RESIZE,
-                Some(sys::nhal_input_event_data {
-                    resize: sys::nhal_resize_event {
-                        width: s.width,
-                        height: s.height,
-                        pixel_width: s.pixel_width,
-                        pixel_height: s.pixel_height,
-                        scale: s.scale,
-                    },
-                }),
-            ),
-            EventKind::Focus => (sys::NHAL_EVENT_WINDOW_FOCUS, None),
-            EventKind::Blur => (sys::NHAL_EVENT_WINDOW_BLUR, None),
-            EventKind::KeyDown(k) => (sys::NHAL_EVENT_KEY_DOWN, Some(sys::nhal_input_event_data { key: key(k) })),
-            EventKind::KeyUp(k) => (sys::NHAL_EVENT_KEY_UP, Some(sys::nhal_input_event_data { key: key(k) })),
-            EventKind::TextInput(s) => (
-                sys::NHAL_EVENT_TEXT_INPUT,
-                Some(sys::nhal_input_event_data { text: sys::nhal_text_event { text: cstr(s)?, cursor: -1, selection_length: 0 } }),
-            ),
-            EventKind::TextEditing { text, cursor, selection_length } => (
-                sys::NHAL_EVENT_TEXT_EDITING,
-                Some(sys::nhal_input_event_data {
-                    text: sys::nhal_text_event { text: cstr(text)?, cursor: *cursor, selection_length: *selection_length },
-                }),
-            ),
-            EventKind::MouseMove(m) => (sys::NHAL_EVENT_MOUSE_MOVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
-            EventKind::MouseDown(m) => (sys::NHAL_EVENT_MOUSE_DOWN, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
-            EventKind::MouseUp(m) => (sys::NHAL_EVENT_MOUSE_UP, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
-            EventKind::MouseWheel(w) => (
-                sys::NHAL_EVENT_MOUSE_WHEEL,
-                Some(sys::nhal_input_event_data {
-                    wheel: sys::nhal_wheel_event { dx: w.dx, dy: w.dy, precise: w.precise, mods: w.mods, x: w.x, y: w.y },
-                }),
-            ),
-            EventKind::MouseEnter(m) => (sys::NHAL_EVENT_MOUSE_ENTER, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
-            EventKind::MouseLeave(m) => (sys::NHAL_EVENT_MOUSE_LEAVE, Some(sys::nhal_input_event_data { mouse: mouse(m) })),
-            EventKind::FileDrop { path, x, y, index, count } => (
-                sys::NHAL_EVENT_FILE_DROP,
-                Some(sys::nhal_input_event_data {
-                    drop: sys::nhal_drop_event { path: cstr(path)?, x: *x, y: *y, index: *index, count: *count },
-                }),
-            ),
-            EventKind::Touch(p) => (
-                sys::NHAL_EVENT_TOUCH,
-                Some(sys::nhal_input_event_data {
-                    touch: sys::nhal_touch_event { id: p.id, phase: p.phase.to_raw(), x: p.x, y: p.y, pressure: p.pressure },
-                }),
-            ),
-            EventKind::Pen(p) => (
-                sys::NHAL_EVENT_PEN,
-                Some(sys::nhal_input_event_data {
-                    pen: sys::nhal_pen_event {
-                        id: p.id,
-                        phase: p.phase.to_raw(),
-                        x: p.x,
-                        y: p.y,
-                        pressure: p.pressure,
-                        tilt_x: p.tilt_x,
-                        tilt_y: p.tilt_y,
-                        eraser: p.eraser,
-                        contact: p.contact,
-                        buttons: p.buttons,
-                    },
-                }),
-            ),
-            EventKind::Other(t) => (*t as c_int, None),
-        };
-        raw.type_ = t;
-        if let Some(d) = data {
-            raw.data = d;
-        }
-        let s = unsafe { (self.table.push_event)(&raw) };
-        drop(keep); /* NHAL hat den Text beim Einreihen kopiert */
-        check(s)
+        let mut keep = None;
+        let raw = event.to_raw(&mut keep)?;
+        check(unsafe { (self.table.push_event)(&raw) }) /* NHAL kopiert den Text beim Einreihen */
     }
     /// Ruft `frame` pro Bild auf, bis es false liefert (nativ kehrt run danach zurück).
     /// Im Web kehrt run sofort zurück; dort ist diese Hülle nicht nutzbar.
@@ -2480,5 +2484,294 @@ impl Context {
     /// Fenster und Ereignisse aus window.basic, falls aktiv.
     pub fn windows(&self) -> Option<Windows<'_>> {
         self.table::<WindowBasic>().map(|t| Windows { table: t })
+    }
+}
+
+/* ── input.state, input.gamepad, input.actions ──────────────────────────── */
+
+pub struct InputState;
+impl Feature for InputState {
+    const NAME: &'static str = "input.state";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_input_state_v1;
+}
+pub struct InputGamepad;
+impl Feature for InputGamepad {
+    const NAME: &'static str = "input.gamepad";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_input_gamepad_v1;
+}
+pub struct InputActions;
+impl Feature for InputActions {
+    const NAME: &'static str = "input.actions";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_input_actions_v1;
+}
+
+/// Aufgesetzter Finger.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchPoint {
+    pub id: u64,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+/// Zustand von Tastatur, Maus und Touch mit Flanken pro Frame.
+#[derive(Clone, Copy)]
+pub struct Input<'a> {
+    table: &'a sys::nhal_input_state_v1,
+}
+
+impl Input<'_> {
+    pub fn begin_frame(&self) {
+        unsafe { (self.table.begin_frame)() }
+    }
+    pub fn feed(&self, event: &Event) -> Result<(), Error> {
+        let mut keep = None;
+        let raw = event.to_raw(&mut keep)?;
+        unsafe { (self.table.feed)(&raw) };
+        Ok(())
+    }
+    /// Alles los, ohne Flanken.
+    pub fn reset(&self) {
+        unsafe { (self.table.reset)() }
+    }
+    /// Nur Ereignisse dieses Fensters; 0 = alle.
+    pub fn filter_window(&self, window: u32) {
+        unsafe { (self.table.filter_window)(window) }
+    }
+    pub fn key_down(&self, key: Key) -> bool {
+        unsafe { (self.table.key_down)(key.0 as c_int) }
+    }
+    pub fn key_pressed(&self, key: Key) -> bool {
+        unsafe { (self.table.key_pressed)(key.0 as c_int) }
+    }
+    pub fn key_released(&self, key: Key) -> bool {
+        unsafe { (self.table.key_released)(key.0 as c_int) }
+    }
+    pub fn mods(&self) -> u32 {
+        unsafe { (self.table.mods)() }
+    }
+    pub fn mouse_down(&self, button: MouseButton) -> bool {
+        unsafe { (self.table.mouse_down)(button.to_raw()) }
+    }
+    pub fn mouse_pressed(&self, button: MouseButton) -> bool {
+        unsafe { (self.table.mouse_pressed)(button.to_raw()) }
+    }
+    pub fn mouse_released(&self, button: MouseButton) -> bool {
+        unsafe { (self.table.mouse_released)(button.to_raw()) }
+    }
+    /// clicks des letzten Drückens im Frame, sonst 0.
+    pub fn mouse_clicks(&self, button: MouseButton) -> u32 {
+        unsafe { (self.table.mouse_clicks)(button.to_raw()) }
+    }
+    fn pair(f: unsafe extern "C" fn(*mut f32, *mut f32)) -> (f32, f32) {
+        let (mut a, mut b) = (0f32, 0f32);
+        unsafe { f(&mut a, &mut b) };
+        (a, b)
+    }
+    pub fn mouse_position(&self) -> (f32, f32) {
+        Self::pair(self.table.mouse_position)
+    }
+    /// Summe der Bewegungen im Frame.
+    pub fn mouse_delta(&self) -> (f32, f32) {
+        Self::pair(self.table.mouse_delta)
+    }
+    /// Summe der Raddrehung im Frame.
+    pub fn wheel(&self) -> (f32, f32) {
+        Self::pair(self.table.wheel)
+    }
+    pub fn mouse_inside(&self) -> bool {
+        unsafe { (self.table.mouse_inside)() }
+    }
+    /// Text des Frames (UTF-8).
+    pub fn text(&self) -> String {
+        let p = unsafe { (self.table.text)() };
+        if p.is_null() { String::new() } else { text(p) }
+    }
+    pub fn touches(&self) -> Vec<TouchPoint> {
+        let n = unsafe { (self.table.touch_count)() };
+        (0..n)
+            .filter_map(|i| {
+                let mut t = sys::nhal_touch_point::default();
+                unsafe { (self.table.touch_at)(i, &mut t) }.then_some(TouchPoint { id: t.id, x: t.x, y: t.y, pressure: t.pressure })
+            })
+            .collect()
+    }
+}
+
+/// Knöpfe (Bits wie NHAL_GAMEPAD_*), Positionen wie beim Standard-Gamepad.
+pub mod gamepad_buttons {
+    pub const SOUTH: u32 = 1 << 0;
+    pub const EAST: u32 = 1 << 1;
+    pub const WEST: u32 = 1 << 2;
+    pub const NORTH: u32 = 1 << 3;
+    pub const LEFT_SHOULDER: u32 = 1 << 4;
+    pub const RIGHT_SHOULDER: u32 = 1 << 5;
+    pub const BACK: u32 = 1 << 6;
+    pub const START: u32 = 1 << 7;
+    pub const LEFT_STICK: u32 = 1 << 8;
+    pub const RIGHT_STICK: u32 = 1 << 9;
+    pub const DPAD_UP: u32 = 1 << 10;
+    pub const DPAD_DOWN: u32 = 1 << 11;
+    pub const DPAD_LEFT: u32 = 1 << 12;
+    pub const DPAD_RIGHT: u32 = 1 << 13;
+    pub const GUIDE: u32 = 1 << 14;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamepadAxis {
+    LeftX = 0,
+    LeftY = 1,
+    RightX = 2,
+    RightY = 3,
+    LeftTrigger = 4,
+    RightTrigger = 5,
+}
+
+/// Zustand eines Gamepad-Platzes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GamepadState {
+    pub connected: bool,
+    pub standard_mapping: bool,
+    pub buttons: u32,
+    pub axes: [f32; 6],
+    pub name: String,
+}
+
+/// Gamepads aus input.gamepad (bis zu 8 Plätze).
+#[derive(Clone, Copy)]
+pub struct Gamepads<'a> {
+    table: &'a sys::nhal_input_gamepad_v1,
+}
+
+impl Gamepads<'_> {
+    pub fn poll(&self) {
+        unsafe { (self.table.poll)() }
+    }
+    /// None bei ungültigem Platz; sonst gefüllt, auch wenn nichts verbunden ist.
+    pub fn state(&self, slot: u32) -> Option<GamepadState> {
+        let mut s = sys::nhal_gamepad_state { connected: false, standard_mapping: false, buttons: 0, axes: [0.0; 6], name: [0; 64] };
+        if !unsafe { (self.table.state)(slot, &mut s) } {
+            return None;
+        }
+        s.name[63] = 0;
+        Some(GamepadState {
+            connected: s.connected,
+            standard_mapping: s.standard_mapping,
+            buttons: s.buttons,
+            axes: s.axes,
+            name: text(s.name.as_ptr()),
+        })
+    }
+    pub fn connected_count(&self) -> u32 {
+        unsafe { (self.table.connected_count)() }
+    }
+}
+
+/// Woran eine Aktion hängt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Binding {
+    Key(Key),
+    MouseButton(MouseButton),
+    MouseWheelX,
+    MouseWheelY,
+    /// Ein Bit aus `gamepad_buttons`.
+    GamepadButton(u32),
+    GamepadAxis(GamepadAxis),
+}
+
+/// Aktion aus input.actions (ID aus define/find).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Action(pub i32);
+
+/// Aktionen statt Tasten ("jump" statt Leertaste).
+#[derive(Clone, Copy)]
+pub struct Actions<'a> {
+    table: &'a sys::nhal_input_actions_v1,
+}
+
+impl Actions<'_> {
+    /// Gleicher Name → dieselbe Aktion; `InvalidArgument` bei leerem/zu langem Namen oder voller Tabelle.
+    pub fn define(&self, name: &str) -> Result<Action, Error> {
+        let n = c_path(name)?;
+        match unsafe { (self.table.define)(n.as_ptr()) } {
+            -1 => Err(Error {
+                code: Code::InvalidArgument,
+                feature: Some(InputActions::NAME.to_string()),
+                reason: "Name leer oder zu lang, oder Tabelle voll".to_string(),
+            }),
+            id => Ok(Action(id)),
+        }
+    }
+    pub fn find(&self, name: &str) -> Option<Action> {
+        let n = c_path(name).ok()?;
+        match unsafe { (self.table.find)(n.as_ptr()) } {
+            -1 => None,
+            id => Some(Action(id)),
+        }
+    }
+    /// scale 0 gilt als 1; deadzone nur für Achsen (0..1).
+    pub fn bind(&self, action: Action, binding: Binding, scale: f32, deadzone: f32) -> Result<(), Error> {
+        let (kind, code) = match binding {
+            Binding::Key(k) => (1, k.0),
+            Binding::MouseButton(b) => (2, b.to_raw() as u32),
+            Binding::MouseWheelX => (3, 0),
+            Binding::MouseWheelY => (4, 0),
+            Binding::GamepadButton(b) => (5, b),
+            Binding::GamepadAxis(a) => (6, a as u32),
+        };
+        let b = sys::nhal_action_binding { kind, code, scale, deadzone };
+        check(unsafe { (self.table.bind)(action.0, &b) })
+    }
+    pub fn unbind_all(&self, action: Action) {
+        unsafe { (self.table.unbind_all)(action.0) }
+    }
+    pub fn clear(&self) {
+        unsafe { (self.table.clear)() }
+    }
+    /// move_x, move_y, look_x, look_y, jump, confirm, cancel, pause … (ersetzt alle Aktionen).
+    pub fn load_default(&self) -> Result<(), Error> {
+        check(unsafe { (self.table.load_default)() })
+    }
+    /// Pro Frame nach input.state; ohne Gamepad `None`.
+    pub fn update(&self, input: &Input<'_>, gamepads: Option<&Gamepads<'_>>, slot: u32) {
+        let g = gamepads.map_or(std::ptr::null(), |g| g.table as *const _);
+        unsafe { (self.table.update)(input.table, g, slot) }
+    }
+    pub fn value(&self, action: Action) -> f32 {
+        unsafe { (self.table.value)(action.0) }
+    }
+    pub fn down(&self, action: Action) -> bool {
+        unsafe { (self.table.down)(action.0) }
+    }
+    pub fn pressed(&self, action: Action) -> bool {
+        unsafe { (self.table.pressed)(action.0) }
+    }
+    pub fn released(&self, action: Action) -> bool {
+        unsafe { (self.table.released)(action.0) }
+    }
+    pub fn count(&self) -> u32 {
+        unsafe { (self.table.count)() }
+    }
+    pub fn name(&self, action: Action) -> Option<String> {
+        let p = unsafe { (self.table.name)(action.0) };
+        if p.is_null() { None } else { Some(text(p)) }
+    }
+}
+
+impl Context {
+    /// Eingabezustand aus input.state, falls aktiv.
+    pub fn input(&self) -> Option<Input<'_>> {
+        self.table::<InputState>().map(|t| Input { table: t })
+    }
+    /// Gamepads aus input.gamepad, falls aktiv.
+    pub fn gamepads(&self) -> Option<Gamepads<'_>> {
+        self.table::<InputGamepad>().map(|t| Gamepads { table: t })
+    }
+    /// Aktionen aus input.actions, falls aktiv.
+    pub fn actions(&self) -> Option<Actions<'_>> {
+        self.table::<InputActions>().map(|t| Actions { table: t })
     }
 }

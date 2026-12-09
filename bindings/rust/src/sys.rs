@@ -748,3 +748,84 @@ pub struct nhal_window_basic_v1 {
 }
 
 const _: () = assert!(std::mem::size_of::<nhal_input_event>() == 64);
+
+/* input.state, input.gamepad, input.actions v1 */
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct nhal_touch_point {
+    pub id: u64,
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+#[repr(C)]
+pub struct nhal_input_state_v1 {
+    pub struct_size: u32,
+    pub begin_frame: unsafe extern "C" fn(),
+    pub feed: unsafe extern "C" fn(*const nhal_input_event),
+    pub reset: unsafe extern "C" fn(),
+    pub filter_window: unsafe extern "C" fn(u32),
+    pub key_down: unsafe extern "C" fn(c_int) -> bool,
+    pub key_pressed: unsafe extern "C" fn(c_int) -> bool,
+    pub key_released: unsafe extern "C" fn(c_int) -> bool,
+    pub mods: unsafe extern "C" fn() -> u32,
+    pub mouse_down: unsafe extern "C" fn(c_int) -> bool,
+    pub mouse_pressed: unsafe extern "C" fn(c_int) -> bool,
+    pub mouse_released: unsafe extern "C" fn(c_int) -> bool,
+    pub mouse_clicks: unsafe extern "C" fn(c_int) -> u32,
+    pub mouse_position: unsafe extern "C" fn(*mut f32, *mut f32),
+    pub mouse_delta: unsafe extern "C" fn(*mut f32, *mut f32),
+    pub wheel: unsafe extern "C" fn(*mut f32, *mut f32),
+    pub mouse_inside: unsafe extern "C" fn() -> bool,
+    pub text: unsafe extern "C" fn() -> *const c_char,
+    pub touch_count: unsafe extern "C" fn() -> u32,
+    pub touch_at: unsafe extern "C" fn(u32, *mut nhal_touch_point) -> bool,
+}
+
+pub const NHAL_GAMEPAD_AXIS_COUNT: usize = 6;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_gamepad_state {
+    pub connected: bool,
+    pub standard_mapping: bool,
+    pub buttons: u32,
+    pub axes: [f32; NHAL_GAMEPAD_AXIS_COUNT],
+    pub name: [c_char; 64],
+}
+
+#[repr(C)]
+pub struct nhal_input_gamepad_v1 {
+    pub struct_size: u32,
+    pub poll: unsafe extern "C" fn(),
+    pub state: unsafe extern "C" fn(u32, *mut nhal_gamepad_state) -> bool,
+    pub connected_count: unsafe extern "C" fn() -> u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_action_binding {
+    pub kind: c_int,
+    pub code: u32,
+    pub scale: f32,
+    pub deadzone: f32,
+}
+
+#[repr(C)]
+pub struct nhal_input_actions_v1 {
+    pub struct_size: u32,
+    pub define: unsafe extern "C" fn(*const c_char) -> i32,
+    pub find: unsafe extern "C" fn(*const c_char) -> i32,
+    pub bind: unsafe extern "C" fn(i32, *const nhal_action_binding) -> nhal_status,
+    pub unbind_all: unsafe extern "C" fn(i32),
+    pub clear: unsafe extern "C" fn(),
+    pub load_default: unsafe extern "C" fn() -> nhal_status,
+    pub update: unsafe extern "C" fn(*const nhal_input_state_v1, *const nhal_input_gamepad_v1, u32),
+    pub value: unsafe extern "C" fn(i32) -> f32,
+    pub down: unsafe extern "C" fn(i32) -> bool,
+    pub pressed: unsafe extern "C" fn(i32) -> bool,
+    pub released: unsafe extern "C" fn(i32) -> bool,
+    pub count: unsafe extern "C" fn() -> u32,
+    pub name: unsafe extern "C" fn(i32) -> *const c_char,
+}

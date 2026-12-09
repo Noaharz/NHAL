@@ -3,11 +3,18 @@
 
 use nhal::{
     mods, window_flags, Code, Context, Event, EventKind, Key, KeyEvent, MouseButton, MouseEvent, PenEvent, PointerPhase,
-    Request, WindowBasic,
+    Request, WindowBasic, InputState, InputGamepad, InputActions, Binding, WheelEvent,
 };
 
 fn main() {
-    let ctx = Context::new(&[Request::optional::<WindowBasic>()]).expect("nhal_init");
+    let ctx = Context::new(&[
+        Request::optional::<WindowBasic>(),
+        Request::optional::<InputState>(),
+        Request::optional::<InputGamepad>(),
+        Request::optional::<InputActions>(),
+    ])
+    .expect("nhal_init");
+    input(&ctx);
     let Some(w) = ctx.windows() else {
         println!("window: window.basic nicht aktiv");
         return;
@@ -104,4 +111,58 @@ fn main() {
     assert_eq!(frames, 3);
     drop(win);
     println!("window: Fenster, Größe, Titel, inject_key, set_size mit RESIZE, run (3 Bilder)");
+}
+
+/// input.state, input.actions und input.gamepad mit selbst gebauten Ereignissen.
+fn input(ctx: &Context) {
+    let Some(st) = ctx.input() else {
+        println!("input: input.state nicht aktiv");
+        return;
+    };
+    let key = |k: Key| EventKind::KeyDown(KeyEvent { key: k, mods: 0, repeat: false, native: 0 });
+    let click = MouseEvent { x: 10.0, y: 20.0, dx: 0.0, dy: 0.0, button: MouseButton::Left, buttons: 1, clicks: 2, mods: 0 };
+    st.begin_frame();
+    for k in [
+        key(Key::SPACE),
+        EventKind::MouseDown(click),
+        EventKind::TextInput("hi".into()),
+        EventKind::MouseWheel(WheelEvent { dx: 0.0, dy: 1.5, precise: false, mods: 0, x: 10.0, y: 20.0 }),
+    ] {
+        st.feed(&Event::new(1, k)).unwrap();
+    }
+    assert!(st.key_pressed(Key::SPACE) && st.key_down(Key::SPACE) && !st.key_down(Key::A));
+    assert!(st.mouse_pressed(MouseButton::Left) && st.mouse_clicks(MouseButton::Left) == 2);
+    assert_eq!((st.mouse_position(), st.wheel(), st.text()), ((10.0, 20.0), (0.0, 1.5), "hi".to_string()));
+    st.begin_frame();
+    assert!(st.key_down(Key::SPACE) && !st.key_pressed(Key::SPACE) && st.text().is_empty()); /* Flanken nur einen Frame */
+    st.feed(&Event::new(1, EventKind::KeyUp(KeyEvent { key: Key::SPACE, mods: 0, repeat: false, native: 0 }))).unwrap();
+    assert!(st.key_released(Key::SPACE) && !st.key_down(Key::SPACE));
+    st.reset();
+    println!("input.state: Tasten, Maus mit Doppelklick, Rad, Text, Flanken über zwei Frames");
+
+    let pads = ctx.gamepads();
+    if let Some(g) = &pads {
+        g.poll();
+        assert!(g.state(0).is_some() && g.state(99).is_none());
+        println!("input.gamepad: {} verbunden, Plätze geprüft", g.connected_count());
+    }
+    let Some(act) = ctx.actions() else { return };
+    act.load_default().unwrap();
+    let jump = act.find("jump").unwrap();
+    let move_x = act.find("move_x").unwrap();
+    assert!(act.find("gibt-es-nicht").is_none());
+    let boost = act.define("boost").unwrap();
+    assert_eq!(act.define("boost").unwrap(), boost);
+    act.bind(boost, Binding::Key(Key::B), 0.5, 0.0).unwrap();
+    act.bind(boost, Binding::MouseWheelY, 1.0, 0.0).unwrap();
+    assert_eq!(act.name(boost).as_deref(), Some("boost"));
+    st.begin_frame();
+    st.feed(&Event::new(1, key(Key::SPACE))).unwrap();
+    st.feed(&Event::new(1, key(Key::D))).unwrap();
+    st.feed(&Event::new(1, key(Key::B))).unwrap();
+    act.update(&st, pads.as_ref(), 0);
+    assert!(act.pressed(jump) && act.down(jump));
+    assert_eq!((act.value(move_x), act.value(boost)), (1.0, 0.5));
+    assert!(act.down(boost) && act.count() >= 9);
+    println!("input.actions: Standardbelegung, eigene Aktion mit Taste und Rad, Werte und Flanken");
 }
