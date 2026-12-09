@@ -2340,7 +2340,15 @@ public sealed unsafe class Mixer : IDisposable
 public enum ShaderLanguage { Msl = 1, Wgsl = 2, Glsl = 3, Hlsl = 4 }
 
 public sealed record GpuInfo(string Backend, string DeviceName, ShaderLanguage ShaderLanguage, bool UnifiedMemory,
-                             bool BlockingWait, ulong MaxBufferSize);
+                             bool BlockingWait, ulong MaxBufferSize)
+{
+    public bool PersistentMapping { get; init; }
+    public bool TimestampQueries { get; init; }
+    public bool IndirectFirstInstance { get; init; }
+    /// <summary>Nanosekunden pro Zeitstempel-Tick.</summary>
+    public double TimestampPeriod { get; init; }
+    public uint MaxTextureSize { get; init; }
+}
 
 /// <summary>Quelltexte eines Shader-Moduls; das Backend nimmt seine Sprache.</summary>
 public sealed record ShaderSource
@@ -2358,9 +2366,17 @@ public sealed record ShaderSource
 public enum BufferUsage : uint
 {
     None = 0, Vertex = 1 << 0, Index = 1 << 1, Uniform = 1 << 2, Storage = 1 << 3, CopySrc = 1 << 4, CopyDst = 1 << 5,
+    /// <summary>nur mit GpuInfo.PersistentMapping</summary>
+    HostVisible = 1 << 6, Indirect = 1 << 7, QueryResolve = 1 << 8,
 }
 
-public enum BindingKind { UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3, SampledTexture = 4, Sampler = 6 }
+public enum BindingKind
+{
+    UniformBuffer = 1, StorageBuffer = 2, ReadStorageBuffer = 3, SampledTexture = 4, StorageTexture = 5, Sampler = 6,
+    DepthTexture = 8, ComparisonSampler = 9,
+    /// <summary>SampledTexture als 2D-Array bzw. Cubemap.</summary>
+    SampledTextureArray = 104, SampledTextureCube = 204,
+}
 
 /// <summary>GPU-Gerät (Compute-Weg). Nur aus einem Thread.</summary>
 public sealed unsafe class Gpu
@@ -2421,7 +2437,7 @@ public sealed unsafe class Gpu
         var gl = Groups3(d.Groups);
         var bs = d.Bindings ?? Array.Empty<(uint, BindingKind)>();
         var b = new N.GfxBindingDesc[bs.Length];
-        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bs[i].Item1, Kind = (int)bs[i].Item2, Stages = 3 };
+        for (int i = 0; i < b.Length; ++i) b[i] = Bind(bs[i].Item1, bs[i].Item2, 3);
         nint pl = 0;
         fixed (byte* ve = Encoding.UTF8.GetBytes(d.VertexEntry + "\0")) fixed (byte* fe = Encoding.UTF8.GetBytes(d.FragmentEntry + "\0"))
         fixed (N.GfxVertexBufferLayout* lp = layouts) fixed (N.GfxBindingDesc* bp = b)
@@ -2430,18 +2446,33 @@ public sealed unsafe class Gpu
             {
                 Shader = shader.Raw, VertexEntry = ve, FragmentEntry = fe,
                 VertexBufferCount = (uint)layouts.Length, VertexBuffers = lp, BindingCount = (uint)b.Length, Bindings = bp,
-                ConstantsSize = d.ConstantsSize, ColorCount = 1,
+                ConstantsSize = d.ConstantsSize, ColorCount = (uint)Math.Max(1, d.Colors?.Length ?? 0),
                 Group0 = gl[0]?.Raw ?? 0, Group1 = gl[1]?.Raw ?? 0, Group2 = gl[2]?.Raw ?? 0,
                 Color0 = new N.GfxColorTarget { Format = (int)d.ColorFormat, Blend = (int)d.Blend },
+                DepthCompare = (int)d.DepthCompare, FrontFace = d.FrontFaceCw ? 1 : 0,
+                StencilTest = d.Stencil is null ? (byte)0 : (byte)1,
+                StencilFront = Face(d.Stencil?.Front), StencilBack = Face(d.Stencil?.Back),
+                StencilReadMask = d.Stencil?.ReadMask ?? 0, StencilWriteMask = d.Stencil?.WriteMask ?? 0,
+                DepthBias = d.DepthBias, DepthBiasSlope = d.DepthBiasSlope, DepthBiasClamp = d.DepthBiasClamp,
                 DepthFormat = d.DepthFormat is { } df ? (int)df : 0,
                 DepthTest = d.DepthFormat is null ? (byte)0 : (byte)1,
                 DepthWrite = d.DepthFormat is not null && d.DepthWrite ? (byte)1 : (byte)0,
                 Topology = (int)d.Topology, Cull = (int)d.Cull, SampleCount = d.SampleCount,
             };
+            if (d.Colors is { Length: > 4 }) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 4 Farbziele");
+            if (d.Colors is not null)
+            {
+                var cs = new Span<N.GfxColorTarget>(&r.Color0, 4);
+                for (int i = 0; i < d.Colors.Length; ++i) cs[i] = new N.GfxColorTarget { Format = (int)d.Colors[i].Format, Blend = (int)d.Colors[i].Blend, WriteMask = d.Colors[i].WriteMask };
+            }
             NhalException.Check(T->RenderPipelineCreate(&r, &pl));
         }
         return new GpuPipeline(this, pl, gl);
     }
+
+    static N.GfxStencilFace Face(StencilFace? f) => f is { } x
+        ? new N.GfxStencilFace { Compare = (int)x.Compare, FailOp = (int)x.FailOp, DepthFailOp = (int)x.DepthFailOp, PassOp = (int)x.PassOp }
+        : default;
 
     /// <summary>gfx2d.batch für dieses Gerät (muss bereit sein); null, wenn das Feature nicht aktiv ist.</summary>
     public Batch2d? CreateBatch2d(Format colorFormat = Format.Rgba8Unorm, uint sampleCount = 1, bool linear = false,
@@ -2497,7 +2528,11 @@ public sealed unsafe class Gpu
             T->Info(&i);
             i.DeviceName[127] = 0;
             return new GpuInfo(Marshal.PtrToStringUTF8((nint)i.Backend) ?? "", Marshal.PtrToStringUTF8((nint)i.DeviceName) ?? "",
-                               (ShaderLanguage)i.ShaderLanguage, i.UnifiedMemory != 0, i.BlockingWait != 0, i.MaxBufferSize);
+                               (ShaderLanguage)i.ShaderLanguage, i.UnifiedMemory != 0, i.BlockingWait != 0, i.MaxBufferSize)
+            {
+                PersistentMapping = i.PersistentMapping != 0, TimestampQueries = i.TimestampQueries != 0,
+                IndirectFirstInstance = i.IndirectFirstInstance != 0, TimestampPeriod = i.TimestampPeriod, MaxTextureSize = i.MaxTextureSize,
+            };
         }
     }
 
@@ -2544,7 +2579,7 @@ public sealed unsafe class Gpu
         var gl = Groups3(groups);
         _ctx.EnsureAlive();
         var b = new N.GfxBindingDesc[bindings.Length];
-        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bindings[i].Slot, Kind = (int)bindings[i].Kind, Stages = 1u << 2 };
+        for (int i = 0; i < b.Length; ++i) b[i] = Bind(bindings[i].Slot, bindings[i].Kind, 1u << 2);
         nint pl = 0;
         fixed (byte* e = Encoding.UTF8.GetBytes(entry + "\0")) fixed (N.GfxBindingDesc* bp = b)
         {
@@ -2555,6 +2590,49 @@ public sealed unsafe class Gpu
         }
         return new GpuPipeline(this, pl, gl);
     }
+
+    /// <summary>Speicherformat für Bindungen der Art StorageTexture (Slot → Format).</summary>
+    public Dictionary<uint, Format> StorageTextureFormats { get; } = new();
+
+    N.GfxBindingDesc Bind(uint slot, BindingKind k, uint stages) => new()
+    {
+        Slot = slot, Kind = (int)k % 100, Stages = stages, Dimension = (int)k / 100 + ((int)k >= 100 ? 1 : 0),
+        StorageFormat = k == BindingKind.StorageTexture && StorageTextureFormats.TryGetValue(slot, out var f) ? (int)f : 0,
+    };
+
+    public GpuQuerySet CreateQuerySet(QueryKind kind, uint count)
+    {
+        _ctx.EnsureAlive();
+        var d = new N.GfxQuerySetDesc { Kind = (int)kind, Count = count };
+        nint q = 0;
+        NhalException.Check(T->QuerySetCreate(&d, &q));
+        return new GpuQuerySet(this, q);
+    }
+
+    public GpuGroupPool CreateGroupPool(uint maxGroups)
+    {
+        _ctx.EnsureAlive();
+        nint p = 0;
+        NhalException.Check(T->GroupPoolCreate(&maxGroups, &p));
+        return new GpuGroupPool(this, p);
+    }
+
+    /// <summary>Gruppe aus einem Pool; lebt bis zum nächsten Reset des Pools (kein Dispose nötig).</summary>
+    public GpuGroup CreateGroup(GpuGroupPool pool, GpuGroupLayout layout, params GroupEntry[] entries) => CreateGroupRaw(layout, entries, pool);
+
+    public GpuSampler CreateSampler(SamplerDesc d)
+    {
+        _ctx.EnsureAlive();
+        var r = new N.GfxSamplerDesc { Filter = d.Linear ? 1 : 0, Address = d.Repeat ? 1 : 0, MipFilter = (int)d.Mip,
+                                       CompareEnable = d.Compare is null ? (byte)0 : (byte)1, Compare = d.Compare is { } c ? (int)c : 0,
+                                       MaxAnisotropy = d.MaxAnisotropy };
+        nint s = 0;
+        NhalException.Check(T->SamplerCreate(&r, &s));
+        return new GpuSampler(this, s);
+    }
+
+    /// <summary>Bits für Tiefen-/Stencil-Resolve (siehe gfx/device.h); 0 = keins.</summary>
+    public uint DepthResolveSupport => T->DepthResolveSupport();
 
     static GpuGroupLayout?[] Groups3(GpuGroupLayout?[]? g)
     {
@@ -2569,7 +2647,7 @@ public sealed unsafe class Gpu
     {
         _ctx.EnsureAlive();
         var b = new N.GfxBindingDesc[bindings.Length];
-        for (int i = 0; i < b.Length; ++i) b[i] = new N.GfxBindingDesc { Slot = bindings[i].Slot, Kind = (int)bindings[i].Kind, Stages = bindings[i].Stages };
+        for (int i = 0; i < b.Length; ++i) b[i] = Bind(bindings[i].Slot, bindings[i].Kind, bindings[i].Stages);
         nint l = 0;
         fixed (N.GfxBindingDesc* bp = b)
         {
@@ -2580,7 +2658,9 @@ public sealed unsafe class Gpu
     }
 
     /// <summary>Gruppe zu einem Layout; Einträge: Puffer, Textur oder Sampler je Slot.</summary>
-    public GpuGroup CreateGroup(GpuGroupLayout layout, params GroupEntry[] entries)
+    public GpuGroup CreateGroup(GpuGroupLayout layout, params GroupEntry[] entries) => CreateGroupRaw(layout, entries, null);
+
+    GpuGroup CreateGroupRaw(GpuGroupLayout layout, GroupEntry[] entries, GpuGroupPool? pool)
     {
         _ctx.EnsureAlive();
         var e = new N.GfxGroupEntry[entries.Length];
@@ -2590,10 +2670,10 @@ public sealed unsafe class Gpu
         nint g = 0;
         fixed (N.GfxGroupEntry* ep = e)
         {
-            var d = new N.GfxGroupDesc { Layout = layout.Raw, EntryCount = (uint)e.Length, Entries = ep };
+            var d = new N.GfxGroupDesc { Layout = layout.Raw, EntryCount = (uint)e.Length, Entries = ep, Pool = pool?.Raw ?? 0 };
             NhalException.Check(T->GroupCreate(&d, &g));
         }
-        return new GpuGroup(this, g, layout, entries);
+        return new GpuGroup(this, g, layout, entries, pool);
     }
 
     public GpuFence CreateFence()
@@ -2680,6 +2760,27 @@ public sealed unsafe class GpuBuffer : IDisposable
 
     public float[] ReadFloats() => MemoryMarshal.Cast<byte, float>(Read(0, Size)).ToArray();
 
+    byte* Mapped()
+    {
+        var p = (byte*)_gpu.T->BufferMapped(Raw);
+        if (p == null) throw new NhalException(Code.Unsupported, "gfx.device", "Mapping (Usage HostVisible) fehlt");
+        return p;
+    }
+    /// <summary>Schreibt direkt in einen HostVisible-Puffer; liest die GPU gerade daraus, vorher auf ihre Seriennummer warten.</summary>
+    public void WriteMapped(ulong offset, ReadOnlySpan<byte> data)
+    {
+        var p = Mapped();
+        if (offset > Size || (ulong)data.Length > Size - offset) throw new NhalException(Code.InvalidArgument, "gfx.device", "außerhalb des Puffers");
+        data.CopyTo(new Span<byte>(p + offset, data.Length));
+    }
+    /// <summary>Liest direkt aus einem HostVisible-Puffer (nach Abschluss der schreibenden Arbeit).</summary>
+    public byte[] ReadMapped(ulong offset, int length)
+    {
+        var p = Mapped();
+        if (length < 0 || offset > Size || (ulong)length > Size - offset) throw new NhalException(Code.InvalidArgument, "gfx.device", "außerhalb des Puffers");
+        return new ReadOnlySpan<byte>(p + offset, length).ToArray();
+    }
+
     public void Dispose()
     {
         if (_b == 0) return;
@@ -2751,6 +2852,55 @@ public sealed unsafe class GpuCommands : IDisposable
         return new GpuRenderPass(_gpu, p);
     }
 
+    /// <summary>Schreibt count ulong-Werte ab first nach dst (Usage QueryResolve, Offset Vielfaches von 256).</summary>
+    public void ResolveQueries(GpuQuerySet set, uint first, uint count, GpuBuffer dst, ulong dstOffset) =>
+        _gpu.T->CommandsResolveQueries(Raw, set.Raw, first, count, dst.Raw, dstOffset);
+
+    /// <summary>Compute-Pass mit Zeitstempeln und/oder manuellen Barrieren.</summary>
+    public GpuComputePass BeginComputePass((GpuQuerySet Set, uint Begin, uint End)? timestamps, bool manualBarriers = false)
+    {
+        var d = new N.GfxComputePassDesc { TsSet = timestamps?.Set.Raw ?? 0, TsBegin = timestamps?.Begin ?? 0, TsEnd = timestamps?.End ?? 0,
+                                           ManualBarriers = manualBarriers ? (byte)1 : (byte)0 };
+        var p = _gpu.T->ComputePassBegin(Raw, &d);
+        if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "compute_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
+        return new GpuComputePass(_gpu, p);
+    }
+
+    /// <summary>Voller Render-Pass (MRT, Tiefe/Stencil, Occlusion, Zeitstempel).</summary>
+    public GpuRenderPass BeginRenderPass(RenderPassDesc d)
+    {
+        if (d.Colors.Length > 4) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 4 Farbziele");
+        var r = new N.GfxRenderPassDesc { ColorCount = (uint)d.Colors.Length, ClearDepth = 1 };
+        var cs = new Span<N.GfxColorAttachment>(&r.Color0, 4);
+        for (int i = 0; i < d.Colors.Length; ++i)
+        {
+            var c = d.Colors[i];
+            cs[i].Texture = c.Texture.Raw;
+            cs[i].Resolve = c.Resolve?.Raw ?? 0;
+            cs[i].Load = c.Clear is null ? 1 : 0;
+            cs[i].Store = c.Store ? 0 : 1;
+            if (c.Clear is { } k) { cs[i].ClearColor[0] = k.R; cs[i].ClearColor[1] = k.G; cs[i].ClearColor[2] = k.B; cs[i].ClearColor[3] = k.A; }
+        }
+        if (d.Depth is { } z)
+        {
+            r.Depth = z.Texture.Raw;
+            r.DepthLoad = z.Clear is null ? 1 : 0;
+            r.DepthStore = z.Store ? 0 : 1;
+            r.ClearDepth = z.Clear ?? 1;
+            r.StencilLoad = z.ClearStencil is null ? 1 : 0;
+            r.StencilStore = z.Store ? 0 : 1;
+            r.ClearStencil = z.ClearStencil ?? 0;
+            r.DepthResolve = z.Resolve?.Raw ?? 0;
+            r.DepthResolveMode = (int)z.DepthResolveMode;
+            r.StencilResolveMode = (int)z.StencilResolveMode;
+        }
+        r.Occlusion = d.Occlusion?.Raw ?? 0;
+        if (d.Timestamps is { } t) { r.TsSet = t.Set.Raw; r.TsBegin = t.Begin; r.TsEnd = t.End; }
+        var p = _gpu.T->RenderPassBegin(Raw, &r);
+        if (p == 0) throw new NhalException(Code.InvalidArgument, "gfx.device", "render_pass_begin fehlgeschlagen (Grund kommt beim Submit)");
+        return new GpuRenderPass(_gpu, p);
+    }
+
     /// <summary>Signalisiert die Fence, wenn diese Liste fertig ist (höchstens 8 je Liste).</summary>
     public void SignalFence(GpuFence f) => _gpu.T->CommandsSignalFence(Raw, f.Raw);
     /// <summary>Füllt Stufe 1.. aller Layer aus Stufe 0; Farbtextur mit Sampled | RenderTarget, keine View.</summary>
@@ -2802,6 +2952,10 @@ public sealed unsafe class GpuComputePass : IDisposable
     public void Dispatch(uint x, uint y = 1, uint z = 1) => _gpu.T->PassDispatch(Raw, x, y, z);
     /// <summary>Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.</summary>
     public void SetGroup(uint index, GpuGroup g) => _gpu.T->PassSetGroup(Raw, index, g.Raw);
+    /// <summary>Argumente {x, y, z} als uint ab offset (Usage Indirect).</summary>
+    public void DispatchIndirect(GpuBuffer args, ulong offset = 0) => _gpu.T->PassDispatchIndirect(Raw, args.Raw, offset);
+    /// <summary>Nur mit manualBarriers: Schreibzugriffe davor sind danach sichtbar.</summary>
+    public void Barrier() => _gpu.T->PassBarrier(Raw);
     public void Dispose() { if (_p != 0) _gpu.T->PassEnd(_p); _p = 0; }
 }
 
@@ -2989,6 +3143,14 @@ public sealed unsafe class GpuRenderPass : IDisposable
     public void SetBuffer(uint slot, GpuBuffer b, ulong offset = 0, ulong size = 0) => _gpu.T->PassSetBuffer(Raw, slot, b.Raw, offset, size);
     public void SetTexture(uint slot, GpuTexture t) => _gpu.T->PassSetTexture(Raw, slot, t.Raw);
     public void SetSampler(uint slot, GpuSampler s) => _gpu.T->PassSetSampler(Raw, slot, s.Raw);
+    public void SetStencilReference(uint reference) => _gpu.T->PassSetStencilReference(Raw, reference);
+    /// <summary>Argumente {vertexCount, instanceCount, firstVertex, firstInstance} als uint ab offset (Usage Indirect).</summary>
+    public void DrawIndirect(GpuBuffer args, ulong offset = 0) => _gpu.T->PassDrawIndirect(Raw, args.Raw, offset);
+    /// <summary>Argumente {indexCount, instanceCount, firstIndex, baseVertex, firstInstance} ab offset.</summary>
+    public void DrawIndexedIndirect(GpuBuffer args, ulong offset = 0) => _gpu.T->PassDrawIndexedIndirect(Raw, args.Raw, offset);
+    /// <summary>Nur im Pass mit Occlusion-Set; nicht verschachtelt.</summary>
+    public void BeginOcclusion(uint index) => _gpu.T->PassBeginOcclusion(Raw, index);
+    public void EndOcclusion() => _gpu.T->PassEndOcclusion(Raw);
     /// <summary>Gruppe 0–2; bleibt über Pipeline-Wechsel gesetzt.</summary>
     public void SetGroup(uint index, GpuGroup g) => _gpu.T->PassSetGroup(Raw, index, g.Raw);
     /// <summary>Push-Konstanten (Vielfaches von 4 Bytes, höchstens 128).</summary>
@@ -3310,6 +3472,61 @@ public sealed record RenderPipelineDesc
     public bool DepthWrite { get; init; } = true;
     /// <summary>Gruppen-Layouts für die Gruppen 0–2 (Slot-Bindungen liegen in Gruppe 0).</summary>
     public GpuGroupLayout?[]? Groups { get; init; }
+    /// <summary>Mehrere Farbziele (bis 4); null = eines aus ColorFormat und Blend.</summary>
+    public ColorTarget[]? Colors { get; init; }
+    public Compare DepthCompare { get; init; }
+    /// <summary>true = im Uhrzeigersinn ist vorne.</summary>
+    public bool FrontFaceCw { get; init; }
+    /// <summary>Nur mit Depth24Stencil8.</summary>
+    public StencilState? Stencil { get; init; }
+    public int DepthBias { get; init; }
+    public float DepthBiasSlope { get; init; }
+    public float DepthBiasClamp { get; init; }
+}
+
+/// <summary>Farbziel einer Pipeline; WriteMask Bits R=1, G=2, B=4, A=8 (0 = alle).</summary>
+public record struct ColorTarget(Format Format, Blend Blend = Blend.None, uint WriteMask = 0);
+public enum Compare { Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual, Always, Never }
+public enum StencilOp { Keep, Zero, Replace, Invert, IncrementClamp, DecrementClamp, IncrementWrap, DecrementWrap }
+public record struct StencilFace(Compare Compare, StencilOp FailOp = StencilOp.Keep, StencilOp DepthFailOp = StencilOp.Keep, StencilOp PassOp = StencilOp.Keep);
+/// <summary>Stencil-Test; Masken 0 = 0xFF.</summary>
+public record struct StencilState(StencilFace Front, StencilFace Back, uint ReadMask = 0, uint WriteMask = 0);
+public enum QueryKind { Occlusion = 1, Timestamp }
+public enum MipFilter { None, Nearest, Linear }
+public sealed record SamplerDesc
+{
+    public bool Linear { get; init; }
+    public bool Repeat { get; init; }
+    public MipFilter Mip { get; init; }
+    /// <summary>gesetzt = Vergleichs-Sampler (Bindung ComparisonSampler).</summary>
+    public Compare? Compare { get; init; }
+    /// <summary>0/1 = aus, 2–16; verlangt Linear und MipFilter.Linear.</summary>
+    public uint MaxAnisotropy { get; init; }
+}
+public enum ResolveMode { None, Sample0, Min, Max }
+/// <summary>Farbziel eines Render-Passes; Clear null = behalten; Store false = verwerfen.</summary>
+public sealed record ColorAttachment(GpuTexture Texture)
+{
+    public GpuTexture? Resolve { get; init; }
+    public (float R, float G, float B, float A)? Clear { get; init; }
+    public bool Store { get; init; } = true;
+}
+/// <summary>Tiefe/Stencil eines Render-Passes.</summary>
+public sealed record DepthAttachment(GpuTexture Texture)
+{
+    public float? Clear { get; init; } = 1;
+    public bool Store { get; init; } = true;
+    public uint? ClearStencil { get; init; }
+    public GpuTexture? Resolve { get; init; }
+    public ResolveMode DepthResolveMode { get; init; }
+    public ResolveMode StencilResolveMode { get; init; }
+}
+/// <summary>Voller Render-Pass: bis zu 4 Farbziele, Tiefe/Stencil, Occlusion, Zeitstempel.</summary>
+public sealed record RenderPassDesc(ColorAttachment[] Colors)
+{
+    public DepthAttachment? Depth { get; init; }
+    public GpuQuerySet? Occlusion { get; init; }
+    public (GpuQuerySet Set, uint Begin, uint End)? Timestamps { get; init; }
 }
 
 public sealed unsafe class GpuSampler : IDisposable
@@ -3339,6 +3556,28 @@ public sealed unsafe class GpuSurface : IDisposable
         NhalException.Check(_gpu.T->SurfaceConfigureEx(Raw, &c));
         (_w, _h) = (width, height);
     }
+    /// <summary>Wie Configure, dazu eine Tiefentextur in der Größe der Oberfläche (Depth).</summary>
+    public void Configure(uint width, uint height, Format depthFormat, bool vsync = true, bool srgb = false)
+    {
+        _gpu.Settle();
+        var c = new N.GfxSurfaceConfig { Width = width, Height = height, Vsync = vsync ? (byte)1 : (byte)0, Srgb = srgb ? (byte)1 : (byte)0, DepthFormat = (int)depthFormat };
+        NhalException.Check(_gpu.T->SurfaceConfigureEx(Raw, &c));
+        (_w, _h) = (width, height);
+        _depth?.Dispose();
+        _depth = null;
+    }
+    GpuTexture? _depth;
+    /// <summary>Tiefentextur aus Configure mit depthFormat; null ohne. Gilt bis zum nächsten Configure.</summary>
+    public GpuTexture? Depth
+    {
+        get
+        {
+            if (_depth is not null) return _depth;
+            var t = _gpu.T->SurfaceDepth(Raw);
+            return t == 0 ? null : _depth = new GpuTexture(_gpu, t, _w, _h) { Owned = false };
+        }
+    }
+
     /// <summary>Format der Farbtextur.</summary>
     public Format Format => (Format)_gpu.T->SurfaceFormat(Raw);
     /// <summary>Textur für das nächste Bild; null = gerade keine frei. Gilt bis Present.</summary>
@@ -3430,13 +3669,20 @@ public sealed unsafe class GpuGroup : IDisposable
     nint _g;
     readonly GpuGroupLayout _layout;
     readonly GroupEntry[] _entries; // hält die Ressourcen erreichbar
-    internal GpuGroup(Gpu gpu, nint g, GpuGroupLayout layout, GroupEntry[] entries) { _gpu = gpu; _g = g; _layout = layout; _entries = entries; layout.AddRef(); }
-    internal nint Raw => _g != 0 ? _g : throw new ObjectDisposedException(nameof(GpuGroup));
+    readonly GpuGroupPool? _pool;
+    readonly int _poolGen;
+    internal GpuGroup(Gpu gpu, nint g, GpuGroupLayout layout, GroupEntry[] entries, GpuGroupPool? pool = null)
+    {
+        _gpu = gpu; _g = g; _layout = layout; _entries = entries; _pool = pool; _poolGen = pool?.Generation ?? 0;
+        layout.AddRef();
+    }
+    /// <summary>false nach Dispose oder nach Reset des Pools.</summary>
+    public bool IsAlive => _g != 0 && (_pool is null || _pool.Generation == _poolGen);
+    internal nint Raw => IsAlive ? _g : throw new ObjectDisposedException(nameof(GpuGroup));
     public void Dispose()
     {
         if (_g == 0) return;
-        _gpu.Settle();
-        _gpu.T->GroupDestroy(_g);
+        if (_pool is null) { _gpu.Settle(); _gpu.T->GroupDestroy(_g); }
         _g = 0;
         _layout.Release();
     }
@@ -3465,4 +3711,26 @@ public sealed unsafe class GpuFence : IDisposable
     /// <summary>Zurück auf „nie abgeschickt“.</summary>
     public void Reset() => _gpu.T->FenceReset(Raw);
     public void Dispose() { if (_f == 0) return; _gpu.Settle(); _gpu.T->FenceDestroy(_f); _f = 0; }
+}
+
+public sealed unsafe class GpuQuerySet : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _q;
+    internal GpuQuerySet(Gpu gpu, nint q) { _gpu = gpu; _q = q; }
+    internal nint Raw => _q != 0 ? _q : throw new ObjectDisposedException(nameof(GpuQuerySet));
+    public void Dispose() { if (_q == 0) return; _gpu.Settle(); _gpu.T->QuerySetDestroy(_q); _q = 0; }
+}
+
+/// <summary>Pool für Gruppen, die alle auf einmal freigegeben werden (etwa pro Frame).</summary>
+public sealed unsafe class GpuGroupPool : IDisposable
+{
+    readonly Gpu _gpu;
+    nint _p;
+    internal int Generation;
+    internal GpuGroupPool(Gpu gpu, nint p) { _gpu = gpu; _p = p; }
+    internal nint Raw => _p != 0 ? _p : throw new ObjectDisposedException(nameof(GpuGroupPool));
+    /// <summary>Gibt alle Gruppen des Pools frei; danach werfen sie ObjectDisposedException.</summary>
+    public void Reset() { _gpu.Settle(); _gpu.T->GroupPoolReset(Raw); ++Generation; }
+    public void Dispose() { if (_p == 0) return; _gpu.Settle(); _gpu.T->GroupPoolDestroy(_p); _p = 0; ++Generation; }
 }

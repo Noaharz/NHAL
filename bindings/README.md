@@ -33,7 +33,11 @@ Dispatch, Kopie, Zurücklesen) und der Render-Weg (Texturen, Sampler,
 Render-Pipelines mit Vertex-/Index-Puffern, Slot-Bindungen, Push-Konstanten,
 Tiefe, MSAA-Auflösen, Oberflächen), dazu Gruppen (Layouts zählen Verweise, damit
 Pipelines und Gruppen sie am Leben halten), Fences, Mip-Stufen samt Erzeugen,
-Views und `write_level`. Eine Oberfläche entsteht direkt aus einem
+Views und `write_level`, Abfragen (Occlusion, Zeitstempel), Indirect-Draws und
+-Dispatches, Gruppen-Pools (in Rust leihen Pool-Gruppen den Pool, `reset`
+geht erst, wenn keine mehr lebt), Stencil, MRT mit Schreibmaske, Vergleichs-
+und anisotrope Sampler, gemappte Puffer und Tiefentexturen der Oberfläche.
+Damit ist die ganze Funktionstabelle von `gfx.device` verpackt. Eine Oberfläche entsteht direkt aus einem
 NHAL-Fenster; das native Objekt dahinter bleibt in NHAL. In Rust leiht ein
 `Frame` die Oberfläche, `present` verbraucht ihn – erst nach dem Abschicken. Ein Shader bekommt die Quelltexte der Sprachen,
 die er anbietet; das Backend nimmt seine. Freigeben wartet die abgeschickte

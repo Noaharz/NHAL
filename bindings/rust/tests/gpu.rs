@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{window_flags, Cull, GroupEntry, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{window_flags, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -91,6 +91,7 @@ fn main() {
     surface(&ctx, &gpu);
     render(&gpu);
     groups_fences_mips(&gpu);
+    advanced(&gpu);
     println!("gpu: {} ({}) – Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen, buffer_write", info.backend, info.device_name);
 }
 
@@ -629,4 +630,211 @@ fn groups_fences_mips(gpu: &nhal::Gpu<'_>) {
     assert_eq!(rb3.read(0, 4).unwrap(), GREEN.to_le_bytes());
     assert!(tex.write_level(4, 0, &[0; 4], 4).is_err()); /* Stufe gibt es nicht */
     println!("gpu: Gruppen, Push-Konstanten, Fence, Mip-Stufen erzeugt, Views, write_level");
+}
+
+/* Render-Shader aus tests/features/gfx2_test.c (tri/mrt, rect/solid). */
+const A_MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\nstruct C { float4 color; };\nstruct Tint { float4 color; };\nstruct M { float mul; float p0; float p1; float p2; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut tri(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    VOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0); return o;\n}\nstruct FOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\nfragment FOut mrt(constant C& c [[buffer(30)]], constant Tint& t [[buffer(0)]]) {\n    FOut o; o.c0 = c.color; o.c1 = t.color; return o;\n}\nconstant float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nvertex VOut rect(uint i [[vertex_id]]) { VOut o; o.pos = float4(kPos[i], 0.5, 1.0); return o; }\nfragment float4 solid(constant C& c [[buffer(30)]]) { return c.color; }\nkernel void scale(device const float* addv [[buffer(0)]], device float* data [[buffer(1)]],\n                  constant M& m [[buffer(30)]], uint id [[thread_position_in_grid]]) {\n    data[id] = data[id] * m.mul + addv[id];\n}\n";
+const A_WGSL: &str = "struct C { color: vec4<f32> };\nstruct Tint { color: vec4<f32> };\n@group(3) @binding(0) var<uniform> c: C;\n@group(0) @binding(0) var<uniform> tint: Tint;\n@vertex fn tri(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    let x = f32((i << 1u) & 2u); let y = f32(i & 2u);\n    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\nstruct FOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn mrt() -> FOut { var o: FOut; o.c0 = c.color; o.c1 = tint.color; return o; }\n@vertex fn rect(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    var p = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),\n                                vec2<f32>(-1.0, 1.0));\n    return vec4<f32>(p[i], 0.5, 1.0);\n}\n@fragment fn solid() -> @location(0) vec4<f32> { return c.color; }\n";
+const A_HLSL: &str = "cbuffer C : register(b0, space3) { float4 color; };\ncbuffer Tint : register(b0, space0) { float4 tint; };\nfloat4 tri(uint i : SV_VertexID) : SV_Position {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    return float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\nstruct FOut { float4 c0 : SV_Target0; float4 c1 : SV_Target1; };\nFOut mrt() { FOut o; o.c0 = color; o.c1 = tint; return o; }\nstatic const float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nfloat4 rect(uint i : SV_VertexID) : SV_Position { return float4(kPos[i], 0.5, 1.0); }\nfloat4 solid() : SV_Target { return color; }\n";
+const A_GLSL: &str = "layout(push_constant) uniform C { vec4 color; } c;\n#ifdef NHAL_ENTRY_tri\nvoid tri() {\n    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\n#endif\n#ifdef NHAL_ENTRY_mrt\nlayout(set = 0, binding = 0) uniform Tint { vec4 color; } tint;\nlayout(location = 0) out vec4 c0;\nlayout(location = 1) out vec4 c1;\nvoid mrt() { c0 = c.color; c1 = tint.color; }\n#endif\n#ifdef NHAL_ENTRY_rect\nconst vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));\nvoid rect() { gl_Position = vec4(kPos[gl_VertexIndex], 0.5, 1.0); }\n#endif\n#ifdef NHAL_ENTRY_solid\nlayout(location = 0) out vec4 o;\nvoid solid() { o = c.color; }\n#endif\n";
+
+/// MRT mit Schreibmaske und additivem Blending, MSAA mit Resolve, Tiefe LESS_EQUAL, Scissor,
+/// Occlusion- und Zeitstempel-Abfragen, Indirect-Draws, Drehsinn im Uhrzeigersinn, Gruppen-Pool,
+/// Stencil, gemappter Puffer, Vergleichs-Sampler.
+fn advanced(gpu: &nhal::Gpu<'_>) {
+    const ROW: usize = 256;
+    let info = gpu.info();
+    let sh = gpu
+        .shader(&ShaderSource { msl: Some(A_MSL.into()), wgsl: Some(A_WGSL.into()), hlsl: Some(A_HLSL.into()), glsl: Some(A_GLSL.into()), spirv: None })
+        .unwrap();
+    let tint_layout = gpu.group_layout(&[(0, BindingKind::UniformBuffer, 2)]).unwrap();
+    let mut tint_v = vec![0f32; 64];
+    tint_v[1] = 0.5;
+    tint_v[3] = 1.0;
+    let tint = gpu.buffer_f32(&tint_v, buffer_usage::UNIFORM).unwrap();
+    let args_v: [u32; 12] = [3, 1, 0, 0, 6, 1, 0, 0, 0, 4, 1, 1];
+    let args_b: Vec<u8> = args_v.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let args = gpu.buffer(48, buffer_usage::INDIRECT, Some(&args_b)).unwrap();
+    let idx_b: Vec<u8> = [0u16, 3, 2, 0, 2, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let index = gpu.buffer(12, buffer_usage::INDEX, Some(&idx_b)).unwrap();
+    let qbuf = gpu.buffer(512, buffer_usage::QUERY_RESOLVE | buffer_usage::COPY_SRC, None).unwrap();
+    let rb0 = gpu.buffer((ROW * 64) as u64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let rb1 = gpu.buffer((ROW * 64) as u64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let rbi = gpu.buffer((ROW * 16) as u64, buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    let rt = texture_usage::RENDER_TARGET;
+    let ms0 = gpu.texture_ex(64, 64, Format::Rgba8Unorm, rt, 4).unwrap();
+    let ms1 = gpu.texture_ex(64, 64, Format::Rgba8Unorm, rt, 4).unwrap();
+    let msd = gpu.texture_ex(64, 64, Format::Depth32Float, rt, 4).unwrap();
+    let res0 = gpu.texture(64, 64, Format::Rgba8Unorm, rt | texture_usage::COPY_SRC).unwrap();
+    let res1 = gpu.texture(64, 64, Format::Rgba8Unorm, rt | texture_usage::COPY_SRC).unwrap();
+    let small = gpu.texture(16, 16, Format::Rgba8Unorm, rt | texture_usage::COPY_SRC).unwrap();
+    let mut pool = gpu.group_pool(4).unwrap();
+    let occ = gpu.query_set(QueryKind::Occlusion, 2).unwrap();
+    let ts = info.timestamp_queries.then(|| gpu.query_set(QueryKind::Timestamp, 2).unwrap());
+
+    let mrt = gpu
+        .render_pipeline(
+            &sh,
+            &RenderPipelineDesc {
+                vertex_entry: "tri",
+                fragment_entry: "mrt",
+                groups: [Some(&tint_layout), None, None],
+                constants_size: 16,
+                colors: &[
+                    ColorTarget { format: Format::Rgba8Unorm, blend: Blend::None, write_mask: 1 | 8 },
+                    ColorTarget { format: Format::Rgba8Unorm, blend: Blend::Additive, write_mask: 0 },
+                ],
+                depth_format: Some(Format::Depth32Float),
+                depth_compare: Compare::LessEqual,
+                sample_count: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let solid = gpu
+        .render_pipeline(
+            &sh,
+            &RenderPipelineDesc { vertex_entry: "rect", fragment_entry: "solid", constants_size: 16, cull: Cull::Back, front_face_cw: true, ..Default::default() },
+        )
+        .unwrap();
+    {
+        let tint_group = gpu.group_in_pool(&pool, &tint_layout, &[GroupEntry::Buffer { slot: 0, buffer: &tint, offset: 0, size: 16 }]).unwrap();
+        let mut c = gpu.commands().unwrap();
+        {
+            let colors = [
+                ColorAttachment { texture: &ms0, resolve: Some(&res0), clear: Some([0., 0., 0.5, 1.]), store: false },
+                ColorAttachment { texture: &ms1, resolve: Some(&res1), clear: Some([0.25, 0., 0., 1.]), store: false },
+            ];
+            let mut p = c
+                .render_pass_ex(&RenderPassDesc {
+                    colors: &colors,
+                    depth: Some(DepthAttachment { texture: &msd, clear: Some(1.0), store: false, clear_stencil: None, resolve: None }),
+                    occlusion: Some(&occ),
+                    timestamps: ts.as_ref().map(|t| (t, 0, 1)),
+                })
+                .unwrap();
+            p.set_pipeline(&mrt);
+            p.set_constants(&f32s(&[1., 1., 1., 1.]));
+            p.set_group(0, &tint_group);
+            p.set_scissor(0, 0, 32, 64);
+            p.begin_occlusion(0);
+            p.draw_indirect(&args, 0);
+            p.end_occlusion();
+            p.set_scissor(0, 0, 0, 0);
+            p.begin_occlusion(1);
+            p.draw(3, 1, 0, 0);
+            p.end_occlusion();
+        }
+        c.copy_texture_to_buffer(&res0, &rb0, 0, ROW as u32);
+        c.copy_texture_to_buffer(&res1, &rb1, 0, ROW as u32);
+        c.resolve_queries(&occ, 0, 2, &qbuf, 0);
+        if let Some(t) = &ts {
+            c.resolve_queries(t, 0, 2, &qbuf, 256);
+        }
+        c.submit().unwrap();
+    }
+    pool.reset(); /* Gruppe ist schon zurückgegeben – der Compiler würde sonst widersprechen */
+    let mut c = gpu.commands().unwrap();
+    {
+        let mut p = c.render_pass(&small, None, Some([0., 0., 0., 0.])).unwrap();
+        p.set_pipeline(&solid);
+        p.set_constants(&f32s(&[0., 1., 0., 1.]));
+        p.set_index_buffer(&index, false, 0);
+        p.draw_indexed_indirect(&args, 16);
+    }
+    c.copy_texture_to_buffer(&small, &rbi, 0, ROW as u32);
+    c.submit().unwrap();
+
+    let c0 = rb0.read(0, (ROW * 64) as u64).unwrap();
+    let c1 = rb1.read(0, (ROW * 64) as u64).unwrap();
+    let near = |px: &[u8], want: [i32; 4]| px.iter().zip(want).all(|(&a, b)| (a as i32 - b).abs() <= 1);
+    let at = |v: &[u8], x: usize, y: usize| v[y * ROW + x * 4..y * ROW + x * 4 + 4].to_vec();
+    assert!(near(&at(&c0, 8, 32), [255, 0, 128, 255]), "Schreibmaske R|A: {:?}", at(&c0, 8, 32));
+    assert!(near(&at(&c0, 56, 32), [0, 0, 128, 255]), "außerhalb des Scissors");
+    assert!(near(&at(&c1, 8, 32), [64, 128, 0, 255]), "additiv: {:?}", at(&c1, 8, 32));
+    assert!(near(&at(&c1, 56, 32), [64, 0, 0, 255]));
+    let ci = rbi.read(0, (ROW * 16) as u64).unwrap();
+    assert!(near(&at(&ci, 8, 8), [0, 255, 0, 255]) && near(&at(&ci, 0, 0), [0, 255, 0, 255]), "Indirect, indexiert, im Uhrzeigersinn");
+    let q = qbuf.read(0, 512).unwrap();
+    let u64_at = |o: usize| u64::from_le_bytes(q[o..o + 8].try_into().unwrap());
+    assert!(u64_at(0) > 0 && u64_at(8) == 0, "Occlusion {} {}", u64_at(0), u64_at(8));
+    let ts_text = if ts.is_some() {
+        assert!(u64_at(264) >= u64_at(256));
+        format!("{:.1} µs", (u64_at(264) - u64_at(256)) as f64 * info.timestamp_period / 1000.0)
+    } else {
+        "nicht vorhanden".to_string()
+    };
+
+    /* Stencil: linke Hälfte (Scissor) schreibt 1 (REPLACE), zweiter Draw nur dort, wo Stencil == 1. */
+    let ds = gpu.texture(16, 16, Format::Depth24Stencil8, rt).unwrap();
+    let face = |compare, pass_op| StencilFace { compare, fail_op: StencilOp::Keep, depth_fail_op: StencilOp::Keep, pass_op };
+    let st_write = gpu
+        .render_pipeline(
+            &sh,
+            &RenderPipelineDesc {
+                vertex_entry: "tri",
+                fragment_entry: "solid",
+                constants_size: 16,
+                depth_format: Some(Format::Depth24Stencil8),
+                depth_compare: Compare::Always,
+                stencil: Some(StencilState { front: face(Compare::Always, StencilOp::Replace), back: face(Compare::Always, StencilOp::Replace), read_mask: 0, write_mask: 0 }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let st_test = gpu
+        .render_pipeline(
+            &sh,
+            &RenderPipelineDesc {
+                vertex_entry: "tri",
+                fragment_entry: "solid",
+                constants_size: 16,
+                depth_format: Some(Format::Depth24Stencil8),
+                depth_compare: Compare::Always,
+                depth_write: false,
+                stencil: Some(StencilState { front: face(Compare::Equal, StencilOp::Keep), back: face(Compare::Equal, StencilOp::Keep), read_mask: 0, write_mask: 0 }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut c = gpu.commands().unwrap();
+    {
+        let colors = [ColorAttachment { texture: &small, resolve: None, clear: Some([0., 0., 0., 1.]), store: true }];
+        let mut p = c
+            .render_pass_ex(&RenderPassDesc {
+                colors: &colors,
+                depth: Some(DepthAttachment { texture: &ds, clear: Some(1.0), store: true, clear_stencil: Some(0), resolve: None }),
+                ..Default::default()
+            })
+            .unwrap();
+        p.set_pipeline(&st_write);
+        p.set_stencil_reference(1);
+        p.set_scissor(0, 0, 8, 16);
+        p.set_constants(&f32s(&[1., 0., 0., 1.]));
+        p.draw(3, 1, 0, 0);
+        p.set_scissor(0, 0, 16, 16);
+        p.set_pipeline(&st_test);
+        p.set_constants(&f32s(&[0., 0., 1., 1.]));
+        p.draw(3, 1, 0, 0);
+    }
+    c.copy_texture_to_buffer(&small, &rbi, 0, ROW as u32);
+    c.submit().unwrap();
+    let cs = rbi.read(0, (ROW * 16) as u64).unwrap();
+    assert!(near(&at(&cs, 4, 8), [0, 0, 255, 255]) && near(&at(&cs, 12, 8), [0, 0, 0, 255]), "Stencil: {:?} {:?}", at(&cs, 4, 8), at(&cs, 12, 8));
+
+    /* Gemappter Puffer, Vergleichs-Sampler. */
+    let mapped = if info.persistent_mapping {
+        let hb = gpu.buffer(64, buffer_usage::HOST_VISIBLE | buffer_usage::COPY_SRC, None).unwrap();
+        hb.write_mapped(4, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(hb.read_mapped(4, 4).unwrap(), [1, 2, 3, 4]);
+        assert!(hb.write_mapped(62, &[0; 4]).is_err());
+        "gemappt"
+    } else {
+        assert!(gpu.buffer(64, buffer_usage::HOST_VISIBLE, None).is_err());
+        "ohne Mapping"
+    };
+    assert!(rb0.write_mapped(0, &[0; 4]).is_err()); /* nicht HOST_VISIBLE */
+    let _cmp = gpu.sampler_ex(&SamplerDesc { linear: true, compare: Some(Compare::LessEqual), ..Default::default() }).unwrap();
+    assert!(gpu.sampler_ex(&SamplerDesc { max_anisotropy: 8, ..Default::default() }).is_err()); /* braucht linear + Mip linear */
+    println!("gpu: MRT, Schreibmaske, additiv, MSAA-Resolve, Scissor, Occlusion, Zeitstempel ({ts_text}), Indirect, Drehsinn, Gruppen-Pool, Stencil, Puffer {mapped}, Vergleichs-Sampler");
 }

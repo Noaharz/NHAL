@@ -805,6 +805,102 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 Check(BitConverter.ToUInt32(mrb3.Read(0, 4)) == 0xFF00FF00u, "WriteLevel Stufe 3");
                 Console.WriteLine("csharp_test: Gruppen, Push-Konstanten, Fence, Mip-Stufen erzeugt, Views, WriteLevel");
             }
+            // MRT, Abfragen, Indirect, Drehsinn, Gruppen-Pool, Stencil, gemappter Puffer wie in tests/features/gfx2_test.c
+            {
+                var ainfo = gpu.Info;
+                using var ash = gpu.CreateShader(new ShaderSource { Msl = "#include <metal_stdlib>\nusing namespace metal;\nstruct C { float4 color; };\nstruct Tint { float4 color; };\nstruct M { float mul; float p0; float p1; float p2; };\nstruct VOut { float4 pos [[position]]; };\nvertex VOut tri(uint i [[vertex_id]]) {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    VOut o; o.pos = float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0); return o;\n}\nstruct FOut { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\nfragment FOut mrt(constant C& c [[buffer(30)]], constant Tint& t [[buffer(0)]]) {\n    FOut o; o.c0 = c.color; o.c1 = t.color; return o;\n}\nconstant float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nvertex VOut rect(uint i [[vertex_id]]) { VOut o; o.pos = float4(kPos[i], 0.5, 1.0); return o; }\nfragment float4 solid(constant C& c [[buffer(30)]]) { return c.color; }\nkernel void scale(device const float* addv [[buffer(0)]], device float* data [[buffer(1)]],\n                  constant M& m [[buffer(30)]], uint id [[thread_position_in_grid]]) {\n    data[id] = data[id] * m.mul + addv[id];\n}\n", Wgsl = "struct C { color: vec4<f32> };\nstruct Tint { color: vec4<f32> };\n@group(3) @binding(0) var<uniform> c: C;\n@group(0) @binding(0) var<uniform> tint: Tint;\n@vertex fn tri(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    let x = f32((i << 1u) & 2u); let y = f32(i & 2u);\n    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\nstruct FOut { @location(0) c0: vec4<f32>, @location(1) c1: vec4<f32> };\n@fragment fn mrt() -> FOut { var o: FOut; o.c0 = c.color; o.c1 = tint.color; return o; }\n@vertex fn rect(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    var p = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),\n                                vec2<f32>(-1.0, 1.0));\n    return vec4<f32>(p[i], 0.5, 1.0);\n}\n@fragment fn solid() -> @location(0) vec4<f32> { return c.color; }\n", Hlsl = "cbuffer C : register(b0, space3) { float4 color; };\ncbuffer Tint : register(b0, space0) { float4 tint; };\nfloat4 tri(uint i : SV_VertexID) : SV_Position {\n    float x = float((i << 1) & 2); float y = float(i & 2);\n    return float4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\nstruct FOut { float4 c0 : SV_Target0; float4 c1 : SV_Target1; };\nFOut mrt() { FOut o; o.c0 = color; o.c1 = tint; return o; }\nstatic const float2 kPos[4] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1) };\nfloat4 rect(uint i : SV_VertexID) : SV_Position { return float4(kPos[i], 0.5, 1.0); }\nfloat4 solid() : SV_Target { return color; }\n", Glsl = "layout(push_constant) uniform C { vec4 color; } c;\n#ifdef NHAL_ENTRY_tri\nvoid tri() {\n    float x = float((gl_VertexIndex << 1) & 2); float y = float(gl_VertexIndex & 2);\n    gl_Position = vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.5, 1.0);\n}\n#endif\n#ifdef NHAL_ENTRY_mrt\nlayout(set = 0, binding = 0) uniform Tint { vec4 color; } tint;\nlayout(location = 0) out vec4 c0;\nlayout(location = 1) out vec4 c1;\nvoid mrt() { c0 = c.color; c1 = tint.color; }\n#endif\n#ifdef NHAL_ENTRY_rect\nconst vec2 kPos[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));\nvoid rect() { gl_Position = vec4(kPos[gl_VertexIndex], 0.5, 1.0); }\n#endif\n#ifdef NHAL_ENTRY_solid\nlayout(location = 0) out vec4 o;\nvoid solid() { o = c.color; }\n#endif\n" });
+                using var tintL = gpu.CreateGroupLayout((0u, BindingKind.UniformBuffer, 2u));
+                var tintV = new float[64]; tintV[1] = 0.5f; tintV[3] = 1;
+                using var tintB = gpu.CreateBuffer(tintV, BufferUsage.Uniform);
+                using var argsB = gpu.CreateBuffer(48, BufferUsage.Indirect, MemoryMarshal.AsBytes<uint>(new uint[] { 3, 1, 0, 0, 6, 1, 0, 0, 0, 4, 1, 1 }));
+                using var idxB = gpu.CreateBuffer(12, BufferUsage.Index, MemoryMarshal.AsBytes<ushort>(new ushort[] { 0, 3, 2, 0, 2, 1 }));
+                using var qB = gpu.CreateBuffer(512, BufferUsage.QueryResolve | BufferUsage.CopySrc);
+                using var arb0 = gpu.CreateBuffer(256 * 64, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using var arb1 = gpu.CreateBuffer(256 * 64, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using var arbi = gpu.CreateBuffer(256 * 16, BufferUsage.CopyDst | BufferUsage.CopySrc);
+                using var ms0 = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget, 4);
+                using var ms1 = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget, 4);
+                using var msd = gpu.CreateTexture(64, 64, Format.Depth32Float, TextureUsage.RenderTarget, 4);
+                using var res0 = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                using var res1 = gpu.CreateTexture(64, 64, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                using var asmall = gpu.CreateTexture(16, 16, Format.Rgba8Unorm, TextureUsage.RenderTarget | TextureUsage.CopySrc);
+                using var gpool = gpu.CreateGroupPool(4);
+                using var occ = gpu.CreateQuerySet(QueryKind.Occlusion, 2);
+                using var tsq = ainfo.TimestampQueries ? gpu.CreateQuerySet(QueryKind.Timestamp, 2) : null;
+                using var mrt = gpu.CreateRenderPipeline(ash, new RenderPipelineDesc
+                {
+                    VertexEntry = "tri", FragmentEntry = "mrt", Groups = new GpuGroupLayout?[] { tintL }, ConstantsSize = 16,
+                    Colors = new[] { new ColorTarget(Format.Rgba8Unorm, Blend.None, 1 | 8), new ColorTarget(Format.Rgba8Unorm, Blend.Additive) },
+                    DepthFormat = Format.Depth32Float, DepthCompare = Compare.LessEqual, SampleCount = 4,
+                });
+                using var solid = gpu.CreateRenderPipeline(ash, new RenderPipelineDesc { VertexEntry = "rect", FragmentEntry = "solid", ConstantsSize = 16, Cull = Cull.Back, FrontFaceCw = true });
+                var tg = gpu.CreateGroup(gpool, tintL, new GroupEntry(0) { Buffer = tintB, Size = 16 });
+                byte[] F(params float[] v) => MemoryMarshal.AsBytes<float>(v).ToArray();
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(new RenderPassDesc(new[]
+                    {
+                        new ColorAttachment(ms0) { Resolve = res0, Clear = (0, 0, 0.5f, 1), Store = false },
+                        new ColorAttachment(ms1) { Resolve = res1, Clear = (0.25f, 0, 0, 1), Store = false },
+                    })
+                    { Depth = new DepthAttachment(msd) { Store = false }, Occlusion = occ, Timestamps = tsq is null ? null : (tsq, 0u, 1u) }))
+                    {
+                        p.SetPipeline(mrt); p.SetConstants(F(1, 1, 1, 1)); p.SetGroup(0, tg);
+                        p.SetScissor(0, 0, 32, 64);
+                        p.BeginOcclusion(0); p.DrawIndirect(argsB); p.EndOcclusion();
+                        p.SetScissor(0, 0, 0, 0);
+                        p.BeginOcclusion(1); p.Draw(3); p.EndOcclusion();
+                    }
+                    c.CopyTextureToBuffer(res0, arb0, 0, 256);
+                    c.CopyTextureToBuffer(res1, arb1, 0, 256);
+                    c.ResolveQueries(occ, 0, 2, qB, 0);
+                    if (tsq is not null) c.ResolveQueries(tsq, 0, 2, qB, 256);
+                    c.Submit();
+                }
+                gpool.Reset();
+                Check(!tg.IsAlive, "Pool-Gruppe nach Reset ungültig");
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(asmall, (0, 0, 0, 0))) { p.SetPipeline(solid); p.SetConstants(F(0, 1, 0, 1)); p.SetIndexBuffer(idxB); p.DrawIndexedIndirect(argsB, 16); }
+                    c.CopyTextureToBuffer(asmall, arbi, 0, 256);
+                    c.Submit();
+                }
+                var c0 = arb0.Read(0, 256 * 64); var c1 = arb1.Read(0, 256 * 64); var ci = arbi.Read(0, 256 * 16);
+                bool Near(byte[] v, int x, int y, int r, int g, int b, int al) { int o = y * 256 + x * 4; return Math.Abs(v[o] - r) <= 1 && Math.Abs(v[o + 1] - g) <= 1 && Math.Abs(v[o + 2] - b) <= 1 && Math.Abs(v[o + 3] - al) <= 1; }
+                Check(Near(c0, 8, 32, 255, 0, 128, 255) && Near(c0, 56, 32, 0, 0, 128, 255), "MRT Schreibmaske und Scissor");
+                Check(Near(c1, 8, 32, 64, 128, 0, 255) && Near(c1, 56, 32, 64, 0, 0, 255), "MRT additiv");
+                Check(Near(ci, 8, 8, 0, 255, 0, 255) && Near(ci, 0, 0, 0, 255, 0, 255), "Indirect indexiert im Uhrzeigersinn");
+                var q = qB.Read(0, 512);
+                Check(BitConverter.ToUInt64(q, 0) > 0 && BitConverter.ToUInt64(q, 8) == 0, "Occlusion");
+                if (tsq is not null) Check(BitConverter.ToUInt64(q, 264) >= BitConverter.ToUInt64(q, 256), "Zeitstempel");
+                // Stencil: linke Hälfte schreibt 1, zweiter Draw nur dort.
+                using var ds = gpu.CreateTexture(16, 16, Format.Depth24Stencil8, TextureUsage.RenderTarget);
+                var always = new StencilFace(Compare.Always, PassOp: StencilOp.Replace);
+                var equal = new StencilFace(Compare.Equal);
+                using var stW = gpu.CreateRenderPipeline(ash, new RenderPipelineDesc { VertexEntry = "tri", FragmentEntry = "solid", ConstantsSize = 16, DepthFormat = Format.Depth24Stencil8, DepthCompare = Compare.Always, Stencil = new StencilState(always, always) });
+                using var stT = gpu.CreateRenderPipeline(ash, new RenderPipelineDesc { VertexEntry = "tri", FragmentEntry = "solid", ConstantsSize = 16, DepthFormat = Format.Depth24Stencil8, DepthCompare = Compare.Always, DepthWrite = false, Stencil = new StencilState(equal, equal) });
+                using (var c = gpu.BeginCommands())
+                {
+                    using (var p = c.BeginRenderPass(new RenderPassDesc(new[] { new ColorAttachment(asmall) { Clear = (0, 0, 0, 1) } }) { Depth = new DepthAttachment(ds) { ClearStencil = 0 } }))
+                    {
+                        p.SetPipeline(stW); p.SetStencilReference(1); p.SetScissor(0, 0, 8, 16); p.SetConstants(F(1, 0, 0, 1)); p.Draw(3);
+                        p.SetScissor(0, 0, 16, 16); p.SetPipeline(stT); p.SetConstants(F(0, 0, 1, 1)); p.Draw(3);
+                    }
+                    c.CopyTextureToBuffer(asmall, arbi, 0, 256);
+                    c.Submit();
+                }
+                var cs2 = arbi.Read(0, 256 * 16);
+                Check(Near(cs2, 4, 8, 0, 0, 255, 255) && Near(cs2, 12, 8, 0, 0, 0, 255), "Stencil");
+                if (ainfo.PersistentMapping)
+                {
+                    using var hb = gpu.CreateBuffer(64, BufferUsage.HostVisible | BufferUsage.CopySrc);
+                    hb.WriteMapped(4, new byte[] { 1, 2, 3, 4 });
+                    Check(hb.ReadMapped(4, 4).SequenceEqual(new byte[] { 1, 2, 3, 4 }), "gemappter Puffer");
+                }
+                try { arb0.WriteMapped(0, new byte[4]); Check(false, "Mapping ohne HostVisible"); } catch (NhalException e) { Check(e.Code == Code.Unsupported, "Mapping ohne HostVisible abgelehnt"); }
+                using var cmpS = gpu.CreateSampler(new SamplerDesc { Linear = true, Compare = Compare.LessEqual });
+                Console.WriteLine("csharp_test: MRT, Schreibmaske, additiv, MSAA-Resolve, Scissor, Occlusion, Zeitstempel, Indirect, Drehsinn, Gruppen-Pool, Stencil, Mapping, Vergleichs-Sampler");
+            }
             if (ctx.Windows is { } swins)
             {
                 using var swin = swins.Create("NHAL – Oberfläche", 32, 16, WindowFlags.Hidden);
