@@ -2,8 +2,9 @@
  * window.basic: Warteschlange (push_event, Strings, Überlauf), Fenster
  * (Größe, nativer Griff, Titel), Tasten über den Weg der Plattform
  * (inject_key mit Text), rohe Plattform-Ereignisse gegen die Tastentabelle,
- * RESIZE nach set_size und unter X11 ein Datei-Drop über XDND (der Test
- * spielt das Quellprogramm über eine zweite Verbindung).
+ * RESIZE nach set_size, unter X11 ein Datei-Drop über XDND (der Test
+ * spielt das Quellprogramm über eine zweite Verbindung) und unter Windows
+ * ein Drop über WM_DROPFILES (der Test baut das HDROP wie der Explorer).
  *
  * Ohne Fensteroberfläche (node) laufen nur die Prüfungen der Warteschlange.
  */
@@ -28,6 +29,9 @@
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+#endif
+#ifdef _WIN32
+#include <shellapi.h>
 #endif
 #if defined(__linux__)
 #include <X11/Xatom.h>
@@ -191,6 +195,47 @@ static void raw_key(uint32_t native_or_index, const char* code) {
     (void)code;
 #endif
 }
+
+/* ── Datei-Drop über WM_DROPFILES (Windows) ────────────────────────────── */
+
+#ifdef _WIN32
+static bool windrop_start(void) {
+    nhal_window_native n;
+    if (W->native(g_win, &n).code != NHAL_OK) return false;
+    static const wchar_t files[] = L"C:\\nhal test\\ä.txt\0C:\\b\0"; /* doppelt beendet */
+    HGLOBAL h = GlobalAlloc(GHND, sizeof(DROPFILES) + sizeof files);
+    if (!h) return false;
+    DROPFILES* d = (DROPFILES*)GlobalLock(h);
+    d->pFiles = sizeof(DROPFILES);
+    d->pt.x = 10;
+    d->pt.y = 20;
+    d->fWide = TRUE;
+    memcpy((char*)d + sizeof(DROPFILES), files, sizeof files);
+    GlobalUnlock(h);
+    if (!PostMessageW((HWND)n.handle, WM_DROPFILES, (WPARAM)h, 0)) { /* DragFinish gibt h frei */
+        GlobalFree(h);
+        return false;
+    }
+    return true;
+}
+
+static void step_windrop(void) {
+    collect();
+    int got = 0;
+    for (int i = 0; i < g_nseen; ++i) {
+        const nhal_input_event* e = &g_seen[i];
+        if (e->type != NHAL_EVENT_FILE_DROP) continue;
+        CHECK(e->window == g_win && e->drop.count == 2 && e->drop.index == (uint32_t)got);
+        CHECK(e->drop.x > 0.0f && e->drop.y > 0.0f);
+        CHECK(strcmp(g_seen_text[i], got == 0 ? "C:/nhal test/ä.txt" : "C:/b") == 0);
+        ++got;
+    }
+    if (got < 2 && ++g_frames < 200) return;
+    CHECK(got == 2);
+    printf("window_test: %d Dateien über WM_DROPFILES abgelegt\n", got);
+    finish();
+}
+#endif
 
 /* ── Datei-Drop über XDND (X11): der Test ist das Quellprogramm ─────────── */
 
@@ -401,6 +446,14 @@ static void step_wait_resize(void) {
             CHECK_OK(W->size(g_win, &sz));
             CHECK(sz.width == 400 && sz.height == 300);
             printf("window_test: RESIZE auf 400×300 angekommen\n");
+#ifdef _WIN32
+            if (windrop_start()) {
+                g_nseen = 0;
+                g_frames = 0;
+                g_step = 4;
+                return;
+            }
+#endif
 #if defined(__linux__)
             if (g_raw && xdnd_start()) {
                 g_nseen = 0;
@@ -427,6 +480,9 @@ static void frame(void) {
     case 1: step_check_keys(); break;
 #if defined(__linux__)
     case 3: step_xdnd(); break;
+#endif
+#ifdef _WIN32
+    case 4: step_windrop(); break;
 #endif
     default: step_wait_resize(); break;
     }

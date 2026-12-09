@@ -39,6 +39,10 @@
  *     inject_key über XSendEvent. Wayland: HiDPI über die Ausgaben,
  *     inject_key durch dieselbe xkb-Übersetzung (ein Client kann sich unter
  *     Wayland keine Eingaben schicken), HIDDEN nimmt dem Fenster die Rolle.
+ *   - Windows: Win32 mit Per-Monitor-DPI. Datei-Drops (WM_DROPFILES, Pfade
+ *     mit '/'), Eingabemethoden (TEXT_EDITING aus WM_IME_COMPOSITION, das
+ *     Kompositionsfenster des Systems ist aus), Touch und Stift über
+ *     WM_POINTER (ab Windows 8; der Stift zusätzlich als Maus).
  *   - Web: ein Fenster ist eine Canvas (vorhandene per CSS-Selektor oder neu
  *     angelegte). Titel setzt document.title. wait_events kann nicht
  *     blockieren. QUIT gibt es nicht. Abgelegte Dateien schreibt NHAL ins

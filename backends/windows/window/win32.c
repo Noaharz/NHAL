@@ -8,12 +8,25 @@
  * inject_key läuft durch dieselbe Übersetzung wie WM_KEYDOWN; den Text bildet
  * ToUnicodeEx mit den angegebenen Modifikatoren, ohne den Tastaturzustand
  * des Systems zu ändern.
- * Noch nicht: Datei-Drops, Touch und Stift, IME-Vorschau (TEXT_EDITING).
+ * Datei-Drops über WM_DROPFILES (je Datei ein FILE_DROP, Pfade mit '/').
+ * Eingabemethoden: WM_IME_COMPOSITION liefert die laufende Komposition als
+ * TEXT_EDITING (Cursor in Bytes), der fertige Text kommt wie sonst über
+ * WM_CHAR; das Kompositionsfenster des Systems ist aus, die App zeichnet die
+ * Vorschau selbst (wie unter macOS und Wayland). text_input(false) schaltet
+ * die Eingabemethode für das Fenster ab.
+ * Touch und Stift über WM_POINTER* (ab Windows 8, zur Laufzeit gesucht):
+ * Touch nur als TOUCH (keine Mausereignisse, wie unter Wayland), der Stift als
+ * PEN und zusätzlich als Maus (wie unter macOS und Wayland).
  * Threads: alle Aufrufe aus dem Thread, der die Fenster anlegt.
  */
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00 /* Zeiger-Typen (POINTER_INFO …) aus winuser.h */
+#endif
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <imm.h>
+#include <shellapi.h>
 
 #include "nhal/features/window/basic.h"
 #include "common/window/queue.h"
@@ -52,6 +65,9 @@ static struct {
     LARGE_INTEGER freq;
     nhal_evq q;
     UINT (WINAPI* dpi_for_window)(HWND);
+    BOOL (WINAPI* pointer_type)(UINT32, POINTER_INPUT_TYPE*);
+    BOOL (WINAPI* pointer_touch)(UINT32, POINTER_TOUCH_INFO*);
+    BOOL (WINAPI* pointer_pen)(UINT32, POINTER_PEN_INFO*);
     BOOL (WINAPI* adjust_for_dpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 } X;
 
@@ -300,6 +316,117 @@ static void update_size(w_window* w, bool notify) {
     nhal_evq_push(&X.q, &e);
 }
 
+/* UTF-16 → UTF-8; Länge ohne Nullbyte, 0 bei Fehler. */
+static int utf8_of(const wchar_t* s, int n, char* out, int cap) {
+    if (n == 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    const int len = WideCharToMultiByte(CP_UTF8, 0, s, n, out, cap - 1, NULL, NULL);
+    out[len > 0 ? len : 0] = '\0';
+    return len > 0 ? len : 0;
+}
+
+static void on_drop(w_window* w, HDROP d) {
+    POINT p = { 0, 0 };
+    DragQueryPoint(d, &p);
+    const UINT count = DragQueryFileW(d, 0xFFFFFFFFu, NULL, 0);
+    for (UINT i = 0; i < count; ++i) {
+        wchar_t wide[1024];
+        if (!DragQueryFileW(d, i, wide, 1024)) continue;
+        char path[NHAL_EVQ_STR];
+        if (!utf8_of(wide, -1, path, (int)sizeof path) || !path[0]) continue;
+        for (char* c = path; *c; ++c)
+            if (*c == '\\') *c = '/'; /* wie überall in NHAL */
+        nhal_input_event e;
+        memset(&e, 0, sizeof e);
+        e.type = NHAL_EVENT_FILE_DROP;
+        e.window = w->id;
+        e.time = now_seconds();
+        e.drop.path = path;
+        e.drop.x = (float)p.x / w->scale;
+        e.drop.y = (float)p.y / w->scale;
+        e.drop.index = i;
+        e.drop.count = count;
+        nhal_evq_push(&X.q, &e);
+    }
+    DragFinish(d);
+}
+
+/* Laufende Komposition als TEXT_EDITING; leer = Komposition vorbei. */
+static void ime_editing(w_window* w, HIMC imc) {
+    wchar_t comp[256];
+    LONG bytes = imc ? ImmGetCompositionStringW(imc, GCS_COMPSTR, comp, (DWORD)sizeof comp) : 0;
+    if (bytes < 0) bytes = 0;
+    const int n = (int)(bytes / (LONG)sizeof(wchar_t));
+    LONG cur = imc ? ImmGetCompositionStringW(imc, GCS_CURSORPOS, NULL, 0) : 0;
+    if (cur < 0 || cur > n) cur = n;
+    char text[NHAL_EVQ_STR];
+    utf8_of(comp, n, text, (int)sizeof text);
+    char head[NHAL_EVQ_STR];
+    const int cursor = utf8_of(comp, (int)cur, head, (int)sizeof head);
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_TEXT_EDITING;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.text.text = text;
+    e.text.cursor = cursor;
+    e.text.selection_length = 0;
+    nhal_evq_push(&X.q, &e);
+}
+
+/* WM_POINTER*: true = als Touch oder Stift gemeldet. */
+static bool on_pointer(w_window* w, UINT msg, WPARAM wp) {
+    if (!X.pointer_type) return false;
+    const UINT32 id = GET_POINTERID_WPARAM(wp);
+    POINTER_INPUT_TYPE type = PT_POINTER;
+    if (!X.pointer_type(id, &type)) return false;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.window = w->id;
+    e.time = now_seconds();
+    const POINTER_INFO* info = NULL;
+    POINTER_TOUCH_INFO touch;
+    POINTER_PEN_INFO pen;
+    if (type == PT_TOUCH && X.pointer_touch && X.pointer_touch(id, &touch)) {
+        info = &touch.pointerInfo;
+        e.type = NHAL_EVENT_TOUCH;
+        e.touch.id = id;
+        e.touch.pressure = (touch.touchMask & TOUCH_MASK_PRESSURE) ? (float)touch.pressure / 1024.0f : 1.0f;
+    } else if (type == PT_PEN && X.pointer_pen && X.pointer_pen(id, &pen)) {
+        info = &pen.pointerInfo;
+        e.type = NHAL_EVENT_PEN;
+        e.pen.id = id;
+        e.pen.pressure = (pen.penMask & PEN_MASK_PRESSURE) ? (float)pen.pressure / 1024.0f : 0.0f;
+        e.pen.tilt_x = (pen.penMask & PEN_MASK_TILT_X) ? (float)pen.tiltX / 90.0f : 0.0f;
+        e.pen.tilt_y = (pen.penMask & PEN_MASK_TILT_Y) ? (float)pen.tiltY / 90.0f : 0.0f;
+        e.pen.eraser = (pen.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED)) != 0;
+        e.pen.contact = (info->pointerFlags & POINTER_FLAG_INCONTACT) != 0;
+        e.pen.buttons = (pen.penFlags & PEN_FLAG_BARREL) ? 1u : 0u;
+    } else {
+        return false; /* Maus oder Touchpad: weiter über die Mausnachrichten */
+    }
+    POINT p = info->ptPixelLocation;
+    ScreenToClient(w->hwnd, &p);
+    const float x = (float)p.x / w->scale, y = (float)p.y / w->scale;
+    nhal_pointer_phase phase = NHAL_POINTER_MOVE;
+    if (info->pointerFlags & POINTER_FLAG_CANCELED) phase = NHAL_POINTER_CANCEL;
+    else if (msg == WM_POINTERDOWN) phase = NHAL_POINTER_DOWN;
+    else if (msg == WM_POINTERUP) phase = NHAL_POINTER_UP;
+    if (e.type == NHAL_EVENT_TOUCH) {
+        e.touch.phase = phase;
+        e.touch.x = x;
+        e.touch.y = y;
+    } else {
+        e.pen.phase = phase;
+        e.pen.x = x;
+        e.pen.y = y;
+    }
+    nhal_evq_push(&X.q, &e);
+    return true;
+}
+
 static unsigned scan_of(LPARAM lp) { return (unsigned)((lp >> 16) & 0xFF) | ((lp & (1 << 24)) ? 0x100u : 0u); }
 
 static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -398,6 +525,29 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_CLOSE: push_simple(w, NHAL_EVENT_WINDOW_CLOSE); return 0; /* die App entscheidet */
+    case WM_DROPFILES: on_drop(w, (HDROP)wp); return 0;
+    case WM_IME_SETCONTEXT:
+        lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW; /* die App zeichnet die Vorschau */
+        break;
+    case WM_IME_STARTCOMPOSITION: return 0;
+    case WM_IME_COMPOSITION:
+        if (w->text_input && (lp & GCS_COMPSTR)) {
+            const HIMC imc = ImmGetContext(h);
+            ime_editing(w, imc);
+            if (imc) ImmReleaseContext(h, imc);
+        }
+        break; /* GCS_RESULTSTR kommt über DefWindowProc als WM_CHAR */
+    case WM_IME_ENDCOMPOSITION:
+        if (w->text_input) ime_editing(w, NULL);
+        return 0;
+    case WM_POINTERDOWN:
+    case WM_POINTERUPDATE:
+    case WM_POINTERUP: {
+        POINTER_INPUT_TYPE type = PT_POINTER;
+        const bool handled = on_pointer(w, msg, wp);
+        if (handled && X.pointer_type && X.pointer_type(GET_POINTERID_WPARAM(wp), &type) && type == PT_TOUCH) return 0;
+        break; /* Stift: DefWindowProc erzeugt dazu Mausnachrichten */
+    }
     case WM_ERASEBKGND: return 1;
     default: break;
     }
@@ -451,6 +601,7 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
     if (!id) id = X.next_id = 1;
     w->id = id;
     w->text_input = true;
+    DragAcceptFiles(w->hwnd, TRUE);
     w->scale = dpi_scale(w->hwnd);
     int ow, oh;
     outer_size(w->hwnd, (uint32_t)((float)width * w->scale + 0.5f), (uint32_t)((float)height * w->scale + 0.5f), &ow, &oh);
@@ -544,6 +695,8 @@ static nhal_status win_text_input(uint32_t id, bool enabled) {
     w_window* w = find(id);
     if (!w) return no_window();
     w->text_input = enabled;
+    /* Ohne Texteingabe auch keine Eingabemethode (sonst fängt sie Tasten ab). */
+    ImmAssociateContextEx(w->hwnd, NULL, enabled ? IACE_DEFAULT : 0);
     return nhal_status_ok();
 }
 
@@ -600,6 +753,9 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
         if (set_ctx) set_ctx((HANDLE)(intptr_t)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2; schon gesetzt ist auch gut */
         X.dpi_for_window = (UINT(WINAPI*)(HWND))(void*)GetProcAddress(user32, "GetDpiForWindow");
         X.adjust_for_dpi = (BOOL(WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT))(void*)GetProcAddress(user32, "AdjustWindowRectExForDpi");
+        X.pointer_type = (BOOL(WINAPI*)(UINT32, POINTER_INPUT_TYPE*))(void*)GetProcAddress(user32, "GetPointerType");
+        X.pointer_touch = (BOOL(WINAPI*)(UINT32, POINTER_TOUCH_INFO*))(void*)GetProcAddress(user32, "GetPointerTouchInfo");
+        X.pointer_pen = (BOOL(WINAPI*)(UINT32, POINTER_PEN_INFO*))(void*)GetProcAddress(user32, "GetPointerPenInfo");
     }
     return nhal_evq_init(&X.q, allocator);
 }

@@ -13,8 +13,8 @@ note = "Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Tou
 [platforms.windows]
 policy = "native"
 sources = ["backends/windows/window/win32.c"]
-link = ["user32"]
-note = "Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau"
+link = ["user32", "shell32", "imm32"]
+note = "Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI; Datei-Drops (WM_DROPFILES), Eingabemethoden (TEXT_EDITING aus WM_IME_COMPOSITION), Touch und Stift über WM_POINTER (Stift dazu als Maus)"
 
 [platforms.linux]
 policy = "native"

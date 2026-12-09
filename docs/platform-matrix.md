@@ -174,7 +174,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `ui.basic` auf Web (WebAssembly): plattformunabhängig über gfx2d.batch
 - `ui.basic` auf Konsolen: über das externe gfx.device-Backend
 - `window.basic` auf macOS (Apple Silicon): Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)
-- `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI. Noch ohne Datei-Drops, Touch, Stift und IME-Vorschau
+- `window.basic` auf Windows: Win32; Tasten nach Scancode, Text aus WM_CHAR, Per-Monitor-DPI; Datei-Drops (WM_DROPFILES), Eingabemethoden (TEXT_EDITING aus WM_IME_COMPOSITION), Touch und Stift über WM_POINTER (Stift dazu als Maus)
 - `window.basic` auf Linux: Wayland (xdg-shell, xkbcommon; Drops, Touch, Stift, text-input-v3, Rahmen über libdecor, falls installiert) oder X11/Xlib (Drops über XDND), Wahl beim Start (WAYLAND_DISPLAY, NHAL_WINDOW_BACKEND)
 - `window.basic` auf Xernel: braucht einen Fenster-Server in Xernel
 - `window.basic` auf Web (WebAssembly): Canvas und DOM-Ereignisse (Pointer Events, IME über ein verstecktes Textfeld); kein QUIT, wait_events blockiert nicht
