@@ -131,6 +131,13 @@ pub struct nhal_sys_info_v1 {
     pub get: unsafe extern "C" fn(*mut nhal_sys_info_data) -> nhal_status,
 }
 
+/* sys.process v1 */
+#[repr(C)]
+pub struct nhal_sys_process_v1 {
+    pub struct_size: u32,
+    pub resident_bytes: unsafe extern "C" fn(*mut u64) -> nhal_status,
+}
+
 /* fs.file v1 */
 #[repr(C)]
 pub struct nhal_file {

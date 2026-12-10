@@ -20,7 +20,7 @@ Check(Library.Platform.Length > 0, "Plattformname");
 try { using var bad = new Context(Request.Need("time.monotonic", 99)); Check(false, "Version 99 abgelehnt"); }
 catch (NhalException e) { Check(e.Feature == "time.monotonic" && e.Reason.Length > 0, "Fehler nennt Feature und Grund"); }
 
-using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("gibt.es.nicht", 1),
+using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sys.info", 1), Request.Want("sys.process", 1), Request.Want("gibt.es.nicht", 1),
                              Request.Want("fs.file", 1), Request.Want("compute.tensor_basic", 1), Request.Want("net.tls", 1),
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
@@ -56,6 +56,15 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
     {
         Check(si.OsName.Length > 0 && si.LogicalCores >= 1 && si.MemoryBytes > 0, "sys.info");
         Console.WriteLine($"csharp_test: {si.OsName} {si.OsVersion} {si.Arch}, {si.LogicalCores} Kerne");
+    }
+    if (ctx.ResidentBytes is ulong rbBefore)
+    {
+        var block = new byte[64 << 20];
+        for (int i = 0; i < block.Length; i += 4096) block[i] = 1;
+        var rbAfter = ctx.ResidentBytes ?? 0;
+        Check(rbBefore >= 256u << 10 && rbAfter > rbBefore + (32u << 20), "sys.process wächst mit belegtem Speicher");
+        Console.WriteLine($"csharp_test: sys.process {rbBefore >> 20} MiB -> {rbAfter >> 20} MiB");
+        GC.KeepAlive(block);
     }
     var fs = ctx.Files;
     if (fs is not null)

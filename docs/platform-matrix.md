@@ -36,6 +36,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
+| `sys.process` – Kennzahlen des eigenen Prozesses (belegter Arbeitsspeicher) | 1 | experimental | nativ | nativ | nativ | abgelehnt | abgelehnt | extern |
 | `sys.shell` – Programm-, Ressourcen- und Nutzerdaten-Ordner; URLs und Dateien im System öffnen | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `text.truetype` – TrueType- und OpenType-Schriften (glyf und CFF, variabel über gvar bzw. CFF2) lesen und mit Kantenglättung rastern (CPU), Shaping über GSUB mit Unicode-Normalisierung, arabischen, indischen, Khmer-, Myanmar- und USE-Formen, Atlas für gfx2d.batch | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `thread.basic` – Eigene Threads mit Namen, Mutex, Bedingungsvariable mit Zeitlimit, Schlafen | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
@@ -147,6 +148,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `sys.info` auf Linux: uname, sysconf, /proc/cpuinfo; physische Kerne bleiben 0
 - `sys.info` auf Xernel: uname und sysconf aus xlibc (ab Xernel 0.32.0); logical_cores = CPUs, auf denen Xernel plant (heute 1), physische Kerne und Cache-Zeile unbekannt (0)
 - `sys.info` auf Web (WebAssembly): navigator (hardwareConcurrency, deviceMemory geschätzt, userAgent)
+- `sys.process` auf macOS (Apple Silicon): task_info TASK_VM_INFO, phys_footprint
+- `sys.process` auf Windows: GetProcessMemoryInfo, WorkingSetSize (Arbeitssatz)
+- `sys.process` auf Linux: /proc/self/statm, RSS
+- `sys.process` auf Xernel: xlibc meldet den Speicher eines Prozesses noch nicht
+- `sys.process` auf Web (WebAssembly): Der Browser verrät den Speicher eines Tabs nicht
 - `sys.shell` auf macOS (Apple Silicon): NSBundle, Application Support, NSWorkspace
 - `sys.shell` auf Windows: GetModuleFileNameW, %APPDATA%, ShellExecuteW
 - `sys.shell` auf Linux: /proc/self/exe, $XDG_DATA_HOME (sonst ~/.local/share), xdg-open

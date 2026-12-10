@@ -1,0 +1,32 @@
+id = "sys.process"
+version = 1
+status = "experimental"
+summary = "Kennzahlen des eigenen Prozesses (belegter Arbeitsspeicher)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/sys/process.c"]
+note = "task_info TASK_VM_INFO, phys_footprint"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/sys/process.c"]
+link = ["psapi"]
+note = "GetProcessMemoryInfo, WorkingSetSize (Arbeitssatz)"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/sys/process.c"]
+note = "/proc/self/statm, RSS"
+
+[platforms.xernel]
+policy = "reject"
+note = "xlibc meldet den Speicher eines Prozesses noch nicht"
+
+[platforms.web]
+policy = "reject"
+note = "Der Browser verrät den Speicher eines Tabs nicht"
+
+[platforms.console]
+policy = "external"

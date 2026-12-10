@@ -137,6 +137,19 @@ public sealed unsafe class Context : IDisposable
         }
     }
 
+    /// <summary>Belegter Arbeitsspeicher des eigenen Prozesses in Bytes (sys.process); null, wenn nicht aktiv.</summary>
+    public ulong? ResidentBytes
+    {
+        get
+        {
+            var t = (N.SysProcessV1*)Table("sys.process", 1);
+            if (t == null) return null;
+            ulong v;
+            NhalException.Check(t->ResidentBytes(&v));
+            return v;
+        }
+    }
+
     /// <summary>Dateien aus fs.file; null, wenn nicht aktiv.</summary>
     public Files? Files
     {

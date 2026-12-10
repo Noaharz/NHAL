@@ -223,6 +223,17 @@ impl Context {
     }
 }
 
+impl Context {
+    /// Belegter Arbeitsspeicher des eigenen Prozesses in Bytes (sys.process), falls aktiv.
+    pub fn resident_bytes(&self) -> Option<Result<u64, Error>> {
+        self.table::<SysProcess>().map(|t| {
+            let mut v = 0u64;
+            check(unsafe { (t.resident_bytes)(&mut v) })?;
+            Ok(v)
+        })
+    }
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
         unsafe { sys::nhal_shutdown(self.raw) };
@@ -260,6 +271,15 @@ impl Feature for SysInfo {
     const NAME: &'static str = "sys.info";
     const VERSION: u32 = 1;
     type Table = sys::nhal_sys_info_v1;
+}
+
+/* ── sys.process ────────────────────────────────────────────────────────── */
+
+pub struct SysProcess;
+impl Feature for SysProcess {
+    const NAME: &'static str = "sys.process";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_process_v1;
 }
 
 #[derive(Clone, Debug)]

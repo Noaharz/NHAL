@@ -3,7 +3,7 @@
 use nhal::{
     tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioMixer, AudioOutput, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
-    SysInfo, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
+    SysInfo, SysProcess, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
 
 /* Kleine variable Testschrift: Glyphe A = Quadrat 500 breit, bei wght 900 um 300 breiter. */
@@ -23,6 +23,7 @@ fn context_features_and_errors() {
     let ctx = Context::new(&[
         Request::required::<TimeMonotonic>(),
         Request::optional::<SysInfo>(),
+        Request::optional::<SysProcess>(),
         Request::optional::<FsFile>(),
         Request::optional::<TensorBasic>(),
         Request::optional::<NetTls>(),
@@ -63,6 +64,17 @@ fn context_features_and_errors() {
         let si = si.expect("sys.info liefert Daten");
         assert!(!si.os_name.is_empty() && si.logical_cores >= 1 && si.memory_bytes > 0);
         println!("{} {} {}, {} Kerne", si.os_name, si.os_version, si.arch, si.logical_cores);
+    }
+    if let Some(rb) = ctx.resident_bytes() {
+        let before = rb.expect("sys.process liefert eine Zahl");
+        let mut block = vec![0u8; 64 << 20];
+        for i in (0..block.len()).step_by(4096) {
+            block[i] = 1;
+        }
+        let after = ctx.resident_bytes().unwrap().unwrap();
+        assert!(before >= 256 << 10 && after > before + (32 << 20), "{before} → {after}");
+        println!("sys.process: {} MiB → {} MiB", before >> 20, after >> 20);
+        std::hint::black_box(&block);
     }
     if let Some(fs) = ctx.files() {
         let dir = std::env::temp_dir().join(format!("nhal-rust-{}", std::process::id()));

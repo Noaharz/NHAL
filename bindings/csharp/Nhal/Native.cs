@@ -78,6 +78,13 @@ public unsafe struct SysInfoV1
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysProcessV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<ulong*, Status> ResidentBytes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct FileStat
 {
     public byte Exists;

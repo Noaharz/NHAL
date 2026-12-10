@@ -4,7 +4,8 @@ Dünne Hüllen um die C-Schnittstelle. Sie folgen demselben Modell wie C:
 Features mit Version anfordern, Kontext starten, Funktionstabellen einmal
 holen. Höchstens ein aktiver Kontext pro Prozess.
 
-Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `fs.file`
+Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `sys.process`
+(belegter Arbeitsspeicher), `fs.file`
 (Dateien und Ordner), `fs.async_read` und `fs.async_write` (blockierend
 verpackt), `fs.nworld`
 (Container lesen und schreiben), `compute.tensor_basic` (float32-Tensoren,

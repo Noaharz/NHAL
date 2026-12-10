@@ -118,7 +118,8 @@
    und Vokal-Einschränkungen außerhalb der indischen Schriften), bei
    rund 61 000 Kategorienfolgen Glyph für Glyph und Cluster für Cluster
    gleich.
-5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM),
+5. ✅ **System:** `sys.info` (OS, Architektur, CPU, Kerne, RAM), ✅ `sys.process`
+   (belegter Arbeitsspeicher des eigenen Prozesses; macOS, Linux, Windows),
    `sys.crash_report` (Signal-Handler auf eigenem Stack, Stack-Abzug,
    Kette zu früheren Handlern, `previous()` beim nächsten Start; Web über
    Fehlerereignisse und localStorage), `thread.basic` (Threads mit Namen,
