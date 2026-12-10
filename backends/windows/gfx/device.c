@@ -278,6 +278,9 @@ static DXGI_FORMAT dxgi_format(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
     case NHAL_GFX_FORMAT_DEPTH16_UNORM: return DXGI_FORMAT_D16_UNORM;
     case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return DXGI_FORMAT_D24_UNORM_S8_UINT;
+    case NHAL_GFX_FORMAT_R16_FLOAT: return DXGI_FORMAT_R16_FLOAT;
+    case NHAL_GFX_FORMAT_RG16_FLOAT: return DXGI_FORMAT_R16G16_FLOAT;
+    case NHAL_GFX_FORMAT_RGBA16_UNORM: return DXGI_FORMAT_R16G16B16A16_UNORM;
     default: return DXGI_FORMAT_UNKNOWN;
     }
 }
@@ -804,6 +807,31 @@ static void gfx_info(nhal_gfx_info* out) {
     out->timestamp_period = V.timestamp_period;
     out->max_texture_size = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     out->max_buffer_size = 1ull << 31;
+    out->max_color_targets = NHAL_GFX_MAX_COLOR_TARGETS; /* D3D12: 8 */
+    out->max_color_bytes_per_sample = NHAL_GFX_MAX_COLOR_TARGETS * 16u;
+    out->max_sampled_textures_per_stage = NHAL_GFX_MAX_BINDINGS; /* Tabellen, Stufe 1 erlaubt 128 */
+    out->max_samplers_per_stage = NHAL_GFX_MAX_SAMPLER_SLOTS;
+    out->max_storage_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS; /* Root-Deskriptoren, zusammen höchstens 64 DWORDs */
+    out->max_uniform_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
+}
+
+static uint32_t format_support(nhal_gfx_format f) {
+    if (!V.dev || !nhal_gfx_format_bytes(f)) return 0;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT fs;
+    memset(&fs, 0, sizeof fs);
+    fs.Format = dxgi_format(f);
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof fs))) return 0;
+    const UINT x = (UINT)fs.Support1;
+    uint32_t r = 0;
+    if (x & (D3D12_FORMAT_SUPPORT1_SHADER_LOAD | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) || nhal_gfx_is_depth(f))
+        r |= NHAL_GFX_FORMAT_SUPPORT_SAMPLED; /* Tiefe liest NHAL über ein Farbformat */
+    if ((x & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) && !nhal_gfx_is_depth(f)) r |= NHAL_GFX_FORMAT_SUPPORT_FILTER;
+    if (x & (D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL))
+        r |= NHAL_GFX_FORMAT_SUPPORT_RENDER_TARGET;
+    if (x & D3D12_FORMAT_SUPPORT1_BLENDABLE) r |= NHAL_GFX_FORMAT_SUPPORT_BLEND;
+    if ((x & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) && nhal_gfx_is_storage_format(f))
+        r |= NHAL_GFX_FORMAT_SUPPORT_STORAGE;
+    return r;
 }
 
 static bool gfx_take_error(char* buf, size_t cap) {
@@ -1590,6 +1618,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_color_bytes(&shape, NHAL_GFX_MAX_COLOR_TARGETS * 16u)).code) return s;
     if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
     nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)zalloc(sizeof *p);
@@ -2151,6 +2180,8 @@ static bool check_slot(nhal_gfx_pass* p, uint32_t slot) {
 
 static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_buffer_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
@@ -2172,6 +2203,8 @@ static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* 
 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_sampler_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
     p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     memset(&p->res[slot], 0, sizeof p->res[slot]);
@@ -3072,7 +3105,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

@@ -126,6 +126,12 @@ def _bindings(data: dict, src: Path) -> tuple[list[Binding], int]:
         k = _binding_kind(p, declared)
         if k:
             out.append(Binding(p["name"], b.get("space", 0), b["index"], *k))
+    seen: dict[int, str] = {}
+    for b in out:  # NHAL: ein Slot nur einmal je Pipeline, über Gruppen und Arten hinweg
+        if b.slot in seen:
+            raise ShaderError(f"{src.name}: Slot {b.slot} doppelt ({seen[b.slot]} und {b.name}) – "
+                              "WGSL und Vulkan verlangen eindeutige Slots")
+        seen[b.slot] = b.name
     return sorted(out, key=lambda x: (x.group, x.slot)), constants
 
 

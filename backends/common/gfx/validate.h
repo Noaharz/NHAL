@@ -113,9 +113,12 @@ static inline uint32_t nhal_gfx_format_bytes(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_R32_FLOAT:
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT:
     case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return 4;
-    case NHAL_GFX_FORMAT_DEPTH16_UNORM: return 2;
+    case NHAL_GFX_FORMAT_DEPTH16_UNORM:
+    case NHAL_GFX_FORMAT_R16_FLOAT: return 2;
+    case NHAL_GFX_FORMAT_RG16_FLOAT: return 4;
     case NHAL_GFX_FORMAT_RG32_FLOAT:
-    case NHAL_GFX_FORMAT_RGBA16_FLOAT: return 8;
+    case NHAL_GFX_FORMAT_RGBA16_FLOAT:
+    case NHAL_GFX_FORMAT_RGBA16_UNORM: return 8;
     case NHAL_GFX_FORMAT_RGBA32_FLOAT: return 16;
     default: return 0;
     }
@@ -138,6 +141,60 @@ static inline nhal_gfx_format nhal_gfx_srgb_partner(nhal_gfx_format f) {
     }
 }
 static inline bool nhal_gfx_is_color(nhal_gfx_format f) { return nhal_gfx_format_bytes(f) && !nhal_gfx_is_depth(f); }
+
+/* Bytes, die die Farbziele je Pixel im Kachelspeicher belegen – nach der
+ * Regel von WebGPU (maxColorAttachmentBytesPerSample): jedes Ziel auf seine
+ * Ausrichtung gerundet, 8-Bit-Formate mit vier Kanälen zählen 8. */
+static inline uint32_t nhal_gfx_color_bytes(uint32_t count, const nhal_gfx_format* formats) {
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t cost, align;
+        switch (formats[i]) {
+        case NHAL_GFX_FORMAT_R8_UNORM: cost = 1; align = 1; break;
+        case NHAL_GFX_FORMAT_R16_FLOAT: cost = 2; align = 2; break;
+        case NHAL_GFX_FORMAT_RG16_FLOAT: cost = 4; align = 2; break;
+        case NHAL_GFX_FORMAT_R32_FLOAT: cost = 4; align = 4; break;
+        case NHAL_GFX_FORMAT_RGBA8_UNORM:
+        case NHAL_GFX_FORMAT_RGBA8_SRGB:
+        case NHAL_GFX_FORMAT_BGRA8_UNORM:
+        case NHAL_GFX_FORMAT_BGRA8_SRGB: cost = 8; align = 1; break;
+        case NHAL_GFX_FORMAT_RGBA16_FLOAT:
+        case NHAL_GFX_FORMAT_RGBA16_UNORM: cost = 8; align = 2; break;
+        case NHAL_GFX_FORMAT_RG32_FLOAT: cost = 8; align = 4; break;
+        case NHAL_GFX_FORMAT_RGBA32_FLOAT: cost = 16; align = 4; break;
+        default: cost = 0; align = 1; break;
+        }
+        total = (total + align - 1u) / align * align + cost;
+    }
+    return total;
+}
+
+static inline bool nhal_gfx_is_storage_format(nhal_gfx_format f) {
+    return f == NHAL_GFX_FORMAT_RGBA8_UNORM || f == NHAL_GFX_FORMAT_R32_FLOAT || f == NHAL_GFX_FORMAT_RGBA16_FLOAT ||
+           f == NHAL_GFX_FORMAT_RGBA32_FLOAT || f == NHAL_GFX_FORMAT_RG32_FLOAT;
+}
+
+/* format_support() der Backends: filter32 = 32-Bit-Float filterbar,
+ * unorm16 = RGBA16_UNORM vorhanden (Web nur mit Adapter-Feature). */
+static inline uint32_t nhal_gfx_format_support_of(nhal_gfx_format f, bool filter32, bool unorm16) {
+    if (!nhal_gfx_format_bytes(f)) return 0;
+    if (nhal_gfx_is_depth(f)) return NHAL_GFX_FORMAT_SUPPORT_SAMPLED | NHAL_GFX_FORMAT_SUPPORT_RENDER_TARGET;
+    if (f == NHAL_GFX_FORMAT_RGBA16_UNORM && !unorm16) return 0;
+    const bool f32 = f == NHAL_GFX_FORMAT_R32_FLOAT || f == NHAL_GFX_FORMAT_RG32_FLOAT || f == NHAL_GFX_FORMAT_RGBA32_FLOAT;
+    uint32_t r = NHAL_GFX_FORMAT_SUPPORT_SAMPLED | NHAL_GFX_FORMAT_SUPPORT_RENDER_TARGET;
+    if (!f32 || filter32) r |= NHAL_GFX_FORMAT_SUPPORT_FILTER;
+    if (!f32) r |= NHAL_GFX_FORMAT_SUPPORT_BLEND;
+    if (nhal_gfx_is_storage_format(f)) r |= NHAL_GFX_FORMAT_SUPPORT_STORAGE;
+    return r;
+}
+
+static inline bool nhal_gfx_is_buffer_binding(nhal_gfx_binding_kind k) {
+    return k == NHAL_GFX_BIND_UNIFORM_BUFFER || k == NHAL_GFX_BIND_STORAGE_BUFFER ||
+           k == NHAL_GFX_BIND_READ_STORAGE_BUFFER || k == NHAL_GFX_BIND_ACCELERATION_STRUCTURE;
+}
+static inline bool nhal_gfx_is_sampler_binding(nhal_gfx_binding_kind k) {
+    return k == NHAL_GFX_BIND_SAMPLER || k == NHAL_GFX_BIND_COMPARISON_SAMPLER;
+}
 
 static inline nhal_status nhal_gfx_check_buffer_desc(const nhal_gfx_buffer_desc* d) {
     if (!d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pufferbeschreibung fehlt");
@@ -176,9 +233,7 @@ static inline nhal_status nhal_gfx_check_texture_desc(const nhal_gfx_texture_des
     while (edge >>= 1) ++most;
     if (d->mip_levels > most)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "mip_levels über 1 + log2 der größten Kante");
-    if ((d->usage & NHAL_GFX_TEXTURE_STORAGE) && d->format != NHAL_GFX_FORMAT_RGBA8_UNORM &&
-        d->format != NHAL_GFX_FORMAT_R32_FLOAT && d->format != NHAL_GFX_FORMAT_RGBA16_FLOAT &&
-        d->format != NHAL_GFX_FORMAT_RGBA32_FLOAT && d->format != NHAL_GFX_FORMAT_RG32_FLOAT)
+    if ((d->usage & NHAL_GFX_TEXTURE_STORAGE) && !nhal_gfx_is_storage_format(d->format))
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Format geht nicht als Storage-Textur");
     if (d->sample_count > 1u) {
         if (d->sample_count != 4u) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "sample_count: 1 oder 4");
@@ -268,6 +323,10 @@ static inline nhal_status nhal_gfx_copy_layout(const nhal_gfx_binding_desc* b, u
         used |= 1u << b[i].slot;
         if (b[i].kind < NHAL_GFX_BIND_UNIFORM_BUFFER || b[i].kind > NHAL_GFX_BIND_COMPARISON_SAMPLER)
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Bindungsart");
+        if (nhal_gfx_is_buffer_binding(b[i].kind) && b[i].slot >= NHAL_GFX_MAX_BUFFER_SLOTS)
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer-Slot über NHAL_GFX_MAX_BUFFER_SLOTS (0..25)");
+        if (nhal_gfx_is_sampler_binding(b[i].kind) && b[i].slot >= NHAL_GFX_MAX_SAMPLER_SLOTS)
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler-Slot über NHAL_GFX_MAX_SAMPLER_SLOTS (0..15)");
         if (b[i].dimension > NHAL_GFX_DIM_CUBE ||
             (b[i].dimension > NHAL_GFX_DIM_2D && b[i].kind != NHAL_GFX_BIND_SAMPLED_TEXTURE &&
              b[i].kind != NHAL_GFX_BIND_DEPTH_TEXTURE))
@@ -329,6 +388,16 @@ static inline nhal_status nhal_gfx_check_vertex_layouts(const nhal_gfx_vertex_bu
     return nhal_status_ok();
 }
 
+/* Slot für pass_set_buffer/_texture/_sampler und TLAS: Bereich je Art. */
+static inline nhal_status nhal_gfx_check_buffer_slot(uint32_t slot) {
+    return slot < NHAL_GFX_MAX_BUFFER_SLOTS ? nhal_status_ok()
+                                            : nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer-Slot über NHAL_GFX_MAX_BUFFER_SLOTS (0..25)");
+}
+static inline nhal_status nhal_gfx_check_sampler_slot(uint32_t slot) {
+    return slot < NHAL_GFX_MAX_SAMPLER_SLOTS ? nhal_status_ok()
+                                             : nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler-Slot über NHAL_GFX_MAX_SAMPLER_SLOTS (0..15)");
+}
+
 /* Form der Ziele eines Render-Passes; jede Render-Pipeline führt dieselbe mit. */
 typedef struct nhal_gfx_pass_shape {
     uint32_t color_count;
@@ -346,6 +415,14 @@ static inline bool nhal_gfx_shape_equal(const nhal_gfx_pass_shape* a, const nhal
 }
 
 static inline uint32_t nhal_gfx_samples(uint32_t sample_count) { return sample_count > 1u ? sample_count : 1u; }
+
+/* Farbziele passen in max_color_bytes_per_sample des Geräts? */
+static inline nhal_status nhal_gfx_check_color_bytes(const nhal_gfx_pass_shape* shape, uint32_t limit) {
+    if (nhal_gfx_color_bytes(shape->color_count, shape->colors) > limit)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED,
+                                 "Farbziele belegen zusammen mehr Bytes je Pixel als info().max_color_bytes_per_sample");
+    return nhal_status_ok();
+}
 
 /* Farbziele, Tiefe und Pipeline-Zustand einer Render- oder Mesh-Pipeline. */
 static inline nhal_status nhal_gfx_check_targets(uint32_t color_count, const nhal_gfx_color_target* colors,

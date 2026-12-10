@@ -80,6 +80,9 @@ MTLPixelFormat nhal_mtl_pixel_format(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return MTLPixelFormatDepth32Float;
     case NHAL_GFX_FORMAT_DEPTH16_UNORM: return MTLPixelFormatDepth16Unorm;
     case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return MTLPixelFormatDepth32Float_Stencil8; /* Apple: kein Depth24 */
+    case NHAL_GFX_FORMAT_R16_FLOAT: return MTLPixelFormatR16Float;
+    case NHAL_GFX_FORMAT_RG16_FLOAT: return MTLPixelFormatRG16Float;
+    case NHAL_GFX_FORMAT_RGBA16_UNORM: return MTLPixelFormatRGBA16Unorm;
     default: return MTLPixelFormatInvalid;
     }
 }
@@ -277,6 +280,11 @@ static void gfx_poll(void) {
     }
 }
 
+/* Kachelspeicher je Pixel für alle Farbziele: Apple-GPUs 64 Bytes, sonst 128. */
+uint32_t nhal_mtl_color_bytes_limit(void) {
+    return [nhal_mtl.device supportsFamily:MTLGPUFamilyApple4] ? 64u : 128u;
+}
+
 static void gfx_info(nhal_gfx_info* out) {
     if (!out) return;
     memset(out, 0, sizeof *out);
@@ -298,6 +306,19 @@ static void gfx_info(nhal_gfx_info* out) {
     }
     out->max_texture_size = 16384;
     out->max_buffer_size = nhal_mtl.device.maxBufferLength;
+    out->max_color_targets = NHAL_GFX_MAX_COLOR_TARGETS;
+    out->max_color_bytes_per_sample = nhal_mtl_color_bytes_limit();
+    out->max_sampled_textures_per_stage = NHAL_GFX_MAX_BINDINGS; /* Metal: 128, NHAL-Slots: 32 */
+    out->max_samplers_per_stage = NHAL_GFX_MAX_SAMPLER_SLOTS;
+    out->max_storage_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
+    out->max_uniform_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
+}
+
+static uint32_t format_support(nhal_gfx_format f) {
+    if (!nhal_mtl.device) return 0;
+    bool filter32 = false;
+    if (@available(macOS 14.0, *)) filter32 = nhal_mtl.device.supports32BitFloatFiltering;
+    return nhal_gfx_format_support_of(f, filter32, true);
 }
 
 static bool gfx_take_error(char* buf, size_t cap) {
@@ -602,6 +623,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_color_bytes(&shape, nhal_mtl_color_bytes_limit())).code) return s;
     if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
@@ -1267,6 +1289,8 @@ static void bind_sampler(nhal_gfx_pass* p, uint32_t slot, id<MTLSamplerState> s)
 
 static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_buffer_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
@@ -1285,6 +1309,8 @@ static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* 
 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_sampler_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
     p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     p->applied[slot] = NULL;
@@ -1691,7 +1717,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

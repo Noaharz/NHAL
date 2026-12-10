@@ -164,6 +164,18 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   `ShaderSource.FromFiles` für die Ausgaben von `--files-out`. ✅ Bindungslisten
   (Gruppe, Slot, Art, Dimension) und Konstanten-Größe aus der Reflexion im
   Header; der Test `slang` baut seine Pipelines damit.
+- **Grenzen für Deferred-Renderer (2026-12, `gfx.device` v2 direkt geändert):**
+  ✅ bis zu 8 Farbziele (`NHAL_GFX_MAX_COLOR_TARGETS`), dazu die Bytes aller
+  Ziele je Pixel nach der WebGPU-Regel (`info().max_color_bytes_per_sample`;
+  Apple ab A11 64, WebGPU so viel der Adapter hat). ✅ Slots 0..31: Puffer
+  0..25, Sampler 0..15, Texturen 0..31; Metal-Vertexpuffer liegen jetzt auf
+  `[[buffer(26 + i)]]`. ✅ Formate R16_FLOAT, RG16_FLOAT, RGBA16_UNORM (im Web
+  nur mit `texture-formats-tier1`) und `format_support()` je Format. ✅ Test
+  `gfx_limits` (Slang): G-Buffer mit fünf Zielen, Lighting mit 12 Texturen,
+  12 Samplern und Ausgabe auf Slot 20.
+  Offen: `gfx.buffer_address` (uint64-Pufferadressen; Metal, Vulkan; D3D12
+  und Web nicht) und `gfx.atomics64` (Min/Max auf uint64; Metal ab Apple8,
+  Vulkan, D3D12 ab SM 6.6; Web nicht).
 
 ## Offene Designfragen
 

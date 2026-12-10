@@ -1107,6 +1107,9 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 }
             }
             var gi = gpu.Info;
+            Check(gi.MaxColorTargets is >= 4 and <= 8 && gi.MaxSamplersPerStage >= 16, "gfx info Grenzen");
+            var need = FormatSupportFlags.Sampled | FormatSupportFlags.RenderTarget | FormatSupportFlags.Blend;
+            Check((gpu.FormatSupport(Format.R16Float) & need) == need && (gpu.FormatSupport(Format.Rg16Float) & need) == need, "format_support 16 Bit");
             Console.WriteLine($"csharp_test: gfx.device – {gi.Backend} ({gi.DeviceName}): Puffer, Shader, Compute-Pipeline, Dispatch, Kopie, Zurücklesen");
         }
     }

@@ -145,6 +145,9 @@ VkFormat nhal_vk_format(nhal_gfx_format f) {
     case NHAL_GFX_FORMAT_DEPTH32_FLOAT: return VK_FORMAT_D32_SFLOAT;
     case NHAL_GFX_FORMAT_DEPTH16_UNORM: return VK_FORMAT_D16_UNORM;
     case NHAL_GFX_FORMAT_DEPTH24_STENCIL8: return nhal_vk.ds_format;
+    case NHAL_GFX_FORMAT_R16_FLOAT: return VK_FORMAT_R16_SFLOAT;
+    case NHAL_GFX_FORMAT_RG16_FLOAT: return VK_FORMAT_R16G16_SFLOAT;
+    case NHAL_GFX_FORMAT_RGBA16_UNORM: return VK_FORMAT_R16G16B16A16_UNORM;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
@@ -481,6 +484,8 @@ static void gfx_poll(void) {
     collect_garbage();
 }
 
+static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
 static void gfx_info(nhal_gfx_info* out) {
     if (!out) return;
     memset(out, 0, sizeof *out);
@@ -498,6 +503,32 @@ static void gfx_info(nhal_gfx_info* out) {
     out->timestamp_period = V.timestamp_period;
     out->max_texture_size = nhal_vk.props.limits.maxImageDimension2D;
     out->max_buffer_size = V.max_buffer;
+    const VkPhysicalDeviceLimits* l = &nhal_vk.props.limits;
+    out->max_color_targets = min_u32(l->maxColorAttachments, NHAL_GFX_MAX_COLOR_TARGETS);
+    out->max_color_bytes_per_sample = NHAL_GFX_MAX_COLOR_TARGETS * 16u; /* Vulkan kennt keine Grenze */
+    out->max_sampled_textures_per_stage = min_u32(l->maxPerStageDescriptorSampledImages, NHAL_GFX_MAX_BINDINGS);
+    out->max_samplers_per_stage = min_u32(l->maxPerStageDescriptorSamplers, NHAL_GFX_MAX_SAMPLER_SLOTS);
+    out->max_storage_buffers_per_stage = min_u32(l->maxPerStageDescriptorStorageBuffers, NHAL_GFX_MAX_BUFFER_SLOTS);
+    out->max_uniform_buffers_per_stage = min_u32(l->maxPerStageDescriptorUniformBuffers, NHAL_GFX_MAX_BUFFER_SLOTS);
+}
+
+/* Was das Gerät mit dem Format kann (optimale Kachelung), geschnitten mit den NHAL-Regeln. */
+static uint32_t format_support(nhal_gfx_format f) {
+    if (!nhal_vk.device || !nhal_gfx_format_bytes(f)) return 0;
+    VkFormatProperties fp;
+    memset(&fp, 0, sizeof fp);
+    vkGetPhysicalDeviceFormatProperties(nhal_vk.phys, nhal_vk_format(f), &fp);
+    const VkFormatFeatureFlags x = fp.optimalTilingFeatures;
+    const uint32_t rules = nhal_gfx_format_support_of(f, true, true);
+    uint32_t r = 0;
+    if (x & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) r |= NHAL_GFX_FORMAT_SUPPORT_SAMPLED;
+    if (x & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) r |= NHAL_GFX_FORMAT_SUPPORT_FILTER;
+    if (x & (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+        r |= NHAL_GFX_FORMAT_SUPPORT_RENDER_TARGET;
+    if (x & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) r |= NHAL_GFX_FORMAT_SUPPORT_BLEND;
+    if (x & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) r |= NHAL_GFX_FORMAT_SUPPORT_STORAGE;
+    if (nhal_gfx_is_depth(f)) r &= ~(uint32_t)NHAL_GFX_FORMAT_SUPPORT_FILTER; /* wie die anderen Backends */
+    return r & (rules | NHAL_GFX_FORMAT_SUPPORT_FILTER | NHAL_GFX_FORMAT_SUPPORT_BLEND);
 }
 
 static bool gfx_take_error(char* buf, size_t cap) {
@@ -1289,6 +1320,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_color_bytes(&shape, NHAL_GFX_MAX_COLOR_TARGETS * 16u)).code) return s;
     if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
@@ -1834,6 +1866,8 @@ static bool check_slot(nhal_gfx_pass* p, uint32_t slot) {
 
 static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_buffer_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
         REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers"));
@@ -1852,6 +1886,8 @@ static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* 
 
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
+    nhal_status ks = nhal_gfx_check_sampler_slot(slot);
+    if (ks.code) REC(p->owner, ks);
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
     p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
     p->res[slot] = (vk_slot){ VK_NULL_HANDLE, 0, 0, VK_NULL_HANDLE, s->sampler };
@@ -2659,7 +2695,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

@@ -41,8 +41,16 @@
  *   first_instance.
  *
  * Bindungen (gleich auf allen Plattformen):
- *   Jede Ressource hat eine Slot-Nummer 0..NHAL_GFX_MAX_BINDINGS-1, die in
- *   einer Pipeline nur einmal vorkommt – über alle Gruppen hinweg.
+ *   Jede Ressource hat eine Slot-Nummer 0..NHAL_GFX_MAX_BINDINGS-1 (0..31),
+ *   die in einer Pipeline nur einmal vorkommt – über alle Gruppen und Arten
+ *   hinweg (WGSL und Vulkan verlangen das). Je Art gilt ein engerer Bereich,
+ *   weil Metal getrennte, kleinere Tabellen hat:
+ *     Puffer und TLAS: 0..NHAL_GFX_MAX_BUFFER_SLOTS-1 (0..25; Metal braucht
+ *       26..29 für Vertex-Puffer und 30 für die Push-Konstanten)
+ *     Sampler:         0..NHAL_GFX_MAX_SAMPLER_SLOTS-1 (0..15)
+ *     Texturen:        0..31
+ *   Wie viele Ressourcen einer Art eine Stufe höchstens nutzen darf, sagt
+ *   info() (max_*_per_stage); WebGPU kann je nach Adapter weniger.
  *     WGSL: @group(G) @binding(SLOT)
  *     MSL:  [[buffer(SLOT)]], [[texture(SLOT)]], [[sampler(SLOT)]]
  *     GLSL: layout(set = G, binding = SLOT); Texturen als texture2D, Sampler
@@ -57,7 +65,7 @@
  *     unveränderliche Sätze von Ressourcen. Günstig für Material- und
  *     Szenendaten. Nutzt eine Pipeline Slot-Bindungen, bleibt groups[0] leer.
  *   Gruppen sind austauschbar, wenn ihre Layouts dieselben Einträge haben.
- *   Vertex-Puffer i liegen in MSL auf [[buffer(16 + i)]] (NHAL_GFX_MSL_VERTEX_BUFFER_BASE).
+ *   Vertex-Puffer i liegen in MSL auf [[buffer(26 + i)]] (NHAL_GFX_MSL_VERTEX_BUFFER_BASE).
  *
  * Push-Konstanten:
  *   Bis NHAL_GFX_MAX_CONSTANTS Bytes pro Draw, gesetzt mit pass_set_constants.
@@ -213,16 +221,18 @@
 extern "C" {
 #endif
 
-#define NHAL_GFX_MAX_BINDINGS 16u
+#define NHAL_GFX_MAX_BINDINGS 32u        /* Slots 0..31, siehe Bindungen */
+#define NHAL_GFX_MAX_BUFFER_SLOTS 26u    /* Puffer und TLAS: Slots 0..25 */
+#define NHAL_GFX_MAX_SAMPLER_SLOTS 16u   /* Sampler: Slots 0..15 */
 #define NHAL_GFX_MAX_GROUPS 3u          /* eigene Gruppen 0..2 */
 #define NHAL_GFX_CONSTANTS_GROUP 3u     /* WGSL-Gruppe der Push-Konstanten */
 #define NHAL_GFX_MAX_CONSTANTS 128u     /* Bytes */
-#define NHAL_GFX_MAX_COLOR_TARGETS 4u
+#define NHAL_GFX_MAX_COLOR_TARGETS 8u /* info().max_color_targets kann weniger sein */
 #define NHAL_GFX_MAX_VERTEX_BUFFERS 4u
 #define NHAL_GFX_MAX_VERTEX_ATTRIBUTES 8u
 #define NHAL_GFX_MAX_QUERIES 4096u
 #define NHAL_GFX_MAX_FENCES 8u          /* je Befehlsliste */
-#define NHAL_GFX_MSL_VERTEX_BUFFER_BASE 16u
+#define NHAL_GFX_MSL_VERTEX_BUFFER_BASE 26u
 #define NHAL_GFX_MSL_CONSTANTS_BUFFER 30u
 #define NHAL_GFX_WAIT_FOREVER UINT64_MAX
 
@@ -259,6 +269,13 @@ typedef struct nhal_gfx_info {
     double timestamp_period;      /* Nanosekunden pro Zeitstempel-Tick */
     uint32_t max_texture_size;    /* Kantenlänge 2D */
     uint64_t max_buffer_size;
+    /* Grenzen dieses Geräts (höchstens die NHAL_GFX_MAX_*-Werte) */
+    uint32_t max_color_targets;              /* Farbziele je Pass */
+    uint32_t max_color_bytes_per_sample;     /* Summe der Bytes aller Farbziele je Pixel */
+    uint32_t max_sampled_textures_per_stage; /* abgetastete Texturen je Shader-Stufe */
+    uint32_t max_samplers_per_stage;
+    uint32_t max_storage_buffers_per_stage;
+    uint32_t max_uniform_buffers_per_stage;
 } nhal_gfx_info;
 
 /* ── Formate ───────────────────────────────────────────────────────────── */
@@ -276,8 +293,20 @@ typedef enum nhal_gfx_format {
     NHAL_GFX_FORMAT_RGBA32_FLOAT,
     NHAL_GFX_FORMAT_DEPTH32_FLOAT,
     NHAL_GFX_FORMAT_DEPTH16_UNORM,
-    NHAL_GFX_FORMAT_DEPTH24_STENCIL8 /* mindestens 24 Bit Tiefe + 8 Bit Stencil */
+    NHAL_GFX_FORMAT_DEPTH24_STENCIL8, /* mindestens 24 Bit Tiefe + 8 Bit Stencil */
+    NHAL_GFX_FORMAT_R16_FLOAT,
+    NHAL_GFX_FORMAT_RG16_FLOAT,
+    NHAL_GFX_FORMAT_RGBA16_UNORM /* WebGPU nur mit Adapter-Feature; format_support() fragen */
 } nhal_gfx_format;
+
+/* Bits von format_support(): wofür ein Format auf diesem Gerät taugt. */
+enum {
+    NHAL_GFX_FORMAT_SUPPORT_SAMPLED = 1u << 0,       /* im Shader lesen bzw. abtasten */
+    NHAL_GFX_FORMAT_SUPPORT_FILTER = 1u << 1,        /* linear filtern */
+    NHAL_GFX_FORMAT_SUPPORT_RENDER_TARGET = 1u << 2, /* Farb- bzw. Tiefenziel */
+    NHAL_GFX_FORMAT_SUPPORT_BLEND = 1u << 3,         /* Mischen als Farbziel */
+    NHAL_GFX_FORMAT_SUPPORT_STORAGE = 1u << 4        /* Storage-Textur (schreiben) */
+};
 
 typedef enum nhal_gfx_vertex_format {
     NHAL_GFX_VERTEX_FLOAT32 = 1,
@@ -795,6 +824,8 @@ typedef struct nhal_gfx_device_v2 {
     void (*commands_generate_mipmaps)(nhal_gfx_commands* commands, nhal_gfx_texture* texture);
     /* Bits NHAL_GFX_DEPTH_RESOLVE/STENCIL_RESOLVE/RESOLVE_INDEPENDENT; 0 = kein Tiefen-Resolve. Erst nach ready(). */
     uint32_t (*depth_resolve_support)(void);
+    /* NHAL_GFX_FORMAT_SUPPORT_*-Bits; 0 = Format gibt es hier nicht. Erst nach ready(). */
+    uint32_t (*format_support)(nhal_gfx_format format);
 } nhal_gfx_device_v2;
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {

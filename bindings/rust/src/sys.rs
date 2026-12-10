@@ -1008,6 +1008,7 @@ pub const NHAL_GFX_BUFFER_STORAGE: u32 = 1 << 3;
 pub const NHAL_GFX_BUFFER_COPY_SRC: u32 = 1 << 4;
 pub const NHAL_GFX_BUFFER_COPY_DST: u32 = 1 << 5;
 pub const NHAL_GFX_STAGE_COMPUTE: u32 = 1 << 2;
+pub const NHAL_GFX_MAX_COLOR_TARGETS: usize = 8;
 pub const NHAL_GFX_BIND_UNIFORM_BUFFER: c_int = 1;
 pub const NHAL_GFX_BIND_STORAGE_BUFFER: c_int = 2;
 pub const NHAL_GFX_BIND_READ_STORAGE_BUFFER: c_int = 3;
@@ -1025,6 +1026,12 @@ pub struct nhal_gfx_info {
     pub timestamp_period: f64,
     pub max_texture_size: u32,
     pub max_buffer_size: u64,
+    pub max_color_targets: u32,
+    pub max_color_bytes_per_sample: u32,
+    pub max_sampled_textures_per_stage: u32,
+    pub max_samplers_per_stage: u32,
+    pub max_storage_buffers_per_stage: u32,
+    pub max_uniform_buffers_per_stage: u32,
 }
 
 #[repr(C)]
@@ -1143,9 +1150,10 @@ pub struct nhal_gfx_device_v2 {
     pub surface_depth: unsafe extern "C" fn(*mut nhal_gfx_surface) -> *mut nhal_gfx_texture,
     pub commands_generate_mipmaps: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_texture),
     pub depth_resolve_support: unsafe extern "C" fn() -> u32,
+    pub format_support: unsafe extern "C" fn(c_int) -> u32,
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 616);
-const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 176);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 624);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 200);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_binding_desc>() == 20);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pipeline_desc>() == 72);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_shader_desc>() == 48);
@@ -1217,7 +1225,7 @@ pub struct nhal_gfx_color_attachment {
 #[repr(C)]
 pub struct nhal_gfx_render_pass_desc {
     pub color_count: u32,
-    pub colors: [nhal_gfx_color_attachment; 4],
+    pub colors: [nhal_gfx_color_attachment; NHAL_GFX_MAX_COLOR_TARGETS],
     pub depth: *mut nhal_gfx_texture,
     pub depth_load: c_int,
     pub depth_store: c_int,
@@ -1233,7 +1241,7 @@ pub struct nhal_gfx_render_pass_desc {
     pub depth_resolve_mode: c_int,
     pub stencil_resolve_mode: c_int,
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_render_pass_desc>() == 248);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_render_pass_desc>() == 408);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_texture_desc>() == 32);
 
 /* gfx2d.batch v1 */
@@ -1480,7 +1488,7 @@ pub struct nhal_gfx_render_pipeline_desc {
     pub groups: [*const c_void; 3],
     pub constants_size: u32,
     pub color_count: u32,
-    pub colors: [nhal_gfx_color_target; 4],
+    pub colors: [nhal_gfx_color_target; NHAL_GFX_MAX_COLOR_TARGETS],
     pub depth_format: c_int,
     pub depth_test: bool,
     pub depth_write: bool,
@@ -1498,10 +1506,10 @@ pub struct nhal_gfx_render_pipeline_desc {
     pub depth_bias_slope: f32,
     pub depth_bias_clamp: f32,
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_render_pipeline_desc>() == 224);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_render_pipeline_desc>() == 272);
 const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, colors) == 88);
-const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, depth_format) == 136);
-const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, stencil_test) == 164);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, depth_format) == 184);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_render_pipeline_desc, stencil_test) == 212);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_vertex_buffer_layout>() == 108);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_sampler_desc>() == 24);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pass_desc>() == 24);
@@ -1574,7 +1582,7 @@ pub struct nhal_gfx_mesh_pipeline_desc {
     pub groups: [*const c_void; 3],
     pub constants_size: u32,
     pub color_count: u32,
-    pub colors: [nhal_gfx_color_target; 4],
+    pub colors: [nhal_gfx_color_target; NHAL_GFX_MAX_COLOR_TARGETS],
     pub depth_format: c_int,
     pub depth_test: bool,
     pub depth_write: bool,
@@ -1593,9 +1601,9 @@ pub struct nhal_gfx_mesh_shader_v1 {
     pub pipeline_create: unsafe extern "C" fn(*const nhal_gfx_mesh_pipeline_desc, *mut *mut nhal_gfx_pipeline) -> nhal_status,
     pub draw: unsafe extern "C" fn(*mut nhal_gfx_pass, u32, u32, u32),
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_pipeline_desc>() == 184);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_pipeline_desc>() == 232);
 const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, colors) == 80);
-const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, object_threads) == 152);
+const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, object_threads) == 200);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_shader_v1>() == 24);
 
 /* gfx.raytracing v1 */

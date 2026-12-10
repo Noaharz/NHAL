@@ -284,8 +284,8 @@ static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
         record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pass ist schon beendet"));
         return;
     }
-    if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BINDINGS) {
-        record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_set_tlas braucht eine gebaute TLAS und einen Slot unter 16"));
+    if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BUFFER_SLOTS) {
+        record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_set_tlas braucht eine gebaute TLAS und einen Puffer-Slot unter 26"));
         return;
     }
     p->slots[slot] = nhal_gfx_slot_accel();

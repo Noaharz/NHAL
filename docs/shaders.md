@@ -78,8 +78,9 @@ void haupt(uint3 id : SV_DispatchThreadID) { daten[id.x] = eingabe[id.x] * k.far
 ```
 
 Die Registerklasse ist `b` für Uniform, `t` für Lesen, Texturen und TLAS,
-`u` für Schreiben und `s` für Sampler. Slots sind über alle Gruppen
-eindeutig, wie in `gfx/device.h` beschrieben.
+`u` für Schreiben und `s` für Sampler. Slots sind über alle Gruppen und
+Arten eindeutig, wie in `gfx/device.h` beschrieben: Puffer und TLAS 0..25,
+Sampler 0..15, Texturen 0..31. `./nhal shader` meldet doppelte Slots.
 
 Regeln für Shader, die überall laufen:
 

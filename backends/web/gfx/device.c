@@ -40,7 +40,12 @@ EM_JS(int, gpu_js_reason, (void), { return globalThis.nhalGpu.reason; })
 EM_JS(void, gpu_js_name, (char* out, int cap), { stringToUTF8(globalThis.nhalGpu.name, out, cap); })
 EM_JS(int, gpu_js_max_texture, (void), { return globalThis.nhalGpu.device.limits.maxTextureDimension2D; })
 EM_JS(double, gpu_js_max_buffer, (void), { return globalThis.nhalGpu.device.limits.maxBufferSize; })
-EM_JS(int, gpu_js_features, (void), { const g = globalThis.nhalGpu; return (g.ts ? 1 : 0) | (g.fi ? 2 : 0); })
+EM_JS(int, gpu_js_features, (void), {
+    const g = globalThis.nhalGpu;
+    return (g.ts ? 1 : 0) | (g.fi ? 2 : 0) | (g.unorm16 ? 4 : 0) | (g.f32filter ? 8 : 0);
+})
+/* Gerätegrenze nach Name, z. B. "maxColorAttachments" */
+EM_JS(int, gpu_js_limit, (const char* name), { return globalThis.nhalGpu.device.limits[UTF8ToString(name)] | 0; })
 EM_JS(double, gpu_js_completed, (void), { const g = globalThis.nhalGpu; return g ? g.completed : 0; })
 
 EM_JS(int, gpu_js_take_error, (char* out, int cap), {
@@ -486,6 +491,10 @@ static nhal_status not_ready(void) {
 }
 
 static uint32_t max_texture(void) { return (uint32_t)gpu_js_max_texture(); }
+static uint32_t web_color_bytes_limit(void) {
+    const int v = gpu_js_limit("maxColorAttachmentBytesPerSample");
+    return v > 0 ? (uint32_t)v : 32u;
+}
 
 /* ── Gerät ─────────────────────────────────────────────────────────────── */
 
@@ -508,6 +517,11 @@ static void gfx_poll(void) {
     }
 }
 
+static uint32_t limit_of(const char* name, uint32_t cap) {
+    const int v = gpu_js_limit(name);
+    return v <= 0 ? 0u : ((uint32_t)v < cap ? (uint32_t)v : cap);
+}
+
 static void gfx_info(nhal_gfx_info* out) {
     if (!out) return;
     memset(out, 0, sizeof *out);
@@ -524,6 +538,19 @@ static void gfx_info(nhal_gfx_info* out) {
     out->timestamp_period = 1.0; /* WebGPU liefert Nanosekunden */
     out->max_texture_size = max_texture();
     out->max_buffer_size = (uint64_t)gpu_js_max_buffer();
+    out->max_color_targets = limit_of("maxColorAttachments", NHAL_GFX_MAX_COLOR_TARGETS);
+    out->max_color_bytes_per_sample = web_color_bytes_limit();
+    out->max_sampled_textures_per_stage = limit_of("maxSampledTexturesPerShaderStage", NHAL_GFX_MAX_BINDINGS);
+    out->max_samplers_per_stage = limit_of("maxSamplersPerShaderStage", NHAL_GFX_MAX_SAMPLER_SLOTS);
+    out->max_storage_buffers_per_stage = limit_of("maxStorageBuffersPerShaderStage", NHAL_GFX_MAX_BUFFER_SLOTS);
+    out->max_uniform_buffers_per_stage = limit_of("maxUniformBuffersPerShaderStage", NHAL_GFX_MAX_BUFFER_SLOTS);
+}
+
+/* RGBA16_UNORM nur mit dem Adapter-Feature texture-formats-tier1; 32-Bit-Float filtern mit float32-filterable. */
+static uint32_t format_support(nhal_gfx_format f) {
+    if (gpu_js_state() != 1) return 0;
+    const int x = gpu_js_features();
+    return nhal_gfx_format_support_of(f, (x & 8) != 0, (x & 4) != 0);
 }
 
 static bool gfx_take_error(char* buf, size_t cap) {
@@ -869,6 +896,7 @@ static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_color_bytes(&shape, web_color_bytes_limit())).code) return s;
     if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
     if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
@@ -1250,7 +1278,16 @@ static bool check_slot(nhal_gfx_pass* p, uint32_t slot) {
     return true;
 }
 
+static void pass_set_buffer_checked(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size);
 static void pass_set_buffer(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size) {
+    const nhal_status ks = nhal_gfx_check_buffer_slot(slot);
+    if (ks.code && p && p->owner) {
+        record(p->owner, ks);
+        return;
+    }
+    pass_set_buffer_checked(p, slot, b, offset, size);
+}
+static void pass_set_buffer_checked(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_buffer* b, uint64_t offset, uint64_t size) {
     if (!check_slot(p, slot)) return;
     if (!b) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer ist NULL"));
     if (offset >= b->size || (size && size > b->size - offset))
@@ -1266,7 +1303,16 @@ static void pass_set_texture(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_texture* 
     gpu_js_pass_bind(p->id, (int)slot, t->id, 0, 0);
 }
 
+static void pass_set_sampler_checked(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s);
 static void pass_set_sampler(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
+    const nhal_status ks = nhal_gfx_check_sampler_slot(slot);
+    if (ks.code && p && p->owner) {
+        record(p->owner, ks);
+        return;
+    }
+    pass_set_sampler_checked(p, slot, s);
+}
+static void pass_set_sampler_checked(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_sampler* s) {
     if (!check_slot(p, slot)) return;
     if (!s) REC(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Sampler ist NULL"));
     p->slots[slot] = nhal_gfx_slot_sampler(s->compare);
@@ -1582,7 +1628,7 @@ static const nhal_gfx_device_v2 table = {
     texture_view_create, texture_write_level, pass_set_stencil_reference, pass_barrier,
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
-    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support,
+    surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

@@ -3176,6 +3176,23 @@ pub struct GpuInfo {
     pub timestamp_period: f64,
     pub max_texture_size: u32,
     pub max_buffer_size: u64,
+    /// Farbziele je Pass (höchstens 8)
+    pub max_color_targets: u32,
+    /// Bytes aller Farbziele je Pixel (WebGPU-Regel, Apple ab A11 64)
+    pub max_color_bytes_per_sample: u32,
+    pub max_sampled_textures_per_stage: u32,
+    pub max_samplers_per_stage: u32,
+    pub max_storage_buffers_per_stage: u32,
+    pub max_uniform_buffers_per_stage: u32,
+}
+
+/// Was ein Format auf dem Gerät kann (Bits wie NHAL_GFX_FORMAT_SUPPORT_*, siehe `Gpu::format_support`).
+pub mod format_support {
+    pub const SAMPLED: u32 = 1 << 0;
+    pub const FILTER: u32 = 1 << 1;
+    pub const RENDER_TARGET: u32 = 1 << 2;
+    pub const BLEND: u32 = 1 << 3;
+    pub const STORAGE: u32 = 1 << 4;
 }
 
 /// Quelltexte eines Shader-Moduls; das Backend nimmt seine Sprache (siehe `GpuInfo::shader_language`).
@@ -3343,6 +3360,12 @@ impl<'a> Gpu<'a> {
             timestamp_period: i.timestamp_period,
             max_texture_size: i.max_texture_size,
             max_buffer_size: i.max_buffer_size,
+            max_color_targets: i.max_color_targets,
+            max_color_bytes_per_sample: i.max_color_bytes_per_sample,
+            max_sampled_textures_per_stage: i.max_sampled_textures_per_stage,
+            max_samplers_per_stage: i.max_samplers_per_stage,
+            max_storage_buffers_per_stage: i.max_storage_buffers_per_stage,
+            max_uniform_buffers_per_stage: i.max_uniform_buffers_per_stage,
         }
     }
     /// Älteste asynchrone Fehlermeldung, falls es eine gibt.
@@ -3869,6 +3892,10 @@ pub enum Format {
     Depth32Float,
     Depth16Unorm,
     Depth24Stencil8,
+    R16Float,
+    Rg16Float,
+    /// nur, wo `Gpu::format_support` es meldet (WebGPU: Adapter-Feature)
+    Rgba16Unorm,
 }
 
 /// Textur-Verwendung (Bits wie NHAL_GFX_TEXTURE_*).
@@ -3976,7 +4003,7 @@ impl<'r> Commands<'r> {
         };
         let mut d: sys::nhal_gfx_render_pass_desc = unsafe { std::mem::zeroed() };
         d.color_count = 1;
-        d.colors = [none; 4];
+        d.colors = [none; sys::NHAL_GFX_MAX_COLOR_TARGETS];
         d.colors[0] = sys::nhal_gfx_color_attachment {
             texture: target.raw,
             resolve: resolve.map_or(std::ptr::null_mut(), |t| t.raw),
@@ -4646,7 +4673,7 @@ impl Drop for Surface<'_, '_> {
 
 fn format_from_raw(v: c_int) -> Option<Format> {
     use Format::*;
-    [R8Unorm, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb, R32Float, Rg32Float, Rgba16Float, Rgba32Float, Depth32Float, Depth16Unorm, Depth24Stencil8]
+    [R8Unorm, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb, R32Float, Rg32Float, Rgba16Float, Rgba32Float, Depth32Float, Depth16Unorm, Depth24Stencil8, R16Float, Rg16Float, Rgba16Unorm]
         .into_iter()
         .find(|f| *f as c_int == v)
 }
@@ -4887,10 +4914,10 @@ impl<'a> Gpu<'a> {
             .collect();
         let (ve, fe) = (c_path(d.vertex_entry)?, c_path(d.fragment_entry)?);
         let layouts_keep: Vec<_> = d.groups.iter().flatten().map(|g| g.inner.clone()).collect();
-        if d.colors.len() > 4 {
-            return Err(bad("höchstens 4 Farbziele"));
+        if d.colors.len() > sys::NHAL_GFX_MAX_COLOR_TARGETS {
+            return Err(bad("höchstens 8 Farbziele"));
         }
-        let mut colors = [sys::nhal_gfx_color_target::default(); 4];
+        let mut colors = [sys::nhal_gfx_color_target::default(); sys::NHAL_GFX_MAX_COLOR_TARGETS];
         colors[0] = sys::nhal_gfx_color_target { format: d.color_format as c_int, blend: d.blend as c_int, write_mask: 0 };
         for (i, c) in d.colors.iter().enumerate() {
             colors[i] = sys::nhal_gfx_color_target { format: c.format as c_int, blend: c.blend as c_int, write_mask: c.write_mask };
@@ -5313,7 +5340,7 @@ pub struct DepthAttachment<'r> {
     pub resolve: Option<(&'r Texture<'r>, ResolveMode, ResolveMode)>,
 }
 
-/// Voller Render-Pass: bis zu 4 Farbziele, Tiefe/Stencil, Occlusion, Zeitstempel.
+/// Voller Render-Pass: bis zu 8 Farbziele, Tiefe/Stencil, Occlusion, Zeitstempel.
 #[derive(Clone, Copy, Default)]
 pub struct RenderPassDesc<'a, 'r> {
     pub colors: &'a [ColorAttachment<'r>],
@@ -5356,6 +5383,10 @@ impl<'a> Gpu<'a> {
     pub fn depth_resolve_support(&self) -> u32 {
         unsafe { (self.t().depth_resolve_support)() }
     }
+    /// Was das Gerät mit dem Format kann (Bits aus `format_support`); 0 = gar nicht.
+    pub fn format_support(&self, format: Format) -> u32 {
+        unsafe { (self.t().format_support)(format as c_int) }
+    }
 }
 
 impl Buffer<'_> {
@@ -5396,8 +5427,8 @@ impl<'r> Commands<'r> {
 
     /// Voller Render-Pass (MRT, Tiefe/Stencil, Occlusion, Zeitstempel).
     pub fn render_pass_ex(&mut self, d: &RenderPassDesc<'_, 'r>) -> Result<RenderPass<'_, 'r>, Error> {
-        if d.colors.len() > 4 {
-            return Err(Error { code: Code::InvalidArgument, feature: Some(GfxDevice::NAME.to_string()), reason: "höchstens 4 Farbziele".to_string() });
+        if d.colors.len() > sys::NHAL_GFX_MAX_COLOR_TARGETS {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(GfxDevice::NAME.to_string()), reason: "höchstens 8 Farbziele".to_string() });
         }
         let mut r: sys::nhal_gfx_render_pass_desc = unsafe { std::mem::zeroed() };
         r.color_count = d.colors.len() as u32;
@@ -5675,13 +5706,13 @@ pub struct GpuMesh<'a> {
 
 impl<'a> GpuMesh<'a> {
     pub fn pipeline(&self, shader: &Shader<'_>, d: &MeshPipelineDesc<'_>) -> Result<Pipeline<'a>, Error> {
-        if d.colors.len() > 4 {
-            return Err(Error { code: Code::InvalidArgument, feature: Some(MeshShader::NAME.to_string()), reason: "höchstens 4 Farbziele".to_string() });
+        if d.colors.len() > sys::NHAL_GFX_MAX_COLOR_TARGETS {
+            return Err(Error { code: Code::InvalidArgument, feature: Some(MeshShader::NAME.to_string()), reason: "höchstens 8 Farbziele".to_string() });
         }
         let b: Vec<sys::nhal_gfx_binding_desc> = d.bindings.iter().map(|(slot, k, st)| k.desc(*slot, *st)).collect();
         let oe = d.object_entry.map(c_path).transpose()?;
         let (me, fe) = (c_path(d.mesh_entry)?, c_path(d.fragment_entry)?);
-        let mut colors = [sys::nhal_gfx_color_target::default(); 4];
+        let mut colors = [sys::nhal_gfx_color_target::default(); sys::NHAL_GFX_MAX_COLOR_TARGETS];
         colors[0].format = Format::Rgba8Unorm as c_int;
         for (i, c) in d.colors.iter().enumerate() {
             colors[i] = sys::nhal_gfx_color_target { format: c.format as c_int, blend: c.blend as c_int, write_mask: c.write_mask };

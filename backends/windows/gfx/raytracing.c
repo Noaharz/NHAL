@@ -281,8 +281,8 @@ static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const n
 
 static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
     if (!p) return;
-    if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BINDINGS) {
-        nhal_d3d_record(p, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_set_tlas braucht eine gebaute TLAS und einen Slot unter 16"));
+    if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BUFFER_SLOTS) {
+        nhal_d3d_record(p, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "pass_set_tlas braucht eine gebaute TLAS und einen Puffer-Slot unter 26"));
         return;
     }
     nhal_d3d_set_accel(p, slot, t->va);

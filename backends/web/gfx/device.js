@@ -11,7 +11,8 @@ addToLibrary({
           state: 0, reason: 0, device: null, name: "", errors: [], done: [], objs: [null], free: [],
           submitted: 0, completed: 0, ts: false, fi: false, pool: [],
           formats: ["", "r8unorm", "rgba8unorm", "rgba8unorm-srgb", "bgra8unorm", "bgra8unorm-srgb",
-                    "r32float", "rg32float", "rgba16float", "rgba32float", "depth32float", "depth16unorm", "depth24plus-stencil8"],
+                    "r32float", "rg32float", "rgba16float", "rgba32float", "depth32float", "depth16unorm", "depth24plus-stencil8",
+                    "r16float", "rg16float", "rgba16unorm"],
           dims: ["2d", "2d", "2d-array", "cube"],
           sops: ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clamp", "increment-wrap",
                  "decrement-wrap"],
@@ -297,11 +298,21 @@ addToLibrary({
           const features = [];
           if (a.features.has("timestamp-query")) features.push("timestamp-query");
           if (a.features.has("indirect-first-instance")) features.push("indirect-first-instance");
-          return a.requestDevice({ requiredFeatures: features }).then((d) => {
+          if (a.features.has("texture-formats-tier1")) features.push("texture-formats-tier1"); // u. a. rgba16unorm
+          if (a.features.has("float32-filterable")) features.push("float32-filterable");
+          // Höhere Grenzen anfordern, soweit Adapter und NHAL sie haben (Standard: 4 Farbziele à 32 Bytes, 16 Texturen).
+          const want = { maxColorAttachments: 8, maxColorAttachmentBytesPerSample: 128,
+                         maxSampledTexturesPerShaderStage: 32, maxSamplersPerShaderStage: 16,
+                         maxStorageBuffersPerShaderStage: 26, maxUniformBuffersPerShaderStage: 26 };
+          const limits = {};
+          for (const k in want) if (a.limits[k] !== undefined) limits[k] = Math.min(a.limits[k], want[k]);
+          return a.requestDevice({ requiredFeatures: features, requiredLimits: limits }).then((d) => {
               if (globalThis.nhalGpu !== g) { d.destroy(); return; }
               g.device = d;
               g.ts = d.features.has("timestamp-query");
               g.fi = d.features.has("indirect-first-instance");
+              g.unorm16 = d.features.has("texture-formats-tier1");
+              g.f32filter = d.features.has("float32-filterable");
               d.addEventListener("uncapturederror", (e) => g.errors.push(String(e.error && e.error.message)));
               d.lost.then((l) => {
                   if (g.device !== d || l.reason === "destroyed") return;

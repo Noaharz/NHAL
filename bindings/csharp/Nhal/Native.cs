@@ -651,6 +651,8 @@ public unsafe struct GfxInfo
     public double TimestampPeriod;
     public uint MaxTextureSize;
     public ulong MaxBufferSize;
+    public uint MaxColorTargets, MaxColorBytesPerSample, MaxSampledTexturesPerStage, MaxSamplersPerStage,
+                MaxStorageBuffersPerStage, MaxUniformBuffersPerStage;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -755,6 +757,7 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, nint> SurfaceDepth;
     public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsGenerateMipmaps;
     public delegate* unmanaged[Cdecl]<uint> DepthResolveSupport;
+    public delegate* unmanaged[Cdecl]<int, uint> FormatSupport;
 }
 
 // compute.tensor_gpu v1
@@ -789,7 +792,7 @@ public unsafe struct GfxColorAttachment { public nint Texture, Resolve; public i
 public struct GfxRenderPassDesc
 {
     public uint ColorCount;
-    public GfxColorAttachment Color0, Color1, Color2, Color3;
+    public GfxColorAttachment Color0, Color1, Color2, Color3, Color4, Color5, Color6, Color7;
     public nint Depth;
     public int DepthLoad, DepthStore;
     public float ClearDepth;
@@ -922,7 +925,7 @@ public unsafe struct GfxRenderPipelineDesc
     public GfxBindingDesc* Bindings;
     public nint Group0, Group1, Group2;
     public uint ConstantsSize, ColorCount;
-    public GfxColorTarget Color0, Color1, Color2, Color3;
+    public GfxColorTarget Color0, Color1, Color2, Color3, Color4, Color5, Color6, Color7;
     public int DepthFormat;
     public byte DepthTest, DepthWrite;
     public int DepthCompare, Topology, Cull, FrontFace;
@@ -989,7 +992,7 @@ public unsafe struct GfxMeshPipelineDesc
     public GfxBindingDesc* Bindings;
     public nint Group0, Group1, Group2;
     public uint ConstantsSize, ColorCount;
-    public GfxColorTarget Color0, Color1, Color2, Color3;
+    public GfxColorTarget Color0, Color1, Color2, Color3, Color4, Color5, Color6, Color7;
     public int DepthFormat;
     public byte DepthTest, DepthWrite;
     public int DepthCompare, Cull, FrontFace;

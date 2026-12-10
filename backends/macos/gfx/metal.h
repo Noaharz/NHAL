@@ -129,6 +129,7 @@ typedef struct nhal_mtl_shared {
 extern nhal_mtl_shared nhal_mtl;
 
 /* Ersten Fehler einer Befehlsliste merken. */
+uint32_t nhal_mtl_color_bytes_limit(void); /* Bytes aller Farbziele je Pixel */
 void nhal_mtl_record(nhal_gfx_commands* c, nhal_status s);
 /* Asynchrone Fehlermeldung ablegen (thread-sicher). */
 void nhal_mtl_push_error(const char* msg);

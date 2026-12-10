@@ -27,6 +27,7 @@ static nhal_status mesh_pipeline_create(const nhal_gfx_mesh_pipeline_desc* d, nh
                                     d->depth_compare, d->sample_count, &shape))
             .code)
         return s;
+    if ((s = nhal_gfx_check_color_bytes(&shape, nhal_mtl_color_bytes_limit())).code) return s;
     if (!d->shader || !d->mesh_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder mesh_entry fehlt");
     if (!threads_ok(d->mesh_threads) || (d->object_entry && !threads_ok(d->object_threads)))
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Threads je Gruppe: jede Achse > 0, zusammen höchstens 1024");

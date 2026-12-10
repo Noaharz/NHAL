@@ -110,6 +110,7 @@ if(NOT NHAL_PLATFORM_FREESTANDING)
         nhal_c_test(gfx2 features/gfx2_test.c)
         nhal_c_test(gfx3 features/gfx3_test.c)
         nhal_c_test(slang features/slang_test.c) # Shader aus features/slang (./nhal shader)
+        nhal_c_test(gfx_limits features/gfx_limits_test.c) # 5 Farbziele, 16-Bit-Formate, Slots über 15
     endif()
     if("compute.tensor_gpu" IN_LIST NHAL_SELECTED_FEATURES AND "compute.tensor_basic" IN_LIST NHAL_SELECTED_FEATURES)
         nhal_c_test(tensor_gpu features/tensor_gpu_test.c)

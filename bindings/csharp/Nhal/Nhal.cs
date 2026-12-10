@@ -2361,6 +2361,14 @@ public sealed record GpuInfo(string Backend, string DeviceName, ShaderLanguage S
     /// <summary>Nanosekunden pro Zeitstempel-Tick.</summary>
     public double TimestampPeriod { get; init; }
     public uint MaxTextureSize { get; init; }
+    /// <summary>Farbziele je Pass (höchstens 8).</summary>
+    public uint MaxColorTargets { get; init; }
+    /// <summary>Bytes aller Farbziele je Pixel (WebGPU-Regel, Apple ab A11 64).</summary>
+    public uint MaxColorBytesPerSample { get; init; }
+    public uint MaxSampledTexturesPerStage { get; init; }
+    public uint MaxSamplersPerStage { get; init; }
+    public uint MaxStorageBuffersPerStage { get; init; }
+    public uint MaxUniformBuffersPerStage { get; init; }
 }
 
 /// <summary>Quelltexte eines Shader-Moduls; das Backend nimmt seine Sprache.</summary>
@@ -2486,10 +2494,10 @@ public sealed unsafe class Gpu
                 DepthWrite = d.DepthFormat is not null && d.DepthWrite ? (byte)1 : (byte)0,
                 Topology = (int)d.Topology, Cull = (int)d.Cull, SampleCount = d.SampleCount,
             };
-            if (d.Colors is { Length: > 4 }) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 4 Farbziele");
+            if (d.Colors is { Length: > 8 }) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 8 Farbziele");
             if (d.Colors is not null)
             {
-                var cs = new Span<N.GfxColorTarget>(&r.Color0, 4);
+                var cs = new Span<N.GfxColorTarget>(&r.Color0, 8);
                 for (int i = 0; i < d.Colors.Length; ++i) cs[i] = new N.GfxColorTarget { Format = (int)d.Colors[i].Format, Blend = (int)d.Colors[i].Blend, WriteMask = d.Colors[i].WriteMask };
             }
             NhalException.Check(T->RenderPipelineCreate(&r, &pl));
@@ -2607,6 +2615,9 @@ public sealed unsafe class Gpu
             {
                 PersistentMapping = i.PersistentMapping != 0, TimestampQueries = i.TimestampQueries != 0,
                 IndirectFirstInstance = i.IndirectFirstInstance != 0, TimestampPeriod = i.TimestampPeriod, MaxTextureSize = i.MaxTextureSize,
+                MaxColorTargets = i.MaxColorTargets, MaxColorBytesPerSample = i.MaxColorBytesPerSample,
+                MaxSampledTexturesPerStage = i.MaxSampledTexturesPerStage, MaxSamplersPerStage = i.MaxSamplersPerStage,
+                MaxStorageBuffersPerStage = i.MaxStorageBuffersPerStage, MaxUniformBuffersPerStage = i.MaxUniformBuffersPerStage,
             };
         }
     }
@@ -2708,6 +2719,9 @@ public sealed unsafe class Gpu
 
     /// <summary>Bits für Tiefen-/Stencil-Resolve (siehe gfx/device.h); 0 = keins.</summary>
     public uint DepthResolveSupport => T->DepthResolveSupport();
+
+    /// <summary>Was das Gerät mit dem Format kann; <c>None</c> = gar nicht.</summary>
+    public FormatSupportFlags FormatSupport(Format format) => (FormatSupportFlags)T->FormatSupport((int)format);
 
     static GpuGroupLayout?[] Groups3(GpuGroupLayout?[]? g)
     {
@@ -2944,9 +2958,9 @@ public sealed unsafe class GpuCommands : IDisposable
     /// <summary>Voller Render-Pass (MRT, Tiefe/Stencil, Occlusion, Zeitstempel).</summary>
     public GpuRenderPass BeginRenderPass(RenderPassDesc d)
     {
-        if (d.Colors.Length > 4) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 4 Farbziele");
+        if (d.Colors.Length > 8) throw new NhalException(Code.InvalidArgument, "gfx.device", "höchstens 8 Farbziele");
         var r = new N.GfxRenderPassDesc { ColorCount = (uint)d.Colors.Length, ClearDepth = 1 };
-        var cs = new Span<N.GfxColorAttachment>(&r.Color0, 4);
+        var cs = new Span<N.GfxColorAttachment>(&r.Color0, 8);
         for (int i = 0; i < d.Colors.Length; ++i)
         {
             var c = d.Colors[i];
@@ -3149,7 +3163,14 @@ public enum Format
 {
     R8Unorm = 1, Rgba8Unorm, Rgba8Srgb, Bgra8Unorm, Bgra8Srgb, R32Float, Rg32Float, Rgba16Float, Rgba32Float,
     Depth32Float, Depth16Unorm, Depth24Stencil8,
+    R16Float, Rg16Float,
+    /// <summary>Nur, wo <see cref="Gpu.FormatSupport"/> es meldet (WebGPU: Adapter-Feature).</summary>
+    Rgba16Unorm,
 }
+
+/// <summary>Was ein Format auf dem Gerät kann (Bits wie NHAL_GFX_FORMAT_SUPPORT_*).</summary>
+[Flags]
+public enum FormatSupportFlags : uint { None = 0, Sampled = 1, Filter = 2, RenderTarget = 4, Blend = 8, Storage = 16 }
 
 [Flags]
 public enum TextureUsage : uint { None = 0, Sampled = 1 << 0, Storage = 1 << 1, RenderTarget = 1 << 2, CopySrc = 1 << 3, CopyDst = 1 << 4 }
@@ -3596,7 +3617,7 @@ public sealed record DepthAttachment(GpuTexture Texture)
     public ResolveMode DepthResolveMode { get; init; }
     public ResolveMode StencilResolveMode { get; init; }
 }
-/// <summary>Voller Render-Pass: bis zu 4 Farbziele, Tiefe/Stencil, Occlusion, Zeitstempel.</summary>
+/// <summary>Voller Render-Pass: bis zu 8 Farbziele, Tiefe/Stencil, Occlusion, Zeitstempel.</summary>
 public sealed record RenderPassDesc(ColorAttachment[] Colors)
 {
     public DepthAttachment? Depth { get; init; }
@@ -3915,7 +3936,7 @@ public sealed unsafe class GpuMesh
 
     public GpuPipeline CreatePipeline(GpuShader shader, MeshPipelineDesc d)
     {
-        if (d.Colors is { Length: > 4 }) throw new NhalException(Code.InvalidArgument, "gfx.mesh_shader", "höchstens 4 Farbziele");
+        if (d.Colors is { Length: > 8 }) throw new NhalException(Code.InvalidArgument, "gfx.mesh_shader", "höchstens 8 Farbziele");
         var b = new N.GfxBindingDesc[d.Bindings.Length];
         for (int i = 0; i < b.Length; ++i) b[i] = _gpu.Bind(d.Bindings[i].Slot, d.Bindings[i].Kind, (uint)d.Bindings[i].Stages);
         var gl = new GpuGroupLayout?[3];
@@ -3945,7 +3966,7 @@ public sealed unsafe class GpuMesh
             };
             if (d.Colors is not null)
             {
-                var cs = new Span<N.GfxColorTarget>(&r.Color0, 4);
+                var cs = new Span<N.GfxColorTarget>(&r.Color0, 8);
                 for (int i = 0; i < d.Colors.Length; ++i) cs[i] = Gpu.Target(d.Colors[i]);
             }
             NhalException.Check(_t->PipelineCreate(&r, &pl));

@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{window_flags, GfxAllocator, MeshShader, Raytracing, BlasGeometry, Instance, MeshPipelineDesc, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{format_support, window_flags, GfxAllocator, MeshShader, Raytracing, BlasGeometry, Instance, MeshPipelineDesc, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -42,6 +42,11 @@ fn main() {
     }
     let info = gpu.info();
     assert!(!info.backend.is_empty());
+    assert!(info.max_color_targets >= 4 && info.max_color_targets <= 8);
+    assert!(info.max_samplers_per_stage >= 16 && info.max_sampled_textures_per_stage >= 16);
+    let need = format_support::SAMPLED | format_support::RENDER_TARGET | format_support::BLEND;
+    assert_eq!(gpu.format_support(Format::R16Float) & need, need);
+    assert_eq!(gpu.format_support(Format::Rg16Float) & need, need);
 
     let input: Vec<f32> = (0..256).map(|i| i as f32).collect();
     let data = gpu.buffer_f32(&input, buffer_usage::STORAGE | buffer_usage::COPY_SRC | buffer_usage::COPY_DST).unwrap();
