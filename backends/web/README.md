@@ -47,6 +47,7 @@ Besonderheiten des Browsers, die NHAL beschreibt, statt sie zu verstecken:
   `timestamp-query` bzw. `indirect-first-instance` anbietet.
 - `gfx.mesh_shader`: abgelehnt, WebGPU kennt keine Mesh-Shader.
 - `gfx.raytracing`: abgelehnt, WebGPU kennt kein Raytracing.
+- `gfx.buffer_address`, `gfx.atomics64`: abgelehnt, WGSL kennt weder Zeiger auf Puffer noch 64-Bit-Atomics.
 - `sys.info`: nur, was `navigator` preisgibt; RAM nur in Chromium und
   geschätzt.
 - `sys.crash_report`: `error`/`unhandledrejection`-Ereignisse; der Bericht

@@ -18,6 +18,14 @@
 //   Konstante übergeben.
 // - [numthreads] muss zur workgroup_size der Pipeline passen.
 // - Mesh-Shader und Raytracing gibt es nicht für WebGPU.
+// - Zeiger (gfx.buffer_address) gibt es nur für Metal und SPIR-V. Solche
+//   Shader beginnen mit der Zeile „// nhal: targets msl spirv“; ./nhal shader
+//   erzeugt dann nur diese Ziele.
+//
+// 64-Bit-Min/Max (gfx.atomics64) auf RWStructuredBuffer<uint64_t>, ohne
+// Rückgabewert (Metal kann es nur so):
+//   nhal_atomic_max_u64(zellen, index, wert);
+//   nhal_atomic_min_u64(zellen, index, wert);
 #pragma once
 
 // Tiefentextur (Bindung DEPTH_TEXTURE, mit SamplerComparisonState abtasten):
@@ -33,3 +41,17 @@
 #else
 #define NHAL_CONSTANTS(T, name) [[vk::binding(0, 3)]] ConstantBuffer<T> name : register(b0, space3)
 #endif
+
+void nhal_atomic_max_u64(RWStructuredBuffer<uint64_t> b, uint i, uint64_t v) {
+    __target_switch {
+    case metal: __intrinsic_asm "atomic_max_explicit((device atomic_ulong*)($0 + $1), $2, memory_order_relaxed)";
+    default: InterlockedMax(b[i], v);
+    }
+}
+
+void nhal_atomic_min_u64(RWStructuredBuffer<uint64_t> b, uint i, uint64_t v) {
+    __target_switch {
+    case metal: __intrinsic_asm "atomic_min_explicit((device atomic_ulong*)($0 + $1), $2, memory_order_relaxed)";
+    default: InterlockedMin(b[i], v);
+    }
+}

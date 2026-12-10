@@ -82,6 +82,13 @@ Die Registerklasse ist `b` für Uniform, `t` für Lesen, Texturen und TLAS,
 Arten eindeutig, wie in `gfx/device.h` beschrieben: Puffer und TLAS 0..25,
 Sampler 0..15, Texturen 0..31. `./nhal shader` meldet doppelte Slots.
 
+Zeiger (`gfx.buffer_address`) übersetzt Slang nur für Metal und SPIR-V,
+ohne Fehler aber falsch für HLSL und WGSL. Solche Shader beginnen deshalb
+mit `// nhal: targets msl spirv`; `./nhal shader` erzeugt dann nur diese
+Ziele. 64-Bit-Min/Max (`gfx.atomics64`) laufen über `nhal_atomic_max_u64`
+und `nhal_atomic_min_u64` aus `nhal.slangh`, weil Slang für Metal sonst eine
+Form erzeugt, die Metal nicht übersetzt.
+
 Regeln für Shader, die überall laufen:
 
 - Mesh-Ausgaben (`vertices`, `primitives`) nur als ganze Struktur zuweisen.

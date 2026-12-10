@@ -30,7 +30,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
                              Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
-                             Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1),
+                             Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1), Request.Want("gfx.buffer_address", 1), Request.Want("gfx.atomics64", 1),
                              Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1),
                              Request.Want("gfx.allocator", 1),
                              Request.Want("gfx.mesh_shader", 1),
@@ -1105,6 +1105,13 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                         }
                     }
                 }
+            }
+            if (gpu.Address is { } ga)
+            {
+                using var b1 = gpu.CreateBuffer(256, BufferUsage.Storage);
+                using var b2 = gpu.CreateBuffer(256, BufferUsage.Storage);
+                Check(ga.Of(b1) != 0 && ga.Of(b2) != 0 && ga.Of(b1) != ga.Of(b2), "gfx.buffer_address");
+                Console.WriteLine($"csharp_test: gfx.buffer_address – zwei Adressen; gfx.atomics64 {(gpu.Atomics64 ? "aktiv" : "fehlt")}");
             }
             var gi = gpu.Info;
             Check(gi.MaxColorTargets is >= 4 and <= 8 && gi.MaxSamplersPerStage >= 16, "gfx info Grenzen");

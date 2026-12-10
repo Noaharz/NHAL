@@ -21,7 +21,7 @@ Auswahl auf die jeweilige Plattform.
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
 > Indirect, Abfragen, Mip-Stufen, Array- und Cube-Texturen, Views, Stencil,
 > Depth-Bias, Vergleichs-Sampler, Fences, Gruppen-Pools –, `gfx.mesh_shader` mit Metal, Vulkan und D3D12,
-> `gfx.raytracing` mit Metal, Vulkan und D3D12, `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
+> `gfx.raytracing` mit Metal, Vulkan und D3D12, `gfx.buffer_address` (Metal, Vulkan), `gfx.atomics64` (Min/Max; Metal, Vulkan, D3D12), `gfx.allocator`, `gfx2d.batch` für Sprites, Tilemaps, Text und
 > UI-Dreiecke, `ui.basic` als kleines Widget-Toolkit darauf, `text.truetype` für TrueType- und OpenType-Schriften), Audio (`audio.output`, `audio.mixer`, `audio.decode` für WAV, FLAC, MP3 und Ogg Vorbis) und Rechnen
 > (`compute.tensor_basic`, `compute.tensor_gpu`). Auf
 > macOS, Linux, Windows und im Web ist jedes Feature gebaut und getestet oder

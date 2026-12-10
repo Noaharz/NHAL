@@ -264,6 +264,8 @@ static nhal_status not_ready(void) {
     return V.dev ? nhal_status_ok() : nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein D3D12-Gerät");
 }
 
+static bool g_sm66_compute; /* gfx.atomics64: Compute-Shader mit DXC und cs_6_6 */
+
 static DXGI_FORMAT dxgi_format(nhal_gfx_format f) {
     switch (f) {
     case NHAL_GFX_FORMAT_R8_UNORM: return DXGI_FORMAT_R8_UNORM;
@@ -1732,13 +1734,14 @@ static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc*
     memset(&dxc_code, 0, sizeof dxc_code);
     bool ray = false; /* Ray Queries brauchen Shader-Modell 6.5, also DXC */
     for (uint32_t i = 0; i < layout.slots.count; ++i) ray |= layout.slots.bindings[i].kind == NHAL_GFX_BIND_ACCELERATION_STRUCTURE;
-    s = ray ? nhal_d3d_compile_dxc(d->shader, d->entry, 3, wg, &dxc_blob, &dxc_code) : compile_stage(d->shader, d->entry, D_CS, wg, &cs);
+    const bool dxc = ray || g_sm66_compute;
+    s = dxc ? nhal_d3d_compile_dxc(d->shader, d->entry, 3, wg, &dxc_blob, &dxc_code) : compile_stage(d->shader, d->entry, D_CS, wg, &cs);
     if (!s.code) s = make_root(p, false);
     if (!s.code) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC c;
         memset(&c, 0, sizeof c);
         c.pRootSignature = p->root;
-        c.CS = ray ? dxc_code : bytecode(cs);
+        c.CS = dxc ? dxc_code : bytecode(cs);
         const HRESULT hr = ID3D12Device_CreateComputePipelineState(V.dev, &c, &IID_ID3D12PipelineState, (void**)&p->pso);
         if (FAILED(hr)) {
             push_hr("CreateComputePipelineState", hr);
@@ -2854,6 +2857,21 @@ nhal_status nhal_d3d_mesh_caps(void) {
     return nhal_status_ok();
 }
 
+nhal_status nhal_d3d_enable_sm66_compute(void) {
+    nhal_status s = not_ready();
+    if (s.code) return s;
+    D3D12_FEATURE_DATA_SHADER_MODEL sm = { D3D_SHADER_MODEL_6_6 };
+    if (FAILED(ID3D12Device_CheckFeatureSupport(V.dev, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm)) ||
+        sm.HighestShaderModel < D3D_SHADER_MODEL_6_6)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Das D3D12-Gerät kann kein Shader-Modell 6.6 (64-Bit-Atomics)");
+    if (!dxc_load())
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt – 64-Bit-Atomics brauchen DXC (mit dxil.dll neben der App)");
+    g_sm66_compute = true;
+    return nhal_status_ok();
+}
+
+void nhal_d3d_disable_sm66_compute(void) { g_sm66_compute = false; }
+
 nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, int stage, const uint32_t threads[3],
                                  void** blob, D3D12_SHADER_BYTECODE* code) {
     *blob = NULL;
@@ -2862,6 +2880,7 @@ nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, i
     if (!valid_identifier(entry)) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Einstiegspunkt ist kein gültiger Name");
     if (!dxc_load()) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "dxcompiler.dll fehlt");
     static const wchar_t* const k_targets[4] = { L"as_6_5", L"ms_6_5", L"ps_6_5", L"cs_6_5" };
+    const wchar_t* const target = stage == 3 && g_sm66_compute ? L"cs_6_6" : k_targets[stage];
     static const wchar_t* const k_stages[4] = { L"NHAL_STAGE_OBJECT=1", L"NHAL_STAGE_MESH=1", L"NHAL_STAGE_FRAGMENT=1",
                                                  L"NHAL_STAGE_COMPUTE=1" };
     wchar_t wentry[80], entry_macro[96], size_macro[80];
@@ -2871,7 +2890,7 @@ nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, i
     LPCWSTR args[16];
     UINT32 n = 0;
     args[n++] = L"-T";
-    args[n++] = k_targets[stage];
+    args[n++] = target;
     args[n++] = L"-E";
     args[n++] = wentry;
     args[n++] = L"-D";

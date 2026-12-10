@@ -126,6 +126,10 @@ nhal_status nhal_d3d_mesh_caps(void);
 nhal_status nhal_d3d_compile_dxc(const nhal_gfx_shader* sh, const char* entry, int stage, const uint32_t threads[3],
                                  void** blob, D3D12_SHADER_BYTECODE* code);
 void nhal_d3d_release_blob(void* blob);
+/* gfx.atomics64: NHAL_OK, wenn Shader-Modell 6.6 und DXC da sind; danach
+ * übersetzt gfx.device Compute-Shader mit DXC (cs_6_6). */
+nhal_status nhal_d3d_enable_sm66_compute(void);
+void nhal_d3d_disable_sm66_compute(void);
 ID3D12Device* nhal_d3d_device(void);
 void* nhal_d3d_alloc(size_t size);
 void nhal_d3d_free(void* p, size_t size);

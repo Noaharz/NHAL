@@ -14,6 +14,8 @@
 | `gfx2d.batch`, `gfx.allocator` | plattformunabhängig über `gfx.device`. |
 | `gfx.mesh_shader` | Amplification- und Mesh-Shader (Shader-Modell 6.5). HLSL übersetzt DXC zur Laufzeit; `dxcompiler.dll` und `dxil.dll` (Windows-SDK, `bin\<version>\x64`) müssen neben der App oder im Suchpfad liegen, sonst meldet `nhal_init` den Grund. Höchstens 128 Threads je Gruppe. |
 | `gfx.raytracing` | Inline-Raytracing (DXR 1.1, Ray Queries) mit DXC (`cs_6_5`); TLAS als Root-SRV auf `t<slot>`. Auf WARP in der CI geprüft. |
+| `gfx.atomics64` | Shader-Modell 6.6: `InterlockedMin`/`InterlockedMax` auf `uint64_t`. Solange das Feature läuft, übersetzt DXC alle Compute-Shader (`cs_6_6`). |
+| `gfx.buffer_address` | abgelehnt: HLSL kennt keine Zeiger auf Puffer. |
 | `audio.output` | WASAPI Shared Mode, ereignisgesteuert, float32; Windows rechnet Rate und Format um. |
 | `input.gamepad` | XInput (bis zu vier Geräte), `xinput1_4.dll` zur Laufzeit geladen. |
 | `net.socket_udp` | Winsock 2, nicht blockierend; `WSAEMSGSIZE` wird zu `truncated`. |

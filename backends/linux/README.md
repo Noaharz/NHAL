@@ -6,6 +6,8 @@
 | `gfx.device` | Vulkan 1.3 (`backends/vulkan/`) mit `VK_KHR_push_descriptor`. Shader in GLSL, die glslang zur Laufzeit übersetzt, oder fertiges SPIR-V. Oberflächen über `VK_KHR_xlib_surface`. |
 | `gfx.mesh_shader` | `VK_EXT_mesh_shader` (Task = Object). |
 | `gfx.raytracing` | `VK_KHR_acceleration_structure` und `VK_KHR_ray_query`. |
+| `gfx.buffer_address` | `bufferDeviceAddress` und `shaderInt64`; jeder Puffer bekommt eine Adresse. GLSL über `GL_EXT_buffer_reference`. |
+| `gfx.atomics64` | `shaderBufferInt64Atomics` und `shaderInt64`; nur Min/Max auf `uint64_t`. |
 | `audio.output` | ALSA, Gerät `default` (meist PipeWire oder PulseAudio dahinter); `render()` auf einem eigenen Thread. |
 | `input.gamepad` | evdev (`/dev/input/event*`) nach der Gamepad-Belegung des Kernels; braucht Leserechte (Gruppe `input`). |
 | `sys.shell` | `/proc/self/exe`, `$XDG_DATA_HOME` (sonst `~/.local/share`), `xdg-open`. |

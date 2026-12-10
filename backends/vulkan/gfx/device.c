@@ -363,8 +363,9 @@ static VkBufferUsageFlags buffer_usage(uint32_t u) {
 static nhal_status make_buffer(uint64_t size, VkBufferUsageFlags usage, bool host, nhal_gfx_buffer* b) {
     VkBufferCreateInfo ci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     ci.size = size;
+    const bool addr = nhal_vk.address_capable || nhal_vk.ray_capable;
+    if (addr) usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT; /* gfx.buffer_address, Raytracing */
     if (nhal_vk.ray_capable) { /* Raytracing liest Vertices/Indizes über Geräteadressen */
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         if (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
             usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     }
@@ -379,7 +380,7 @@ static nhal_status make_buffer(uint64_t size, VkBufferUsageFlags usage, bool hos
     int type = memory_type(req.memoryTypeBits, want);
     if (type < 0 && !host) type = memory_type(req.memoryTypeBits, 0);
     VkMemoryAllocateFlagsInfo flags = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
-    VkMemoryAllocateInfo alloc_info = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nhal_vk.ray_capable ? &flags : NULL, req.size,
+    VkMemoryAllocateInfo alloc_info = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, addr ? &flags : NULL, req.size,
                                         (uint32_t)(type < 0 ? 0 : type) };
     if (type < 0 || !VK_OK(vkAllocateMemory(nhal_vk.device, &alloc_info, NULL, &b->mem))) {
         vkDestroyBuffer(nhal_vk.device, b->buf, NULL);
@@ -2489,6 +2490,10 @@ static nhal_status make_device(void) {
     vkGetPhysicalDeviceFeatures2(nhal_vk.phys, &q);
     nhal_vk.mesh_capable = mesh_ext && q_mesh.meshShader && q_mesh.taskShader;
     nhal_vk.ray_capable = ray_ext && q_as.accelerationStructure && q_rq.rayQuery && q12.bufferDeviceAddress;
+    VkPhysicalDeviceFeatures avail;
+    vkGetPhysicalDeviceFeatures(nhal_vk.phys, &avail);
+    nhal_vk.address_capable = q12.bufferDeviceAddress && avail.shaderInt64;
+    nhal_vk.atomics64_capable = q12.shaderBufferInt64Atomics && avail.shaderInt64;
     if (nhal_vk.mesh_capable) names[count++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
     if (nhal_vk.ray_capable) {
         names[count++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
@@ -2496,15 +2501,14 @@ static nhal_status make_device(void) {
         names[count++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
     }
 
-    VkPhysicalDeviceFeatures avail;
-    vkGetPhysicalDeviceFeatures(nhal_vk.phys, &avail);
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     f13.maintenance4 = VK_TRUE;
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     f12.timelineSemaphore = VK_TRUE;
-    f12.bufferDeviceAddress = nhal_vk.ray_capable;
+    f12.bufferDeviceAddress = nhal_vk.ray_capable || nhal_vk.address_capable;
+    f12.shaderBufferInt64Atomics = nhal_vk.atomics64_capable;
     f12.pNext = &f13;
     VkPhysicalDeviceMeshShaderFeaturesEXT f_mesh = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
     f_mesh.meshShader = f_mesh.taskShader = VK_TRUE;
@@ -2527,6 +2531,7 @@ static nhal_status make_device(void) {
     f.features.occlusionQueryPrecise = avail.occlusionQueryPrecise;
     f.features.independentBlend = avail.independentBlend;
     f.features.fragmentStoresAndAtomics = avail.fragmentStoresAndAtomics;
+    f.features.shaderInt64 = avail.shaderInt64; /* uint64 in Shadern: Pufferadressen, 64-Bit-Atomics */
     f.features.shaderStorageImageWriteWithoutFormat = avail.shaderStorageImageWriteWithoutFormat;
     f.features.samplerAnisotropy = avail.samplerAnisotropy;
     V.anisotropy = avail.samplerAnisotropy;

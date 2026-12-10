@@ -1606,6 +1606,19 @@ const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, colors) 
 const _: () = assert!(std::mem::offset_of!(nhal_gfx_mesh_pipeline_desc, object_threads) == 200);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_mesh_shader_v1>() == 24);
 
+#[repr(C)]
+pub struct nhal_gfx_buffer_address_v1 {
+    pub struct_size: u32,
+    pub address: unsafe extern "C" fn(*mut nhal_gfx_buffer) -> u64,
+    pub pass_use: unsafe extern "C" fn(*mut nhal_gfx_pass, *mut nhal_gfx_buffer, bool),
+}
+const _: () = assert!(std::mem::size_of::<nhal_gfx_buffer_address_v1>() == 24);
+
+#[repr(C)]
+pub struct nhal_gfx_atomics64_v1 {
+    pub struct_size: u32,
+}
+
 /* gfx.raytracing v1 */
 pub enum nhal_gfx_accel {}
 

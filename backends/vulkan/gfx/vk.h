@@ -135,6 +135,8 @@ typedef struct vk_shared {
     VkFormat ds_format; /* DEPTH24_STENCIL8: D24_UNORM_S8_UINT, sonst D32_SFLOAT_S8_UINT */
     PFN_vkCmdPushDescriptorSetKHR push_descriptors;
     bool mesh_capable, ray_capable;
+    bool address_capable;   /* bufferDeviceAddress an, alle Puffer mit Adresse */
+    bool atomics64_capable; /* shaderBufferInt64Atomics und shaderInt64 an */
     /* gfx.mesh_shader */
     PFN_vkCmdDrawMeshTasksEXT draw_mesh;
     /* gfx.raytracing */

@@ -161,8 +161,12 @@ def compile_slang(src: Path, targets: tuple[str, ...] = TARGETS, slangc: str | N
     entries = reflect(slangc, src, includes)
     res = Result(re.sub(r"\W", "_", src.stem), entries)
     res.bindings, res.constants_size = _bindings(reflect.last, src)
+    allowed = _declared_targets(src)
     with tempfile.TemporaryDirectory() as tmp:
         for t in targets:
+            if allowed is not None and t not in allowed:
+                res.skipped[t] = "im Shader ausgeschlossen (// nhal: targets)"
+                continue
             if t in ("msl", "hlsl"):
                 parts, reason = [], None
                 for e in entries:
@@ -184,6 +188,21 @@ def compile_slang(src: Path, targets: tuple[str, ...] = TARGETS, slangc: str | N
                 else:
                     res.outputs[t] = out.read_bytes()
     return res
+
+
+_TARGETS_LINE = re.compile(r"^\s*//\s*nhal:\s*targets\s+(.+?)\s*$", re.M)
+
+
+def _declared_targets(src: Path) -> set[str] | None:
+    """Ziele aus „// nhal: targets msl spirv“ (z. B. für Zeiger); None = alle."""
+    m = _TARGETS_LINE.search(src.read_text(encoding="utf-8"))
+    if not m:
+        return None
+    names = set(m.group(1).replace(",", " ").split())
+    bad = names - set(TARGETS)
+    if bad or not names:
+        raise ShaderError(f"{src.name}: unbekannte Ziele in „// nhal: targets“: {', '.join(sorted(bad)) or '(keine)'}")
+    return names
 
 
 def _skip_or_fail(res: Result, src: Path, target: str, reason: str) -> None:

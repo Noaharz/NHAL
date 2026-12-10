@@ -1003,6 +1003,14 @@ public unsafe struct GfxMeshPipelineDesc
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxBufferAddressV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<nint, ulong> Address;
+    public delegate* unmanaged[Cdecl]<nint, nint, byte, void> PassUse;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct GfxMeshShaderV1
 {
     public uint StructSize;

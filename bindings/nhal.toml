@@ -13,4 +13,5 @@ optional = ["sys.info", "sys.process", "fs.file", "fs.async_read", "fs.nworld", 
             "window.basic", "input.state",
             "input.gamepad", "input.actions",
             "audio.mixer", "audio.output",
-            "gfx.device", "compute.tensor_gpu", "gfx2d.batch", "ui.basic", "gfx.allocator", "gfx.mesh_shader", "gfx.raytracing"]
+            "gfx.device", "compute.tensor_gpu", "gfx2d.batch", "ui.basic", "gfx.allocator", "gfx.mesh_shader", "gfx.raytracing",
+            "gfx.buffer_address", "gfx.atomics64"]

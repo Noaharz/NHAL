@@ -19,6 +19,8 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `fs.nworld` – .nworld-Container: viele Teile in einer Datei mit Index (sortierte Schlüssel) und CRC-32C – asynchron lesen über fs.async_read, schreiben über fs.file | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `gfx.atomics64` – Atomares Min/Max auf uint64 in Storage-Puffern | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `gfx.buffer_address` – GPU-Adressen von Puffern (uint64) für Zeiger in Shadern | 1 | experimental | nativ | abgelehnt | nativ | geplant | abgelehnt | extern |
 | `gfx.device` – GPU-Gerät, Ressourcen, Pipelines, Befehlslisten, Oberflächen | 2 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.mesh_shader` – Mesh- und Object-/Task-Shader | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -84,6 +86,16 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `gfx.allocator` auf Xernel: braucht zuerst gfx.device auf Xernel
 - `gfx.allocator` auf Web (WebAssembly): plattformunabhängig über gfx.device (WebGPU)
 - `gfx.allocator` auf Konsolen: über das externe gfx.device-Backend
+- `gfx.atomics64` auf macOS (Apple Silicon): Metal ab GPU-Familie Apple8 (M2, A15), atomic_min/max_explicit auf atomic_ulong; nhal_init meldet UNAVAILABLE auf älteren GPUs
+- `gfx.atomics64` auf Windows: D3D12 Shader-Modell 6.6; Compute-Shader übersetzt dann DXC (cs_6_6), dxcompiler.dll und dxil.dll neben der App
+- `gfx.atomics64` auf Linux: Vulkan shaderBufferInt64Atomics und shaderInt64; nhal_init meldet UNAVAILABLE ohne sie
+- `gfx.atomics64` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `gfx.atomics64` auf Web (WebAssembly): WGSL kennt keine 64-Bit-Atomics
+- `gfx.buffer_address` auf macOS (Apple Silicon): Metal MTLBuffer.gpuAddress (macOS 13); pass_use über useResource
+- `gfx.buffer_address` auf Windows: HLSL kennt keine Zeiger auf Puffer
+- `gfx.buffer_address` auf Linux: Vulkan bufferDeviceAddress und shaderInt64; nhal_init meldet UNAVAILABLE ohne sie
+- `gfx.buffer_address` auf Xernel: braucht zuerst gfx.device auf Xernel
+- `gfx.buffer_address` auf Web (WebAssembly): WGSL kennt keine Zeiger auf Puffer
 - `gfx.device` auf macOS (Apple Silicon): Metal; Shader in MSL; Unified Memory, HOST_VISIBLE-Puffer dauerhaft gemappt; wait() blockiert (MTLSharedEvent)
 - `gfx.device` auf Windows: Direct3D 12 (GPU, sonst WARP); HLSL mit Shader-Modell 5.1 über d3dcompiler_47 zur Laufzeit. SV_InstanceID zählt ab 0, auch mit first_instance
 - `gfx.device` auf Linux: Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufzeit) oder SPIR-V; Oberflächen über Xlib oder Wayland

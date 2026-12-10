@@ -2544,6 +2544,27 @@ public sealed unsafe class Gpu
         }
     }
 
+    /// <summary>gfx.buffer_address, falls aktiv (Metal ab macOS 13, Vulkan mit bufferDeviceAddress).</summary>
+    public GpuAddress? Address
+    {
+        get
+        {
+            _ctx.EnsureAlive();
+            var t = (N.GfxBufferAddressV1*)_ctx.Table("gfx.buffer_address", 1);
+            return t == null ? null : new GpuAddress(t);
+        }
+    }
+
+    /// <summary>true, wenn gfx.atomics64 aktiv ist (64-Bit-Min/Max in Shadern; Metal ab Apple8, Vulkan, D3D12 ab SM 6.6).</summary>
+    public bool Atomics64
+    {
+        get
+        {
+            _ctx.EnsureAlive();
+            return _ctx.Table("gfx.atomics64", 1) != 0;
+        }
+    }
+
     /// <summary>gfx.raytracing, falls aktiv (die GPU muss Raytracing können).</summary>
     public GpuRaytracing? Raytracing
     {
@@ -3928,6 +3949,22 @@ public sealed record MeshPipelineDesc
 }
 
 /// <summary>Zugang zu gfx.mesh_shader; Pipelines sind normale GpuPipelines (im Render-Pass setzen).</summary>
+/// <summary>gfx.buffer_address: GPU-Adressen (uint64) von Puffern für Zeiger in Shadern.</summary>
+public sealed unsafe class GpuAddress
+{
+    readonly N.GfxBufferAddressV1* _t;
+    internal GpuAddress(N.GfxBufferAddressV1* t) { _t = t; }
+
+    /// <summary>GPU-Adresse von Byte 0; gilt, solange der Puffer lebt.</summary>
+    public ulong Of(GpuBuffer b) => _t->Address(b.Raw);
+
+    /// <summary>Puffer, den Shader im Pass nur über die Adresse erreichen (Metal braucht das).</summary>
+    public void Use(GpuComputePass pass, GpuBuffer b, bool write) => _t->PassUse(pass.Raw, b.Raw, (byte)(write ? 1 : 0));
+
+    /// <summary>Wie <see cref="Use(GpuComputePass, GpuBuffer, bool)"/>, im Render-Pass.</summary>
+    public void Use(GpuRenderPass pass, GpuBuffer b, bool write) => _t->PassUse(pass.Raw, b.Raw, (byte)(write ? 1 : 0));
+}
+
 public sealed unsafe class GpuMesh
 {
     readonly Gpu _gpu;

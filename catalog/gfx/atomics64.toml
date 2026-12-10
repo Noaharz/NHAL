@@ -1,0 +1,32 @@
+id = "gfx.atomics64"
+version = 1
+status = "experimental"
+summary = "Atomares Min/Max auf uint64 in Storage-Puffern"
+requires = ["gfx.device"]
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/macos/gfx/atomics64.m"]
+link = ["-Wl,-framework,Metal", "-Wl,-framework,Foundation"]
+note = "Metal ab GPU-Familie Apple8 (M2, A15), atomic_min/max_explicit auf atomic_ulong; nhal_init meldet UNAVAILABLE auf älteren GPUs"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/gfx/atomics64.c"]
+note = "D3D12 Shader-Modell 6.6; Compute-Shader übersetzt dann DXC (cs_6_6), dxcompiler.dll und dxil.dll neben der App"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/vulkan/gfx/atomics64.c"]
+note = "Vulkan shaderBufferInt64Atomics und shaderInt64; nhal_init meldet UNAVAILABLE ohne sie"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht zuerst gfx.device auf Xernel"
+
+[platforms.web]
+policy = "reject"
+note = "WGSL kennt keine 64-Bit-Atomics"
+
+[platforms.console]
+policy = "external"

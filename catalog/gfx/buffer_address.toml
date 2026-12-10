@@ -1,0 +1,31 @@
+id = "gfx.buffer_address"
+version = 1
+status = "experimental"
+summary = "GPU-Adressen von Puffern (uint64) für Zeiger in Shadern"
+requires = ["gfx.device"]
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/macos/gfx/buffer_address.m"]
+link = ["-Wl,-framework,Metal", "-Wl,-framework,Foundation"]
+note = "Metal MTLBuffer.gpuAddress (macOS 13); pass_use über useResource"
+
+[platforms.windows]
+policy = "reject"
+note = "HLSL kennt keine Zeiger auf Puffer"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/vulkan/gfx/buffer_address.c"]
+note = "Vulkan bufferDeviceAddress und shaderInt64; nhal_init meldet UNAVAILABLE ohne sie"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht zuerst gfx.device auf Xernel"
+
+[platforms.web]
+policy = "reject"
+note = "WGSL kennt keine Zeiger auf Puffer"
+
+[platforms.console]
+policy = "external"

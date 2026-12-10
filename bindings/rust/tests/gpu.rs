@@ -6,7 +6,7 @@ use nhal::{
     ShaderSource, Sprite, TensorGpu, Tilemap, Ui, UiBasic, UiInput, Vertex2d,
 };
 use nhal::ui_input::{KEY_BACKSPACE, KEY_ENTER, MOUSE_LEFT};
-use nhal::{format_support, window_flags, GfxAllocator, MeshShader, Raytracing, BlasGeometry, Instance, MeshPipelineDesc, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
+use nhal::{format_support, window_flags, Atomics64, BufferAddress, GfxAllocator, MeshShader, Raytracing, BlasGeometry, Instance, MeshPipelineDesc, Blend, ColorAttachment, ColorTarget, Compare, Cull, DepthAttachment, GroupEntry, QueryKind, RenderPassDesc, SamplerDesc, StencilFace, StencilOp, StencilState, TextureDesc, ViewDesc, RenderPipelineDesc, VertexAttribute, VertexFormat, VertexLayout, WindowBasic};
 use std::time::Duration;
 
 const MSL: &str = "#include <metal_stdlib>\nusing namespace metal;\n\
@@ -31,6 +31,8 @@ fn main() {
         Request::optional::<GfxAllocator>(),
         Request::optional::<MeshShader>(),
         Request::optional::<Raytracing>(),
+        Request::optional::<BufferAddress>(),
+        Request::optional::<Atomics64>(),
     ]).expect("nhal_init");
     let Some(gpu) = ctx.gpu() else {
         println!("gpu: gfx.device nicht aktiv");
@@ -51,6 +53,11 @@ fn main() {
     let input: Vec<f32> = (0..256).map(|i| i as f32).collect();
     let data = gpu.buffer_f32(&input, buffer_usage::STORAGE | buffer_usage::COPY_SRC | buffer_usage::COPY_DST).unwrap();
     let readback = gpu.buffer(data.size(), buffer_usage::COPY_DST | buffer_usage::COPY_SRC, None).unwrap();
+    if let Some(a) = gpu.address(&ctx) {
+        let (x, y) = (a.address(&data), a.address(&readback));
+        assert!(x != 0 && y != 0 && x != y);
+        println!("gpu: gfx.buffer_address – Adressen {x:#x}, {y:#x}; gfx.atomics64 {}", if gpu.atomics64(&ctx) { "aktiv" } else { "fehlt" });
+    }
     assert!(gpu.buffer(6, buffer_usage::STORAGE, None).is_err()); /* kein Vielfaches von 4 */
     assert!(gpu.shader(&ShaderSource::default()).is_err()); /* keine passende Sprache */
 

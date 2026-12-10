@@ -5930,7 +5930,52 @@ impl<'a> GpuRaytracing<'a> {
     }
 }
 
+/* ── gfx.buffer_address, gfx.atomics64 ───────────────────────────────────── */
+
+pub struct BufferAddress;
+impl Feature for BufferAddress {
+    const NAME: &'static str = "gfx.buffer_address";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx_buffer_address_v1;
+}
+
+/// 64-Bit-Min/Max in Shadern (`nhal_atomic_max_u64`/`nhal_atomic_min_u64` aus nhal.slangh); keine eigenen Aufrufe.
+pub struct Atomics64;
+impl Feature for Atomics64 {
+    const NAME: &'static str = "gfx.atomics64";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_gfx_atomics64_v1;
+}
+
+/// Zugang zu gfx.buffer_address: GPU-Adressen (uint64) für Zeiger in Shadern (Metal, Vulkan).
+pub struct GpuAddress<'a> {
+    table: &'a sys::nhal_gfx_buffer_address_v1,
+}
+
+impl GpuAddress<'_> {
+    /// GPU-Adresse von Byte 0; gilt, solange der Puffer lebt.
+    pub fn address(&self, b: &Buffer<'_>) -> u64 {
+        unsafe { (self.table.address)(b.raw) }
+    }
+    /// Puffer, den Shader im Compute-Pass nur über die Adresse erreichen (Metal braucht das).
+    pub fn use_compute<'r>(&self, pass: &mut ComputePass<'_, 'r>, b: &'r Buffer<'_>, write: bool) {
+        unsafe { (self.table.pass_use)(pass.raw, b.raw, write) }
+    }
+    /// Wie `use_compute`, im Render-Pass.
+    pub fn use_render<'r>(&self, pass: &mut RenderPass<'_, 'r>, b: &'r Buffer<'_>, write: bool) {
+        unsafe { (self.table.pass_use)(pass.raw, b.raw, write) }
+    }
+}
+
 impl<'a> Gpu<'a> {
+    /// gfx.buffer_address, falls aktiv (Metal ab macOS 13, Vulkan mit bufferDeviceAddress).
+    pub fn address(&self, ctx: &'a Context) -> Option<GpuAddress<'a>> {
+        ctx.table::<BufferAddress>().map(|table| GpuAddress { table })
+    }
+    /// true, wenn gfx.atomics64 aktiv ist (Metal ab Apple8, Vulkan, D3D12 ab SM 6.6).
+    pub fn atomics64(&self, ctx: &Context) -> bool {
+        ctx.table::<Atomics64>().is_some()
+    }
     /// gfx.mesh_shader, falls aktiv (die GPU muss Mesh-Shader können).
     pub fn mesh(&self, ctx: &'a Context) -> Option<GpuMesh<'a>> {
         ctx.table::<MeshShader>().map(|table| GpuMesh { shared: self.shared.clone(), table })

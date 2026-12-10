@@ -173,9 +173,14 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   nur mit `texture-formats-tier1`) und `format_support()` je Format. ✅ Test
   `gfx_limits` (Slang): G-Buffer mit fünf Zielen, Lighting mit 12 Texturen,
   12 Samplern und Ausgabe auf Slot 20.
-  Offen: `gfx.buffer_address` (uint64-Pufferadressen; Metal, Vulkan; D3D12
-  und Web nicht) und `gfx.atomics64` (Min/Max auf uint64; Metal ab Apple8,
-  Vulkan, D3D12 ab SM 6.6; Web nicht).
+  ✅ `gfx.buffer_address`: GPU-Adressen von Puffern für Zeiger in Shadern
+  (Metal ab macOS 13 mit `pass_use` über `useResource`, Vulkan mit
+  bufferDeviceAddress; D3D12 und Web abgelehnt). ✅ `gfx.atomics64`: Min/Max
+  auf uint64 (Metal ab Apple8, Vulkan, D3D12 ab SM 6.6 über DXC; Web
+  abgelehnt), in Slang über `nhal_atomic_max_u64`/`nhal_atomic_min_u64`.
+  ✅ `// nhal: targets msl spirv` beschränkt `./nhal shader` auf Ziele.
+  ✅ Test `gfx_address`: Zeiger aus einer Tabelle (wie vertexAddr/indexAddr)
+  und 64-Bit-Min/Max; Rust und C# angebunden.
 
 ## Offene Designfragen
 
