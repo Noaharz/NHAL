@@ -291,7 +291,18 @@ static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_
         CFRelease(chain);
         return why;
     }
-    SecIdentityRef id = SecIdentityCreate(NULL, (SecCertificateRef)CFArrayGetValueAtIndex(chain, 0), key);
+    /* Öffentliche Schlüssel vergleichen; ältere macOS-Versionen prüfen das in SecIdentityCreate nicht. */
+    SecCertificateRef leaf = (SecCertificateRef)CFArrayGetValueAtIndex(chain, 0);
+    SecKeyRef cert_pub = SecCertificateCopyKey(leaf);
+    SecKeyRef key_pub = SecKeyCopyPublicKey(key);
+    CFDataRef a = cert_pub ? SecKeyCopyExternalRepresentation(cert_pub, NULL) : NULL;
+    CFDataRef b = key_pub ? SecKeyCopyExternalRepresentation(key_pub, NULL) : NULL;
+    const bool same = a && b && CFEqual(a, b);
+    if (a) CFRelease(a);
+    if (b) CFRelease(b);
+    if (cert_pub) CFRelease(cert_pub);
+    if (key_pub) CFRelease(key_pub);
+    SecIdentityRef id = same ? SecIdentityCreate(NULL, leaf, key) : NULL;
     CFRelease(key);
     if (!id) {
         CFRelease(chain);
