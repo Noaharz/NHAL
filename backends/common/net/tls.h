@@ -222,6 +222,9 @@ static void tls_srv_free(tls_srv* v) {
     g_alloc->free(g_alloc->user, v, sizeof *v);
 }
 
+/* Seit macOS 10.12 im System, in älteren SDK-Headern aber nicht deklariert. */
+extern SecIdentityRef SecIdentityCreate(CFAllocatorRef allocator, SecCertificateRef certificate, SecKeyRef privateKey);
+
 /* Privaten Schlüssel als SecKey; NULL + *why bei Fehler. */
 static SecKeyRef st_load_key(const char* key_file, nhal_status* why) {
     size_t size = 0;

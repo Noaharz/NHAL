@@ -387,6 +387,8 @@ static bool sch_key_matches(PCCERT_CONTEXT cert, NCRYPT_KEY_HANDLE key) {
     return got && al == bl && al > 4 && memcmp(a + 4, b + 4, al - 4) == 0;
 }
 
+static SECURITY_STATUS sch_server_cred(tls_srv* v);
+
 static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_srv** out) {
     *out = NULL;
     tls_srv* v = (tls_srv*)g_alloc->alloc(g_alloc->user, sizeof *v, _Alignof(tls_srv));
@@ -452,18 +454,34 @@ static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_
         tls_srv_free(v);
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Schlüssel passt nicht zum Zertifikat");
     }
-    CRYPT_KEY_PROV_INFO info;
-    memset(&info, 0, sizeof info);
-    info.pwszContainerName = name;
-    info.pwszProvName = (LPWSTR)MS_KEY_STORAGE_PROVIDER;
-    info.dwKeySpec = CERT_NCRYPT_KEY_SPEC;
-    if (!CertSetCertificateContextProperty(v->cert, CERT_KEY_PROV_INFO_PROP_ID, 0, &info)) {
-        tls_srv_free(v);
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Schlüssel ließ sich nicht ans Zertifikat hängen");
+    /* Schlüssel ans Zertifikat hängen und Anmeldedaten holen; SChannel
+     * erwartet je nach Windows-Version eine andere Schlüsselart. */
+    static const DWORD specs[] = { CERT_NCRYPT_KEY_SPEC, 0, AT_KEYEXCHANGE, AT_SIGNATURE };
+    r = SEC_E_NO_CREDENTIALS;
+    for (size_t i = 0; i < sizeof specs / sizeof specs[0]; ++i) {
+        CRYPT_KEY_PROV_INFO info;
+        memset(&info, 0, sizeof info);
+        info.pwszContainerName = name;
+        info.pwszProvName = (LPWSTR)MS_KEY_STORAGE_PROVIDER;
+        info.dwKeySpec = specs[i];
+        if (!CertSetCertificateContextProperty(v->cert, CERT_KEY_PROV_INFO_PROP_ID, 0, &info)) continue;
+        r = sch_server_cred(v);
+        if (r == SEC_E_OK) break;
     }
-    /* Anmeldedaten für die Server-Seite */
+    if (r != SEC_E_OK) {
+        static char why[96];
+        snprintf(why, sizeof why, "SChannel: AcquireCredentialsHandle (Server) fehlgeschlagen (0x%08lX)", (unsigned long)r);
+        tls_srv_free(v);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, why);
+    }
+    v->have_cred = true;
+    *out = v;
+    return nhal_status_ok();
+}
+
+static SECURITY_STATUS sch_server_cred(tls_srv* v) {
     TimeStamp expiry;
-    r = SEC_E_UNSUPPORTED_FUNCTION;
+    SECURITY_STATUS r = SEC_E_UNSUPPORTED_FUNCTION;
 #if defined(SCH_CREDENTIALS_VERSION) && defined(SP_PROT_TLS1_3_SERVER)
     TLS_PARAMETERS tp;
     memset(&tp, 0, sizeof tp);
@@ -488,13 +506,7 @@ static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_
         sc.dwFlags = SCH_USE_STRONG_CRYPTO;
         r = AcquireCredentialsHandleA(NULL, (LPSTR)UNISP_NAME_A, SECPKG_CRED_INBOUND, NULL, &sc, NULL, NULL, &v->cred, &expiry);
     }
-    if (r != SEC_E_OK) {
-        tls_srv_free(v);
-        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "SChannel: AcquireCredentialsHandle (Server) fehlgeschlagen");
-    }
-    v->have_cred = true;
-    *out = v;
-    return nhal_status_ok();
+    return r;
 }
 
 static nhal_status tls_new_server(sock_t fd, tls_srv* v, nhal_tls** out) {

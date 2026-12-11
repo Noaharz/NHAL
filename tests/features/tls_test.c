@@ -289,7 +289,7 @@ static void own_server(const char* dir, const char* ca) {
     round_trip(false, "127.0.0.1", cert, in_dir(3, dir, "key_pkcs1.pem"), ca, true);
     round_trip(true, "::1", ec_cert, in_dir(4, dir, "ec_key.pem"), ec_cert, false);
     round_trip(false, "127.0.0.1", ec_cert, in_dir(5, dir, "ec_key_sec1.pem"), ec_cert, false);
-    printf("tls_test: eigener Server TLS 1.%u – RSA (PKCS#8, PKCS#1), EC P-256 (PKCS#8, SEC1), IPv4 und IPv6\n",
+    if (v) printf("tls_test: eigener Server TLS 1.%u – RSA (PKCS#8, PKCS#1), EC P-256 (PKCS#8, SEC1), IPv4 und IPv6\n",
            (unsigned)(v - 10));
 }
 
