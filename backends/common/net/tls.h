@@ -1,6 +1,6 @@
 /*
- * TLS-Client über einem verbundenen, nicht blockierenden Socket – mit der
- * TLS-Bibliothek des Systems (intern, für net.websocket und net.tls):
+ * TLS-Client und -Server über einem verbundenen, nicht blockierenden Socket –
+ * mit der TLS-Bibliothek des Systems (intern, für net.websocket und net.tls):
  *   macOS    SecureTransport (veraltet, aber vorhanden; ohne Socket-Wechsel)
  *   Linux    OpenSSL 3, zur Laufzeit geladen (libssl.so.3)
  *   Windows  SChannel (SSPI)
@@ -12,6 +12,11 @@
  *   tls_write      >0 Bytes, 0 = würde blockieren, -1 = Fehler
  *   tls_read       >0 Bytes, 0 = würde blockieren, -1 = Fehler oder Ende
  *   tls_version    nach dem Handshake 12 oder 13, sonst 0
+ *
+ * Server (nur mit NHAL_TLS_SERVER vor dem Einbinden):
+ *   tls_srv_new     Zertifikat und Schlüssel laden (einmal je Listener)
+ *   tls_srv_free    wenn refs auf 0 fällt (Listener und Verbindungen zählen)
+ *   tls_new_server  Server-Seite einer angenommenen Verbindung
  */
 #ifndef NHAL_COMMON_NET_TLS_H
 #define NHAL_COMMON_NET_TLS_H
@@ -20,6 +25,12 @@
 #include <stdlib.h>
 
 typedef struct nhal_tls nhal_tls;
+#if defined(NHAL_TLS_SERVER)
+typedef struct tls_srv tls_srv;
+#if !defined(__linux__)
+#include "common/net/tls_key.h"
+#endif
+#endif
 
 /* PEM-Datei lesen (höchstens 1 MiB). Ergebnis mit tls_free_mem freigeben. */
 static inline char* tls_read_file(const char* path, size_t* size) {
@@ -198,6 +209,121 @@ static inline uint32_t tls_version(nhal_tls* t) {
     if (SSLGetNegotiatedProtocolVersion(t->ctx, &p)) return 0;
     return p == kTLSProtocol13 ? 13u : p == kTLSProtocol12 ? 12u : 0u;
 }
+
+#if defined(NHAL_TLS_SERVER)
+struct tls_srv {
+    long refs;
+    CFArrayRef certs; /* Identität, danach Zwischenzertifikate */
+};
+
+static void tls_srv_free(tls_srv* v) {
+    if (!v) return;
+    if (v->certs) CFRelease(v->certs);
+    g_alloc->free(g_alloc->user, v, sizeof *v);
+}
+
+/* Privaten Schlüssel als SecKey; NULL + *why bei Fehler. */
+static SecKeyRef st_load_key(const char* key_file, nhal_status* why) {
+    size_t size = 0;
+    char* pem = tls_read_file(key_file, &size);
+    if (!pem) {
+        *why = nhal_status_error(NHAL_ERR_NOT_FOUND, "key_file ließ sich nicht lesen");
+        return NULL;
+    }
+    tls_key* k = (tls_key*)g_alloc->alloc(g_alloc->user, sizeof *k, _Alignof(tls_key));
+    SecKeyRef key = NULL;
+    *why = k ? tls_key_parse(pem, k) : nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Schlüssel");
+    memset(pem, 0, size);
+    tls_free_mem(pem);
+    if (why->code) {
+        if (k) g_alloc->free(g_alloc->user, k, sizeof *k);
+        return NULL;
+    }
+    unsigned char raw[1 + 3 * 48];
+    const unsigned char* bytes = k->pkcs1;
+    size_t len = k->pkcs1_len;
+    if (k->kind == TLS_KEY_EC) {
+        len = tls_key_x963(k, raw, sizeof raw);
+        bytes = raw;
+    }
+    CFDataRef data = len ? CFDataCreate(NULL, bytes, (CFIndex)len) : NULL;
+    const void* keys[] = { kSecAttrKeyType, kSecAttrKeyClass };
+    const void* vals[] = { k->kind == TLS_KEY_RSA ? kSecAttrKeyTypeRSA : kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClassPrivate };
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (data && attrs) key = SecKeyCreateWithData(data, attrs, NULL);
+    if (attrs) CFRelease(attrs);
+    if (data) CFRelease(data);
+    memset(raw, 0, sizeof raw);
+    memset(k, 0, sizeof *k);
+    g_alloc->free(g_alloc->user, k, sizeof *k);
+    if (!key) *why = nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "key_file: Schlüssel ließ sich nicht laden");
+    return key;
+}
+
+static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_srv** out) {
+    *out = NULL;
+    size_t size = 0;
+    char* pem = tls_read_file(cert_file, &size);
+    if (!pem) return nhal_status_error(NHAL_ERR_NOT_FOUND, "cert_file ließ sich nicht lesen");
+    CFMutableArrayRef chain = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    unsigned char der[16384];
+    size_t pos = 0, n;
+    while (chain && (n = tls_next_der(pem, &pos, der, sizeof der)) > 0) {
+        CFDataRef data = CFDataCreate(NULL, der, (CFIndex)n);
+        SecCertificateRef cert = data ? SecCertificateCreateWithData(NULL, data) : NULL;
+        if (cert) {
+            CFArrayAppendValue(chain, cert);
+            CFRelease(cert);
+        }
+        if (data) CFRelease(data);
+    }
+    tls_free_mem(pem);
+    if (!chain || !CFArrayGetCount(chain)) {
+        if (chain) CFRelease(chain);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "cert_file enthält kein Zertifikat");
+    }
+    nhal_status why = nhal_status_ok();
+    SecKeyRef key = st_load_key(key_file, &why);
+    if (!key) {
+        CFRelease(chain);
+        return why;
+    }
+    SecIdentityRef id = SecIdentityCreate(NULL, (SecCertificateRef)CFArrayGetValueAtIndex(chain, 0), key);
+    CFRelease(key);
+    if (!id) {
+        CFRelease(chain);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Schlüssel passt nicht zum Zertifikat");
+    }
+    CFArraySetValueAtIndex(chain, 0, id); /* Blatt durch die Identität ersetzen */
+    CFRelease(id);
+    tls_srv* v = (tls_srv*)g_alloc->alloc(g_alloc->user, sizeof *v, _Alignof(tls_srv));
+    if (!v) {
+        CFRelease(chain);
+        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den TLS-Server");
+    }
+    memset(v, 0, sizeof *v);
+    v->certs = chain;
+    *out = v;
+    return nhal_status_ok();
+}
+
+static nhal_status tls_new_server(sock_t fd, tls_srv* v, nhal_tls** out) {
+    *out = NULL;
+    nhal_tls* t = (nhal_tls*)g_alloc->alloc(g_alloc->user, sizeof *t, _Alignof(nhal_tls));
+    if (!t) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für TLS");
+    memset(t, 0, sizeof *t);
+    t->fd = fd;
+    t->ctx = SSLCreateContext(NULL, kSSLServerSide, kSSLStreamType);
+    if (!t->ctx || SSLSetIOFuncs(t->ctx, st_read, st_write) || SSLSetConnection(t->ctx, t) ||
+        SSLSetCertificate(t->ctx, v->certs)) {
+        tls_free(t);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "SecureTransport ließ sich nicht einrichten");
+    }
+    SSLSetProtocolVersionMin(t->ctx, kTLSProtocol12);
+    *out = t;
+    return nhal_status_ok();
+}
+#endif /* NHAL_TLS_SERVER */
 #pragma clang diagnostic pop
 
 /* ══ Linux: OpenSSL 3, zur Laufzeit ═══════════════════════════════════ */
@@ -224,6 +350,14 @@ static struct {
     int (*get_error)(const void*, int);
     int (*shutdown)(void*);
     int (*version)(const void*);
+    /* Server (optional) */
+    const void* (*server_method)(void);
+    int (*use_chain)(void*, const char*);
+    int (*use_key)(void*, const char*, int);
+    int (*check_key)(const void*);
+    void (*set_pw_cb)(void*, int (*)(char*, int, int, void*));
+    int (*accept)(void*);
+    void (*clear_err)(void);
 } O;
 
 static bool ossl_load(void) {
@@ -251,6 +385,13 @@ static bool ossl_load(void) {
     SYM(get_error, "SSL_get_error");
     SYM(shutdown, "SSL_shutdown");
     SYM(version, "SSL_version");
+    SYM(server_method, "TLS_server_method");
+    SYM(use_chain, "SSL_CTX_use_certificate_chain_file");
+    SYM(use_key, "SSL_CTX_use_PrivateKey_file");
+    SYM(check_key, "SSL_CTX_check_private_key");
+    SYM(set_pw_cb, "SSL_CTX_set_default_passwd_cb");
+    SYM(accept, "SSL_accept");
+    SYM(clear_err, "ERR_clear_error"); /* libcrypto, über die Abhängigkeit von libssl */
 #undef SYM
     O.ok = O.method && O.ctx_new && O.ctx_free && O.ctx_ctrl && O.def_paths && O.load_loc && O.set_verify && O.ssl_new &&
            O.ssl_free && O.set_fd && O.ctrl && O.set1_host && O.connect && O.read && O.write && O.get_error && O.shutdown && O.version;
@@ -260,6 +401,7 @@ static bool ossl_load(void) {
 struct nhal_tls {
     void* ctx;
     void* ssl;
+    bool server;
 };
 
 static void tls_free(nhal_tls* t) {
@@ -301,7 +443,7 @@ static nhal_status tls_new(sock_t fd, const char* host, const char* ca_file, nha
 }
 
 static int tls_handshake(nhal_tls* t) {
-    const int r = O.connect(t->ssl);
+    const int r = t->server ? O.accept(t->ssl) : O.connect(t->ssl);
     if (r == 1) return 1;
     const int e = O.get_error(t->ssl, r);
     return (e == 2 || e == 3) ? 0 : -1; /* WANT_READ / WANT_WRITE */
@@ -325,6 +467,83 @@ static inline uint32_t tls_version(nhal_tls* t) {
     const int v = O.version(t->ssl);
     return v == 0x0304 ? 13u : v == 0x0303 ? 12u : 0u;
 }
+
+#if defined(NHAL_TLS_SERVER)
+struct tls_srv {
+    long refs;
+    void* ctx;
+};
+
+static void tls_srv_free(tls_srv* v) {
+    if (!v) return;
+    if (v->ctx) O.ctx_free(v->ctx);
+    g_alloc->free(g_alloc->user, v, sizeof *v);
+}
+
+static int ossl_no_password(char* buf, int size, int rw, void* user) {
+    (void)buf, (void)size, (void)rw, (void)user;
+    return 0; /* nie nach einem Passwort fragen */
+}
+
+/* Lesbar? Verschlüsselter Schlüssel? 0 = in Ordnung. */
+static nhal_status ossl_check_file(const char* path, bool key) {
+    size_t size = 0;
+    char* pem = tls_read_file(path, &size);
+    if (!pem) return nhal_status_error(NHAL_ERR_NOT_FOUND, key ? "key_file ließ sich nicht lesen" : "cert_file ließ sich nicht lesen");
+    const bool enc = key && (strstr(pem, "ENCRYPTED PRIVATE KEY") || strstr(pem, "Proc-Type: 4,ENCRYPTED"));
+    memset(pem, 0, size);
+    tls_free_mem(pem);
+    if (enc) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Verschlüsselte Schlüssel werden nicht unterstützt");
+    return nhal_status_ok();
+}
+
+static nhal_status tls_srv_new(const char* cert_file, const char* key_file, tls_srv** out) {
+    *out = NULL;
+    if (!ossl_load()) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "OpenSSL 3 (libssl.so.3) ist nicht installiert");
+    if (!O.server_method || !O.use_chain || !O.use_key || !O.check_key || !O.set_pw_cb || !O.accept || !O.clear_err)
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "OpenSSL ohne Server-Funktionen");
+    nhal_status s = ossl_check_file(cert_file, false);
+    if (s.code) return s;
+    if ((s = ossl_check_file(key_file, true)).code) return s;
+    tls_srv* v = (tls_srv*)g_alloc->alloc(g_alloc->user, sizeof *v, _Alignof(tls_srv));
+    if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den TLS-Server");
+    memset(v, 0, sizeof *v);
+    v->ctx = O.ctx_new(O.server_method());
+    if (!v->ctx) {
+        tls_srv_free(v);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "SSL_CTX_new fehlgeschlagen");
+    }
+    O.set_pw_cb(v->ctx, ossl_no_password);
+    O.ctx_ctrl(v->ctx, 123 /* SSL_CTRL_SET_MIN_PROTO_VERSION */, 0x0303 /* TLS 1.2 */, NULL);
+    if (O.use_chain(v->ctx, cert_file) != 1) {
+        O.clear_err(); /* sonst stören die Einträge später SSL_get_error */
+        tls_srv_free(v);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "cert_file enthält kein brauchbares Zertifikat");
+    }
+    if (O.use_key(v->ctx, key_file, 1 /* SSL_FILETYPE_PEM */) != 1 || O.check_key(v->ctx) != 1) {
+        O.clear_err();
+        tls_srv_free(v);
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Schlüssel fehlt, ist beschädigt oder passt nicht zum Zertifikat");
+    }
+    *out = v;
+    return nhal_status_ok();
+}
+
+static nhal_status tls_new_server(sock_t fd, tls_srv* v, nhal_tls** out) {
+    *out = NULL;
+    nhal_tls* t = (nhal_tls*)g_alloc->alloc(g_alloc->user, sizeof *t, _Alignof(nhal_tls));
+    if (!t) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für TLS");
+    memset(t, 0, sizeof *t);
+    t->server = true;
+    t->ssl = O.ssl_new(v->ctx); /* hält den Kontext selbst fest */
+    if (!t->ssl || O.set_fd(t->ssl, fd) != 1) {
+        tls_free(t);
+        return nhal_status_error(NHAL_ERR_UNAVAILABLE, "SSL_new fehlgeschlagen");
+    }
+    *out = t;
+    return nhal_status_ok();
+}
+#endif /* NHAL_TLS_SERVER */
 
 /* ══ Windows: SChannel ════════════════════════════════════════════════ */
 #elif defined(_WIN32)

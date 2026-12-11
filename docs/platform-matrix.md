@@ -16,7 +16,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `compute.tensor_gpu` – Tensor-Rechenarten wie compute.tensor_basic, aber auf der GPU (Compute-Shader über gfx.device) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `fs.async_read` – Dateibereiche asynchron lesen – Abholen per poll() oder Handle (wait/result); im Web auch HTTP-Range | 2 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
 | `fs.async_write` – Dateien asynchron schreiben – genau ein Schreib-Thread, Reihenfolge wie eingereicht | 1 | experimental | nativ | nativ | nativ | nativ | emuliert | extern |
-| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
+| `fs.file` – Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten, atomar umbenennen) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `fs.nworld` – .nworld-Container: viele Teile in einer Datei mit Index (sortierte Schlüssel) und CRC-32C – asynchron lesen über fs.async_read, schreiben über fs.file | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `gfx.allocator` – GPU-Speicher unterteilen: Heap mit Ausrichtung und verzögertem Freigeben, Ring pro Frame | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `gfx.atomics64` – Atomares Min/Max auf uint64 in Storage-Puffern | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
@@ -34,7 +34,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.resolve` – Rechnernamen in Adressen auflösen (DNS, hosts-Datei), blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_tcp` – TCP-Verbindungen, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
-| `net.tls` – TLS-Client über TCP (TLS 1.2/1.3), nicht blockierend, Kette und Rechnername immer geprüft | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
+| `net.tls` – TLS-Client und -Server über TCP (TLS 1.2/1.3), nicht blockierend, beim Client Kette und Rechnername immer geprüft | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |

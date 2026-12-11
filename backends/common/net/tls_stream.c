@@ -1,11 +1,15 @@
 /*
- * net.tls – TLS-Client über TCP; macOS, Linux, Windows.
+ * net.tls – TLS-Client und -Server über TCP; macOS, Linux, Windows.
  *
  * Der Aufbau läuft nicht blockierend in advance(): TCP fertigstellen, dann
  * den Handshake der TLS-Bibliothek des Systems treiben (common/net/tls.h).
  * Entschlüsselter Klartext landet in einem eigenen Puffer; so sieht wait()
  * auch Daten, die die Bibliothek schon gelesen hat, ohne dass der Socket
  * noch etwas meldet.
+ *
+ * Server: listen() lädt Zertifikat und Schlüssel einmal (tls_srv); accept()
+ * nimmt die TCP-Verbindung an und startet direkt im Handshake. Der tls_srv
+ * wird gezählt, damit Verbindungen den Listener überleben dürfen.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -26,6 +30,7 @@ static const nhal_allocator* g_alloc;
 static bool g_wsa;
 #endif
 
+#define NHAL_TLS_SERVER
 #include "common/net/tls.h"
 
 typedef enum { ST_TCP, ST_HANDSHAKE, ST_READY, ST_FAILED } stage;
@@ -41,7 +46,31 @@ struct nhal_tls_stream {
     unsigned char rbuf[16384];
     size_t roff, rlen;
     bool eof;
+    tls_srv* srv; /* nur Server-Seite: gezählte Referenz */
 };
+
+struct nhal_tls_listener {
+    sock_t fd;
+    tls_srv* srv;
+};
+
+static void srv_retain(tls_srv* v) {
+#if defined(_WIN32)
+    InterlockedIncrement((volatile LONG*)&v->refs);
+#else
+    __atomic_add_fetch(&v->refs, 1, __ATOMIC_RELAXED);
+#endif
+}
+
+static void srv_release(tls_srv* v) {
+    if (!v) return;
+#if defined(_WIN32)
+    const long left = InterlockedDecrement((volatile LONG*)&v->refs);
+#else
+    const long left = __atomic_sub_fetch(&v->refs, 1, __ATOMIC_ACQ_REL);
+#endif
+    if (left == 0) tls_srv_free(v);
+}
 
 static void fail(nhal_tls_stream* s, nhal_code code, const char* reason) {
     s->st = ST_FAILED;
@@ -231,14 +260,162 @@ static void tls_close(nhal_tls_stream* s) {
     if (!s) return;
     if (s->tls) tls_free(s->tls);
     if (s->fd != BAD_SOCK) sock_close(s->fd);
+    srv_release(s->srv);
     g_alloc->free(g_alloc->user, s, sizeof *s);
+}
+
+/* ── Server ─────────────────────────────────────────────────────────── */
+
+static void sock_setup(sock_t fd) {
+#if defined(_WIN32)
+    u_long nb = 1;
+    ioctlsocket(fd, FIONBIO, &nb);
+#else
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+#if defined(SO_NOSIGPIPE)
+    const int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+#endif
+}
+
+static nhal_status tls_listen(const nhal_net_address* bind_to, uint32_t backlog, const nhal_tls_server_options* o,
+                              nhal_tls_listener** out) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!bind_to || (bind_to->family != NHAL_NET_IPV4 && bind_to->family != NHAL_NET_IPV6))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bind-Adresse fehlt oder hat keine gültige Familie");
+    if (!o || o->struct_size < offsetof(nhal_tls_server_options, key_file) + sizeof o->key_file)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "options fehlt oder struct_size zu klein");
+    if (!o->cert_file || !*o->cert_file || !o->key_file || !*o->key_file)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "cert_file und key_file sind nötig");
+    tls_srv* v = NULL;
+    nhal_status st = tls_srv_new(o->cert_file, o->key_file, &v);
+    if (st.code) return st;
+    const sock_t fd = socket(bind_to->family == NHAL_NET_IPV4 ? AF_INET : AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == BAD_SOCK) {
+        st = net_error(sock_err());
+        tls_srv_free(v);
+        return st;
+    }
+#if defined(_WIN32)
+    const DWORD one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&one, sizeof one);
+#else
+    const int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); /* TIME_WAIT erlaubt, aktive Server nicht */
+#endif
+    if (bind_to->family == NHAL_NET_IPV6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&one, sizeof one);
+    sock_setup(fd);
+    struct sockaddr_storage ss;
+    const int len = (int)to_sockaddr(bind_to, &ss);
+    if (bind(fd, (const struct sockaddr*)&ss, len) != 0 ||
+        listen(fd, backlog ? (int)(backlog > 4096u ? 4096u : backlog) : SOMAXCONN) != 0) {
+        st = net_error(sock_err());
+        sock_close(fd);
+        tls_srv_free(v);
+        return st;
+    }
+    nhal_tls_listener* l = (nhal_tls_listener*)g_alloc->alloc(g_alloc->user, sizeof *l, _Alignof(nhal_tls_listener));
+    if (!l) {
+        sock_close(fd);
+        tls_srv_free(v);
+        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Listener");
+    }
+    l->fd = fd;
+    l->srv = v;
+    v->refs = 1;
+    *out = l;
+    return nhal_status_ok();
+}
+
+static nhal_status tls_accept(nhal_tls_listener* l, nhal_tls_stream** out, nhal_net_address* peer) {
+    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+    *out = NULL;
+    if (!l) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "l ist NULL");
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof ss;
+    sock_t fd;
+    do {
+        fd = accept(l->fd, (struct sockaddr*)&ss, &len);
+#if defined(_WIN32)
+    } while (0);
+#else
+    } while (fd == BAD_SOCK && errno == EINTR);
+#endif
+    if (fd == BAD_SOCK) {
+        const int e = sock_err();
+#if defined(_WIN32)
+        if (WOULD_BLOCK(e) || e == WSAECONNRESET) return nhal_status_error(NHAL_ERR_BUSY, "Gerade wartet niemand");
+#else
+        if (WOULD_BLOCK(e) || e == ECONNABORTED) return nhal_status_error(NHAL_ERR_BUSY, "Gerade wartet niemand");
+#endif
+        return net_error(e);
+    }
+    sock_setup(fd);
+    nhal_tls_stream* s = (nhal_tls_stream*)g_alloc->alloc(g_alloc->user, sizeof *s, _Alignof(nhal_tls_stream));
+    if (!s) {
+        sock_close(fd);
+        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLS-Verbindung");
+    }
+    memset(s, 0, sizeof *s);
+    s->fd = fd;
+    const nhal_status st = tls_new_server(fd, l->srv, &s->tls);
+    if (st.code) {
+        sock_close(fd);
+        g_alloc->free(g_alloc->user, s, sizeof *s);
+        return st;
+    }
+    srv_retain(l->srv);
+    s->srv = l->srv;
+    s->st = ST_HANDSHAKE;
+    if (peer) from_sockaddr(&ss, peer);
+    advance(s);
+    *out = s;
+    return nhal_status_ok();
+}
+
+static nhal_status tls_listener_wait(nhal_tls_listener* l, uint64_t timeout_ns) {
+    if (!l) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "l ist NULL");
+    const uint64_t start = now_ns();
+    for (;;) {
+        const uint64_t spent = now_ns() - start;
+        uint64_t left_ms = spent >= timeout_ns ? 0 : (timeout_ns - spent + 999999u) / 1000000u;
+        if (left_ms > 0x7FFFFFFF) left_ms = 0x7FFFFFFF;
+        poll_fd p;
+        memset(&p, 0, sizeof p);
+        p.fd = l->fd;
+        p.events = POLLIN;
+        const int r = do_poll(&p, 1, (int)left_ms);
+        if (r > 0) return nhal_status_ok();
+#if defined(_WIN32)
+        if (r < 0 && sock_err() != WSAEINTR) return net_error(sock_err());
+#else
+        if (r < 0 && sock_err() != EINTR) return net_error(sock_err());
+#endif
+        if (!left_ms || now_ns() - start >= timeout_ns) return nhal_status_error(NHAL_ERR_BUSY, "Zeit abgelaufen");
+    }
+}
+
+static nhal_status tls_listener_address(nhal_tls_listener* l, nhal_net_address* out) {
+    if (!l || !out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "l oder out ist NULL");
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof ss;
+    if (getsockname(l->fd, (struct sockaddr*)&ss, &len) != 0) return net_error(sock_err());
+    from_sockaddr(&ss, out);
+    return nhal_status_ok();
+}
+
+static void tls_listener_close(nhal_tls_listener* l) {
+    if (!l) return;
+    sock_close(l->fd);
+    srv_release(l->srv);
+    g_alloc->free(g_alloc->user, l, sizeof *l);
 }
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
     g_alloc = allocator;
-    (void)net_error;
-    (void)to_sockaddr;
-    (void)from_sockaddr;
     (void)nhal_net_parse_address;
     (void)nhal_net_format_address;
 #if defined(_WIN32)
@@ -259,6 +436,7 @@ static void feature_shutdown(void) {
 
 static const nhal_net_tls_v1 table = {
     sizeof(nhal_net_tls_v1), tls_connect, tls_state, tls_send, tls_recv, tls_wait, tls_version_of, tls_close,
+    tls_listen, tls_accept, tls_listener_wait, tls_listener_address, tls_listener_close,
 };
 
 const nhal_feature_impl nhal_impl_net_tls = { 1u, feature_init, feature_shutdown, &table };

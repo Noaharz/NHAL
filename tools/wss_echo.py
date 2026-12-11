@@ -5,7 +5,10 @@ Erzeugt mit dem openssl-Werkzeug ein frisches, selbst signiertes Zertifikat
 für "localhost" (nur für diesen Lauf, im Temp-Ordner), startet einen Echo-
 Server auf einem freien Port (IPv4 und IPv6) und ruft das Testprogramm mit
   NHAL_WSS_URL=wss://localhost:<port>/echo   NHAL_WSS_CA=<zertifikat.pem>
-sowie NHAL_TLS_PORT=<port> und NHAL_TLS_CA=<zertifikat.pem> auf. Beginnt die
+sowie NHAL_TLS_PORT=<port>, NHAL_TLS_CA=<zertifikat.pem> und NHAL_TLS_DIR=<ordner>
+auf. Im Ordner liegen für den Server-Test von net.tls außerdem key.pem
+(PKCS#8), key_pkcs1.pem, ec_cert.pem mit ec_key.pem (P-256, PKCS#8) und
+ec_key_sec1.pem. Beginnt die
 erste Anfrage nicht mit "GET ", schickt der Server einfach alle Bytes zurück
 (für net.tls). Ohne openssl läuft das Programm ohne diese Variablen (TLS-Teil
 übersprungen).
@@ -42,7 +45,19 @@ def make_cert(folder: str) -> tuple[str, str] | None:
     r = subprocess.run([tool, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
                         "-keyout", key, "-out", cert, "-config", conf],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return (cert, key) if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None
+    # Für den Server-Test von net.tls: EC-Schlüssel und die älteren PEM-Formen
+    ec_cert, ec_key = os.path.join(folder, "ec_cert.pem"), os.path.join(folder, "ec_key.pem")
+    steps = [
+        [tool, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-sha256", "-days", "2",
+         "-keyout", ec_key, "-out", ec_cert, "-config", conf],
+        [tool, "pkey", "-in", key, "-traditional", "-out", os.path.join(folder, "key_pkcs1.pem")],
+        [tool, "pkey", "-in", ec_key, "-traditional", "-out", os.path.join(folder, "ec_key_sec1.pem")],
+    ]
+    for step in steps:
+        subprocess.run(step, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key
 
 
 def recv_exact(conn, n: int) -> bytes:
@@ -142,6 +157,7 @@ def main() -> int:
             env["NHAL_WSS_CA"] = made[0]
             env["NHAL_TLS_PORT"] = str(port)
             env["NHAL_TLS_CA"] = made[0]
+            env["NHAL_TLS_DIR"] = folder
         else:
             print("wss_echo: kein openssl-Werkzeug – wss:// wird übersprungen", flush=True)
         return subprocess.run(sys.argv[1:], env=env).returncode
