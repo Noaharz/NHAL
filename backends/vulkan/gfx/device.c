@@ -1244,6 +1244,12 @@ static void blend_state(const nhal_gfx_color_target* t, VkPipelineColorBlendAtta
         b->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         b->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         break;
+    case NHAL_GFX_BLEND_ADD:
+        b->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        b->dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        b->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        b->dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        break;
     case NHAL_GFX_BLEND_MULTIPLY:
         b->srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
         b->dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;

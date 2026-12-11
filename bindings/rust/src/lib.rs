@@ -4731,6 +4731,8 @@ pub enum Blend {
     Additive,
     /// src·dst
     Multiply,
+    /// src + dst (Farbe und Alpha)
+    Add,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

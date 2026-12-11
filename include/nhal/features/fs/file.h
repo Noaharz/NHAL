@@ -12,8 +12,15 @@
  *     verschiedene Dateien schon.
  *   - list_dir() liefert "." und ".." nicht; die Reihenfolge ist unbestimmt.
  *   - remove() löscht Dateien und leere Ordner.
+ *   - rename() benennt um oder verschiebt auf demselben Datenträger. Eine
+ *     vorhandene Zieldatei wird ersetzt, und zwar atomar: Wer gleichzeitig
+ *     liest, sieht die alte oder die neue Datei, nie eine halbe. Sicher
+ *     speichern heißt damit: in eine Zwischendatei schreiben, sync(), rename().
+ *     Neu am Ende der Tabelle: nur vorhanden, wenn struct_size es abdeckt
+ *     (nhal_fs_file_has_rename).
  *
  * Plattformabhängig (in der Plattform-Matrix beschrieben):
+ *   - Xernel: rename() meldet NHAL_ERR_UNSUPPORTED (xlibc kann es nicht).
  *   - Web: Dateien liegen im virtuellen Dateisystem von Emscripten im
  *     Speicher, nicht auf der Platte des Rechners.
  */
@@ -72,7 +79,12 @@ typedef struct nhal_fs_file_v1 {
     nhal_status (*list_dir)(const char* path, nhal_dir_fn fn, void* user);
     nhal_status (*make_dir)(const char* path);
     nhal_status (*remove)(const char* path);
+    nhal_status (*rename)(const char* from, const char* to);
 } nhal_fs_file_v1;
+
+static inline bool nhal_fs_file_has_rename(const nhal_fs_file_v1* fs) {
+    return fs && fs->struct_size >= offsetof(nhal_fs_file_v1, rename) + sizeof fs->rename && fs->rename;
+}
 
 static inline const nhal_fs_file_v1* nhal_get_fs_file_v1(const nhal_context* ctx) {
     return (const nhal_fs_file_v1*)nhal_get(ctx, NHAL_FEATURE_FS_FILE, 1u);

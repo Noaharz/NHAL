@@ -435,7 +435,7 @@ static inline nhal_status nhal_gfx_check_targets(uint32_t color_count, const nha
     for (uint32_t i = 0; i < color_count; ++i) {
         if (!nhal_gfx_is_color(colors[i].format))
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Farbziel ohne gültiges Farbformat");
-        if (colors[i].blend > NHAL_GFX_BLEND_MULTIPLY)
+        if (colors[i].blend > NHAL_GFX_BLEND_ADD)
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Blend-Art");
         if (colors[i].write_mask > NHAL_GFX_WRITE_ALL)
             return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Schreibmaske");

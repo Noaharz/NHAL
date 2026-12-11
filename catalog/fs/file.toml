@@ -1,7 +1,7 @@
 id = "fs.file"
 version = 1
 status = "experimental"
-summary = "Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten)"
+summary = "Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten, atomar umbenennen)"
 requires = []
 
 [platforms.macos]

@@ -203,6 +203,12 @@ void nhal_mtl_configure_color(MTLRenderPipelineColorAttachmentDescriptor* c, con
         c.sourceAlphaBlendFactor = MTLBlendFactorOne;
         c.destinationAlphaBlendFactor = MTLBlendFactorOne;
         break;
+    case NHAL_GFX_BLEND_ADD:
+        c.sourceRGBBlendFactor = MTLBlendFactorOne;
+        c.destinationRGBBlendFactor = MTLBlendFactorOne;
+        c.sourceAlphaBlendFactor = MTLBlendFactorOne;
+        c.destinationAlphaBlendFactor = MTLBlendFactorOne;
+        break;
     case NHAL_GFX_BLEND_MULTIPLY:
         c.sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
         c.destinationRGBBlendFactor = MTLBlendFactorZero;

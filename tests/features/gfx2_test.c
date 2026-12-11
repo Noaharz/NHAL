@@ -1,6 +1,6 @@
 /*
  * gfx.device v2: Gruppen, Push-Konstanten, Seriennummern, MRT, MSAA mit
- * resolve, Scissor, Schreibmaske, Blend-Arten, Tiefenvergleich, Drehsinn,
+ * resolve, Scissor, Schreibmaske, Blend-Arten (auch ADD mit Alpha 0), Tiefenvergleich, Drehsinn,
  * Indirect (draw, draw_indexed, dispatch), Occlusion- und – wo vorhanden –
  * Zeitstempel-Abfragen. Dazu die Prüfungen, die vor der GPU greifen.
  * Alle Ergebnisse werden zurückgelesen und pixel- bzw. wertweise geprüft.
@@ -150,7 +150,7 @@ static uint64_t g_queries[64]; /* 0..1 Occlusion, 32..35 Zeitstempel (Offset 256
 static nhal_gfx_shader *g_sh, *g_csh;
 static nhal_gfx_group_layout *g_tint_layout, *g_data_layout;
 static nhal_gfx_group *g_tint_group, *g_data_group;
-static nhal_gfx_pipeline *g_mrt, *g_solid, *g_scale;
+static nhal_gfx_pipeline *g_mrt, *g_solid, *g_add_rect, *g_scale;
 static nhal_gfx_query_set *g_occ, *g_ts;
 static nhal_gfx_buffer *g_tint, *g_add, *g_data, *g_args, *g_index, *g_query_buf;
 static nhal_gfx_buffer *g_rb_c0, *g_rb_c1, *g_rb_idx;
@@ -181,6 +181,7 @@ static void finish(void) {
         G->group_destroy(g_data_group);
         G->pipeline_destroy(g_mrt);
         G->pipeline_destroy(g_solid);
+        G->pipeline_destroy(g_add_rect);
         G->pipeline_destroy(g_scale);
         G->group_layout_destroy(g_tint_layout);
         G->group_layout_destroy(g_data_layout);
@@ -429,6 +430,11 @@ static void setup(void) {
     rp.front_face = NHAL_GFX_FRONT_CW;
     CHECK_OK(G->render_pipeline_create(&rp, &g_solid));
 
+    /* ADD: src + dst ohne Alpha-Gewicht — Farbe mit Alpha 0 kommt trotzdem dazu. */
+    rp.colors[0].blend = NHAL_GFX_BLEND_ADD;
+    rp.cull = NHAL_GFX_CULL_NONE;
+    CHECK_OK(G->render_pipeline_create(&rp, &g_add_rect));
+
     /* Compute: Slot-Bindung (Gruppe 0) + Gruppe 1 + Konstanten. */
     const nhal_gfx_binding_desc add_b = { 0, NHAL_GFX_BIND_READ_STORAGE_BUFFER, NHAL_GFX_STAGE_COMPUTE,
                                           NHAL_GFX_FORMAT_NONE };
@@ -453,7 +459,7 @@ static void setup(void) {
 }
 
 static bool all_created(void) {
-    return g_mrt && g_solid && g_scale && g_occ && g_tint_group && g_data_group && g_args && g_index &&
+    return g_mrt && g_solid && g_add_rect && g_scale && g_occ && g_tint_group && g_data_group && g_args && g_index &&
            g_query_buf && g_rb_c0 && g_rb_c1 && g_rb_idx && g_ms0 && g_ms1 && g_msd && g_res0 && g_res1 && g_small &&
            (g_ts || !g_info.timestamp_queries);
 }
@@ -518,6 +524,11 @@ static void record_work(void) {
     G->pass_set_constants(p, green, sizeof green);
     G->pass_set_index_buffer(p, g_index, NHAL_GFX_INDEX_UINT16, 0);
     G->pass_draw_indexed_indirect(p, g_args, 16);
+    const float half_red[4] = { 0.5f, 0, 0, 0 }; /* Alpha 0: ADDITIVE ließe es weg, ADD nicht */
+    G->pass_set_pipeline(p, g_add_rect);
+    G->pass_set_constants(p, half_red, sizeof half_red);
+    G->pass_set_scissor(p, 10, 0, SW - 10, SW);
+    G->pass_draw_indexed(p, 6, 1, 0, 0, 0);
     G->pass_end(p);
     G->commands_copy_texture_to_buffer(c, g_small, g_rb_idx, 0, ROW);
     CHECK_OK(G->commands_submit(c, &g_serials[2]));
@@ -572,7 +583,9 @@ static void verify(void) {
 
     CHECK(pixel_is(&g_idx[8 * ROW + 8 * 4], 0, 255, 0, 255));
     CHECK(pixel_is(&g_idx[0], 0, 255, 0, 255));
-    printf("gfx2_test: Indexiert/Indirect/Drehsinn geprüft\n");
+    const uint8_t* sum = &g_idx[8 * ROW + 12 * 4];
+    CHECK(pixel_is(sum, 128, 255, 0, 255)); /* ADD: (0, 1, 0, 1) + (0.5, 0, 0, 0) */
+    printf("gfx2_test: Indexiert/Indirect/Drehsinn geprüft, ADD (%d,%d,%d,%d)\n", sum[0], sum[1], sum[2], sum[3]);
 
     CHECK(g_queries[0] > 0);
     CHECK(g_queries[1] == 0);

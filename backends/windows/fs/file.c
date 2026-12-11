@@ -205,6 +205,23 @@ static nhal_status file_make_dir(const char* path) {
     return ok ? nhal_status_ok() : nhal_win_error(err);
 }
 
+static nhal_status file_rename(const char* from, const char* to) {
+    if (!from || !*from || !to || !*to) return INVALID_PATH;
+    size_t fbytes = 0, tbytes = 0;
+    wchar_t* wfrom = nhal_win_wide(g_alloc, from, &fbytes);
+    wchar_t* wto = wfrom ? nhal_win_wide(g_alloc, to, &tbytes) : NULL;
+    if (!wfrom || !wto) {
+        if (wfrom) nhal_win_free_wide(g_alloc, wfrom, fbytes);
+        return INVALID_PATH;
+    }
+    /* REPLACE_EXISTING: Zieldatei ersetzen; WRITE_THROUGH: erst zurück, wenn es auf dem Datenträger steht. */
+    const BOOL ok = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    const DWORD err = GetLastError();
+    nhal_win_free_wide(g_alloc, wto, tbytes);
+    nhal_win_free_wide(g_alloc, wfrom, fbytes);
+    return ok ? nhal_status_ok() : nhal_win_error(err);
+}
+
 static nhal_status file_remove(const char* path) {
     if (!path || !*path) return INVALID_PATH;
     size_t wbytes = 0;
@@ -233,7 +250,7 @@ static void shutdown(void) { g_alloc = NULL; }
 
 static const nhal_fs_file_v1 table = {
     sizeof(nhal_fs_file_v1), file_open, file_close, file_read, file_write, file_seek,
-    file_size, file_sync, file_stat, file_list_dir, file_make_dir, file_remove,
+    file_size, file_sync, file_stat, file_list_dir, file_make_dir, file_remove, file_rename,
 };
 
 const nhal_feature_impl nhal_impl_fs_file = { 1u, init, shutdown, &table };

@@ -115,6 +115,7 @@ addToLibrary({
           if (b === 2) return { color: f("one", "one-minus-src-alpha"), alpha: f("one", "one-minus-src-alpha") };
           if (b === 3) return { color: f("src-alpha", "one"), alpha: f("one", "one") };
           if (b === 4) return { color: f("dst", "zero"), alpha: f("dst-alpha", "zero") };
+          if (b === 5) return { color: f("one", "one"), alpha: f("one", "one") };
           return undefined;
       };
       g.renderPipeline = (desc) => {

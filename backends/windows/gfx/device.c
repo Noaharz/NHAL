@@ -1554,6 +1554,12 @@ static void blend_state(const nhal_gfx_color_target* t, D3D12_RENDER_TARGET_BLEN
         b->SrcBlendAlpha = D3D12_BLEND_ONE;
         b->DestBlendAlpha = D3D12_BLEND_ONE;
         break;
+    case NHAL_GFX_BLEND_ADD:
+        b->SrcBlend = D3D12_BLEND_ONE;
+        b->DestBlend = D3D12_BLEND_ONE;
+        b->SrcBlendAlpha = D3D12_BLEND_ONE;
+        b->DestBlendAlpha = D3D12_BLEND_ONE;
+        break;
     case NHAL_GFX_BLEND_MULTIPLY:
         b->SrcBlend = D3D12_BLEND_DEST_COLOR;
         b->DestBlend = D3D12_BLEND_ZERO;

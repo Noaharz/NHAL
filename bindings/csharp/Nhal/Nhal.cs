@@ -3568,7 +3568,7 @@ public sealed unsafe class Ui : IDisposable
 public enum VertexFormat { Float32 = 1, Float32x2, Float32x3, Float32x4, Unorm8x4, Uint32 }
 public record struct VertexAttribute(VertexFormat Format, uint Offset, uint Location);
 public record struct VertexLayout(uint Stride, VertexAttribute[] Attributes, bool PerInstance = false);
-public enum Blend { None, Alpha, Premultiplied, Additive, Multiply }
+public enum Blend { None, Alpha, Premultiplied, Additive, Multiply, Add }
 public enum Topology { Triangles, TriangleStrip, Lines, Points }
 public enum Cull { None, Back, Front }
 

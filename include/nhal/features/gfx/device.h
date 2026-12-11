@@ -506,7 +506,8 @@ typedef enum nhal_gfx_blend {
     NHAL_GFX_BLEND_ALPHA,         /* src·a + dst·(1−a) */
     NHAL_GFX_BLEND_PREMULTIPLIED, /* src + dst·(1−a) */
     NHAL_GFX_BLEND_ADDITIVE,      /* src·a + dst */
-    NHAL_GFX_BLEND_MULTIPLY       /* src·dst */
+    NHAL_GFX_BLEND_MULTIPLY,      /* src·dst */
+    NHAL_GFX_BLEND_ADD            /* src + dst (Farbe und Alpha), z. B. Licht aufsummieren */
 } nhal_gfx_blend;
 
 enum {

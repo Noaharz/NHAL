@@ -173,6 +173,16 @@ static nhal_status file_remove(const char* path) {
     return nhal_posix_error(err == EISDIR || err == EPERM ? errno : err);
 }
 
+static nhal_status file_rename(const char* from, const char* to) {
+    if (!from || !*from || !to || !*to) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad ist leer");
+#if defined(NHAL_PLATFORM_XERNEL)
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "xlibc kann nicht umbenennen");
+#else
+    if (rename(from, to) != 0) return nhal_posix_error(errno); /* ersetzt eine Zieldatei atomar (POSIX) */
+    return nhal_status_ok();
+#endif
+}
+
 static nhal_status init(const nhal_allocator* allocator) {
     g_alloc = allocator;
     return nhal_status_ok();
@@ -182,7 +192,7 @@ static void shutdown(void) { g_alloc = NULL; }
 
 static const nhal_fs_file_v1 table = {
     sizeof(nhal_fs_file_v1), file_open, file_close, file_read, file_write, file_seek,
-    file_size, file_sync, file_stat, file_list_dir, file_make_dir, file_remove,
+    file_size, file_sync, file_stat, file_list_dir, file_make_dir, file_remove, file_rename,
 };
 
 const nhal_feature_impl nhal_impl_fs_file = { 1u, init, shutdown, &table };
