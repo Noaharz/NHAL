@@ -181,6 +181,13 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   ✅ `// nhal: targets msl spirv` beschränkt `./nhal shader` auf Ziele.
   ✅ Test `gfx_address`: Zeiger aus einer Tabelle (wie vertexAddr/indexAddr)
   und 64-Bit-Min/Max; Rust und C# angebunden.
+  ✅ HDR an der Oberfläche: `nhal_gfx_surface_config` hat jetzt `struct_size`
+  und `color_space` (SRGB oder EXTENDED_LINEAR: RGBA16_FLOAT, linear, 1.0 =
+  SDR-Weiß); `surface_color_spaces()` und `surface_headroom()`. Metal über EDR
+  (Headroom vom Bildschirm), D3D12 über scRGB, Vulkan mit
+  VK_EXT_swapchain_colorspace, wo der Treiber es anbietet; Web abgelehnt
+  (WebGPU-Canvas kennt keinen linearen Farbraum). Rust `ColorSpace`,
+  `Surface::supports`/`headroom`; C# `ColorSpace`, `GpuSurface.Supports`/`Headroom`.
 
 ## Offene Designfragen
 

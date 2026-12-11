@@ -3199,6 +3199,15 @@ public enum Format
 
 /// <summary>Was ein Format auf dem Gerät kann (Bits wie NHAL_GFX_FORMAT_SUPPORT_*).</summary>
 [Flags]
+/// <summary>Farbraum der Ausgabe (nhal_gfx_color_space).</summary>
+public enum ColorSpace
+{
+    /// <summary>Standard: 8 Bit je Kanal, Werte 0..1.</summary>
+    Srgb = 0,
+    /// <summary>HDR (EDR bzw. scRGB): Rgba16Float, linear, 1.0 = SDR-Weiß, größere Werte heller.</summary>
+    ExtendedLinear = 1,
+}
+
 public enum FormatSupportFlags : uint { None = 0, Sampled = 1, Filter = 2, RenderTarget = 4, Blend = 8, Storage = 16 }
 
 [Flags]
@@ -3673,24 +3682,35 @@ public sealed unsafe class GpuSurface : IDisposable
     internal GpuSurface(Gpu gpu, nint s) { _gpu = gpu; _s = s; }
     nint Raw => _s != 0 ? _s : throw new ObjectDisposedException(nameof(GpuSurface));
 
-    /// <summary>Größe in Pixeln; vsync = an den Bildschirm takten.</summary>
-    public void Configure(uint width, uint height, bool vsync = true, bool srgb = false)
+    static N.GfxSurfaceConfig Config(uint width, uint height, bool vsync, bool srgb, Format depth, ColorSpace space) => new()
+    {
+        StructSize = (uint)sizeof(N.GfxSurfaceConfig), Width = width, Height = height, Vsync = vsync ? (byte)1 : (byte)0,
+        Srgb = srgb ? (byte)1 : (byte)0, DepthFormat = (int)depth, ColorSpace = (int)space,
+    };
+
+    /// <summary>Größe in Pixeln; vsync = an den Bildschirm takten; space = Farbraum (HDR: ExtendedLinear, srgb dann false).</summary>
+    public void Configure(uint width, uint height, bool vsync = true, bool srgb = false, ColorSpace space = ColorSpace.Srgb)
     {
         _gpu.Settle();
-        var c = new N.GfxSurfaceConfig { Width = width, Height = height, Vsync = vsync ? (byte)1 : (byte)0, Srgb = srgb ? (byte)1 : (byte)0 };
+        var c = Config(width, height, vsync, srgb, (Format)0, space);
         NhalException.Check(_gpu.T->SurfaceConfigureEx(Raw, &c));
         (_w, _h) = (width, height);
     }
     /// <summary>Wie Configure, dazu eine Tiefentextur in der Größe der Oberfläche (Depth).</summary>
-    public void Configure(uint width, uint height, Format depthFormat, bool vsync = true, bool srgb = false)
+    public void Configure(uint width, uint height, Format depthFormat, bool vsync = true, bool srgb = false,
+                          ColorSpace space = ColorSpace.Srgb)
     {
         _gpu.Settle();
-        var c = new N.GfxSurfaceConfig { Width = width, Height = height, Vsync = vsync ? (byte)1 : (byte)0, Srgb = srgb ? (byte)1 : (byte)0, DepthFormat = (int)depthFormat };
+        var c = Config(width, height, vsync, srgb, depthFormat, space);
         NhalException.Check(_gpu.T->SurfaceConfigureEx(Raw, &c));
         (_w, _h) = (width, height);
         _depth?.Dispose();
         _depth = null;
     }
+    /// <summary>Ob die Oberfläche diesen Farbraum kann.</summary>
+    public bool Supports(ColorSpace space) => (_gpu.T->SurfaceColorSpaces(Raw) & (1u << (int)space)) != 0;
+    /// <summary>Größter Wert, den der Bildschirm gerade heller zeigt (1.0 = nur SDR); 0 = unbekannt.</summary>
+    public float Headroom => _gpu.T->SurfaceHeadroom(Raw);
     GpuTexture? _depth;
     /// <summary>Tiefentextur aus Configure mit depthFormat; null ohne. Gilt bis zum nächsten Configure.</summary>
     public GpuTexture? Depth

@@ -1507,10 +1507,13 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
     /* vsync: der Browser taktet immer an den Bildschirm */
     if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
     const uint32_t w = c->width, h = c->height;
+    nhal_gfx_color_space cs;
+    const nhal_status cv = nhal_gfx_check_surface_config(c, &cs);
+    if (cv.code) return cv;
     if (!w || !h || w > max_texture() || h > max_texture())
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
-    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
+    if (cs != NHAL_GFX_COLOR_SPACE_SRGB)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "WebGPU-Canvas kennt keinen linearen HDR-Farbraum");
     texture_destroy(sf->depth);
     sf->depth = NULL;
     if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
@@ -1527,8 +1530,16 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
 }
 
 static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    const nhal_gfx_surface_config c = { sizeof c, w, h, vsync, false, NHAL_GFX_FORMAT_NONE, NHAL_GFX_COLOR_SPACE_SRGB };
     return surface_configure_ex(sf, &c);
+}
+
+/* toneMapping "extended" gibt es, aber Float-Werte gelten dort als sRGB-kodiert, nicht linear. */
+static uint32_t surface_color_spaces(nhal_gfx_surface* sf) { return sf ? 1u << NHAL_GFX_COLOR_SPACE_SRGB : 0u; }
+
+static float surface_headroom(nhal_gfx_surface* sf) {
+    (void)sf;
+    return 0.0f;
 }
 
 static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
@@ -1629,6 +1640,7 @@ static const nhal_gfx_device_v2 table = {
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
     surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
+    surface_color_spaces, surface_headroom,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

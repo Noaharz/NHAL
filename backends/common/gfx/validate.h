@@ -11,6 +11,7 @@
 #include "nhal/features/gfx/device.h"
 #include "nhal/nhal_backend.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #define NHAL_GFX_UNIFORM_ALIGN 256u
@@ -129,6 +130,22 @@ static inline bool nhal_gfx_is_depth(nhal_gfx_format f) {
            f == NHAL_GFX_FORMAT_DEPTH24_STENCIL8;
 }
 static inline bool nhal_gfx_has_stencil(nhal_gfx_format f) { return f == NHAL_GFX_FORMAT_DEPTH24_STENCIL8; }
+
+/* Surface-Konfiguration prüfen (ohne Größe, die prüft jedes Backend selbst).
+ * *cs bekommt den Farbraum; Felder hinter struct_size gelten als Standard. */
+static inline nhal_status nhal_gfx_check_surface_config(const nhal_gfx_surface_config* c, nhal_gfx_color_space* cs) {
+    *cs = NHAL_GFX_COLOR_SPACE_SRGB;
+    if (c->struct_size < offsetof(nhal_gfx_surface_config, depth_format) + sizeof c->depth_format)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "config.struct_size fehlt oder ist zu klein");
+    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
+    if (c->struct_size >= offsetof(nhal_gfx_surface_config, color_space) + sizeof c->color_space) *cs = c->color_space;
+    if (*cs != NHAL_GFX_COLOR_SPACE_SRGB && *cs != NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "color_space unbekannt");
+    if (*cs == NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR && c->srgb)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "EXTENDED_LINEAR ist schon linear: srgb muss false sein");
+    return nhal_status_ok();
+}
 
 /* sRGB-/UNORM-Gegenstück, sonst NONE. */
 static inline nhal_gfx_format nhal_gfx_srgb_partner(nhal_gfx_format f) {

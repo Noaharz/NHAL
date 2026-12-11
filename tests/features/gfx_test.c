@@ -145,6 +145,9 @@ static uint8_t g_render_out[ROW * H];
 static uint8_t g_tex_out[ROW * TW];
 static uint8_t g_surface_out[ROW];
 static bool g_have_surface;
+static uint16_t g_hdr_out[ROW / 2]; /* eine Zeile RGBA16_FLOAT */
+static bool g_have_hdr;
+static nhal_gfx_buffer* g_hdr_readback;
 static nhal_gfx_format g_surface_format;
 static uint8_t g_checker[TW * TW * 4];
 
@@ -188,6 +191,7 @@ static void finish(void) {
         G->buffer_destroy(g_uniform);
         G->buffer_destroy(g_tex_readback);
         G->buffer_destroy(g_surf_readback);
+        G->buffer_destroy(g_hdr_readback);
         G->texture_destroy(g_target);
         G->texture_destroy(g_checker_tex);
         G->sampler_destroy(g_sampler);
@@ -402,6 +406,57 @@ static void setup_texture(void) {
     G->texture_destroy(small); /* GPU-Arbeit läuft weiter, das Backend hält die Textur */
 }
 
+/* HDR: Fehlerfälle, dann EXTENDED_LINEAR mit Werten über 1.0, wo es geht. */
+static void surface_hdr(void) {
+    nhal_gfx_surface_config c = { sizeof c, 32, 16, true, false, NHAL_GFX_FORMAT_NONE, NHAL_GFX_COLOR_SPACE_SRGB };
+    nhal_gfx_surface_config bad = c;
+    bad.struct_size = 0;
+    CHECK(G->surface_configure_ex(g_surface, &bad).code == NHAL_ERR_INVALID_ARGUMENT);
+    bad = c;
+    bad.color_space = (nhal_gfx_color_space)7;
+    CHECK(G->surface_configure_ex(g_surface, &bad).code == NHAL_ERR_INVALID_ARGUMENT);
+    bad = c;
+    bad.color_space = NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
+    bad.srgb = true;
+    CHECK(G->surface_configure_ex(g_surface, &bad).code == NHAL_ERR_INVALID_ARGUMENT);
+    const uint32_t spaces = G->surface_color_spaces(g_surface);
+    CHECK(spaces & (1u << NHAL_GFX_COLOR_SPACE_SRGB));
+    const float headroom = G->surface_headroom(g_surface);
+    CHECK(headroom == 0.0f || headroom >= 1.0f);
+    c.color_space = NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
+    if (!(spaces & (1u << NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR))) {
+        CHECK(G->surface_configure_ex(g_surface, &c).code == NHAL_ERR_UNSUPPORTED);
+        CHECK(G->surface_format(g_surface) == g_surface_format); /* unverändert */
+        printf("gfx_test: HDR-Oberfläche hier nicht verfügbar – abgelehnt wie angekündigt\n");
+        return;
+    }
+    CHECK_OK(G->surface_configure_ex(g_surface, &c));
+    CHECK(G->surface_format(g_surface) == NHAL_GFX_FORMAT_RGBA16_FLOAT);
+    nhal_gfx_texture* frame = NULL;
+    const nhal_status as = G->surface_acquire(g_surface, &frame);
+    CHECK(as.code == NHAL_OK || as.code == NHAL_ERR_BUSY);
+    if (frame) {
+        const nhal_gfx_buffer_desc rd = { ROW * 16, NHAL_GFX_BUFFER_COPY_DST | NHAL_GFX_BUFFER_COPY_SRC };
+        CHECK_OK(G->buffer_create(&rd, NULL, &g_hdr_readback));
+        nhal_gfx_commands* cmd = NULL;
+        CHECK_OK(G->commands_begin(&cmd));
+        const nhal_gfx_render_pass_desc pd = { .color_count = 1,
+                                               .colors = { { .texture = frame, .clear_color = { 2.0f, 0.5f, 0.0f, 1.0f } } } };
+        G->pass_end(G->render_pass_begin(cmd, &pd));
+        G->commands_copy_texture_to_buffer(cmd, frame, g_hdr_readback, 0, ROW);
+        CHECK_OK(G->commands_submit(cmd, NULL));
+        CHECK_OK(G->surface_present(g_surface));
+        CHECK_OK(G->buffer_read(g_hdr_readback, 0, sizeof g_hdr_out, g_hdr_out, read_done, NULL));
+        ++g_pending;
+        g_have_hdr = true;
+    }
+    /* zurück auf sRGB: wieder 8 Bit */
+    c.color_space = NHAL_GFX_COLOR_SPACE_SRGB;
+    CHECK_OK(G->surface_configure_ex(g_surface, &c));
+    CHECK(G->surface_format(g_surface) == g_surface_format);
+    printf("gfx_test: HDR-Oberfläche (EXTENDED_LINEAR, RGBA16_FLOAT) konfiguriert, Headroom %.2f\n", (double)headroom);
+}
+
 static void setup_surface(void) {
     nhal_gfx_surface_desc sd = { 0, NULL };
 #ifdef __EMSCRIPTEN__
@@ -462,6 +517,7 @@ static void setup_surface(void) {
     CHECK_OK(G->buffer_read(g_surf_readback, 0, sizeof g_surface_out, g_surface_out, read_done, NULL));
     ++g_pending;
     g_have_surface = true;
+    surface_hdr();
 }
 
 /* ── Ergebnisse ────────────────────────────────────────────────────────── */
@@ -493,6 +549,12 @@ static void verify(void) {
         CHECK(px[1] == 255 && px[0] == 0 && px[2] == 0 && px[3] == 255); /* grün in RGBA und BGRA gleich */
         printf("gfx_test: Oberfläche %s geprüft\n",
                g_surface_format == NHAL_GFX_FORMAT_BGRA8_UNORM ? "(BGRA8)" : "(RGBA8)");
+    }
+    if (g_have_hdr) {
+        /* Pixel 4 als Float16: 2.0 = 0x4000, 0.5 = 0x3800, 0, 1.0 = 0x3C00 */
+        const uint16_t* px = &g_hdr_out[4 * 4];
+        CHECK(px[0] == 0x4000 && px[1] == 0x3800 && px[2] == 0 && px[3] == 0x3C00);
+        printf("gfx_test: HDR-Pixel über 1.0 unverändert zurückgelesen\n");
     }
 }
 

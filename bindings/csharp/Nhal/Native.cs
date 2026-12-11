@@ -759,6 +759,8 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsGenerateMipmaps;
     public delegate* unmanaged[Cdecl]<uint> DepthResolveSupport;
     public delegate* unmanaged[Cdecl]<int, uint> FormatSupport;
+    public delegate* unmanaged[Cdecl]<nint, uint> SurfaceColorSpaces;
+    public delegate* unmanaged[Cdecl]<nint, float> SurfaceHeadroom;
 }
 
 // compute.tensor_gpu v1
@@ -892,7 +894,7 @@ public struct WindowNative { public int Kind; public nint Handle; }
 public struct GfxSurfaceDesc { public int Kind; public nint Handle; }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct GfxSurfaceConfig { public uint Width, Height; public byte Vsync, Srgb; public int DepthFormat; }
+public struct GfxSurfaceConfig { public uint StructSize, Width, Height; public byte Vsync, Srgb; public int DepthFormat, ColorSpace; }
 
 [StructLayout(LayoutKind.Sequential)]
 public struct GfxSamplerDesc { public int Filter, Address, MipFilter; public byte CompareEnable; public int Compare; public uint MaxAnisotropy; }

@@ -2097,10 +2097,12 @@ struct nhal_gfx_surface {
     nhal_gfx_format format;
     VkFormat vk_format;
     VkFormat unorm, srgb; /* angebotene Formate; srgb = VK_FORMAT_UNDEFINED, wenn keins */
+    bool hdr;             /* RGBA16_SFLOAT mit EXTENDED_SRGB_LINEAR angeboten */
+    VkColorSpaceKHR vk_space;
     nhal_gfx_texture* depth;
 };
 
-static bool g_have_xlib, g_have_wayland, g_have_swapchain;
+static bool g_have_xlib, g_have_wayland, g_have_swapchain, g_have_colorspace;
 
 static void release_swapchain(nhal_gfx_surface* sf) {
     if (!sf->swapchain) return;
@@ -2177,7 +2179,11 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     sf->srgb = VK_FORMAT_UNDEFINED;
     for (uint32_t i = 0; i < n; ++i) {
         if (fmts[i].format == want_srgb) sf->srgb = want_srgb;
+        if (g_have_colorspace && fmts[i].format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+            fmts[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT)
+            sf->hdr = true;
     }
+    sf->vk_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     sf->format = sf->vk_format == VK_FORMAT_R8G8B8A8_UNORM ? NHAL_GFX_FORMAT_RGBA8_UNORM : NHAL_GFX_FORMAT_BGRA8_UNORM;
     sf->current = UINT32_MAX;
     *out = sf;
@@ -2196,16 +2202,27 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
     if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
     const uint32_t w = c->width, h = c->height;
     const bool vsync = c->vsync;
+    nhal_gfx_color_space cs;
+    const nhal_status cv = nhal_gfx_check_surface_config(c, &cs);
+    if (cv.code) return cv;
     if (!w || !h || w > nhal_vk.props.limits.maxImageDimension2D || h > nhal_vk.props.limits.maxImageDimension2D)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
-    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
     if (c->srgb && sf->srgb == VK_FORMAT_UNDEFINED)
         return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Die Oberfläche bietet kein sRGB-Format an");
+    const bool hdr = cs == NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
+    if (hdr && !sf->hdr)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Treiber bietet RGBA16_SFLOAT mit EXTENDED_SRGB_LINEAR nicht an");
     release_swapchain(sf);
-    sf->vk_format = c->srgb ? sf->srgb : sf->unorm;
     const nhal_gfx_format base = sf->unorm == VK_FORMAT_R8G8B8A8_UNORM ? NHAL_GFX_FORMAT_RGBA8_UNORM : NHAL_GFX_FORMAT_BGRA8_UNORM;
-    sf->format = c->srgb ? nhal_gfx_srgb_partner(base) : base;
+    if (hdr) {
+        sf->vk_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        sf->vk_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+        sf->format = NHAL_GFX_FORMAT_RGBA16_FLOAT;
+    } else {
+        sf->vk_format = c->srgb ? sf->srgb : sf->unorm;
+        sf->vk_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+        sf->format = c->srgb ? nhal_gfx_srgb_partner(base) : base;
+    }
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(nhal_vk.phys, sf->surface, &caps);
     VkExtent2D ext = caps.currentExtent;
@@ -2227,7 +2244,7 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
     ci.surface = sf->surface;
     ci.minImageCount = count;
     ci.imageFormat = sf->vk_format;
-    ci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    ci.imageColorSpace = sf->vk_space;
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -2283,8 +2300,18 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
 }
 
 static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    const nhal_gfx_surface_config c = { sizeof c, w, h, vsync, false, NHAL_GFX_FORMAT_NONE, NHAL_GFX_COLOR_SPACE_SRGB };
     return surface_configure_ex(sf, &c);
+}
+
+static uint32_t surface_color_spaces(nhal_gfx_surface* sf) {
+    if (!sf) return 0;
+    return (1u << NHAL_GFX_COLOR_SPACE_SRGB) | (sf->hdr ? 1u << NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR : 0u);
+}
+
+static float surface_headroom(nhal_gfx_surface* sf) {
+    (void)sf;
+    return 0.0f; /* Vulkan kennt keinen Headroom des Bildschirms */
 }
 
 static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
@@ -2365,7 +2392,7 @@ static nhal_status make_instance(void) {
     VkExtensionProperties* ext = (VkExtensionProperties*)nhal_vk_alloc((size_t)(n ? n : 1u) * sizeof *ext);
     if (!ext) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher");
     vkEnumerateInstanceExtensionProperties(NULL, &n, ext);
-    const char* names[5];
+    const char* names[6];
     uint32_t count = 0;
     const bool surface = has_ext(ext, n, VK_KHR_SURFACE_EXTENSION_NAME);
     g_have_xlib = surface && has_ext(ext, n, "VK_KHR_xlib_surface");
@@ -2373,6 +2400,8 @@ static nhal_status make_instance(void) {
     if (g_have_xlib || g_have_wayland) names[count++] = VK_KHR_SURFACE_EXTENSION_NAME;
     if (g_have_xlib) names[count++] = "VK_KHR_xlib_surface";
     if (g_have_wayland) names[count++] = "VK_KHR_wayland_surface";
+    g_have_colorspace = (g_have_xlib || g_have_wayland) && has_ext(ext, n, "VK_EXT_swapchain_colorspace");
+    if (g_have_colorspace) names[count++] = "VK_EXT_swapchain_colorspace"; /* HDR-Farbräume */
     const char* env = getenv("NHAL_VULKAN_VALIDATION");
     bool validation = env && env[0] == '1';
     const char* layer = "VK_LAYER_KHRONOS_validation";
@@ -2707,6 +2736,7 @@ static const nhal_gfx_device_v2 table = {
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
     surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
+    surface_color_spaces, surface_headroom,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

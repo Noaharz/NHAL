@@ -2508,7 +2508,7 @@ struct nhal_gfx_surface {
     uint32_t current; /* UINT32_MAX = keins vergeben */
     uint32_t width, height;
     bool vsync;
-    nhal_gfx_format format; /* BGRA8_UNORM oder BGRA8_SRGB (Sicht auf dieselben Puffer) */
+    nhal_gfx_format format; /* BGRA8_UNORM, BGRA8_SRGB (Sicht auf dieselben Puffer) oder RGBA16_FLOAT (HDR) */
     nhal_gfx_texture* depth;
 };
 
@@ -2556,12 +2556,16 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
     if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
     const uint32_t w = c->width, h = c->height;
     const bool vsync = c->vsync;
+    nhal_gfx_color_space cs;
+    const nhal_status cv = nhal_gfx_check_surface_config(c, &cs);
+    if (cv.code) return cv;
     if (!w || !h || w > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || h > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
         return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
-    if (c->depth_format != NHAL_GFX_FORMAT_NONE && !nhal_gfx_is_depth(c->depth_format))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "depth_format: NONE oder ein Tiefenformat");
     release_images(sf);
-    sf->format = c->srgb ? NHAL_GFX_FORMAT_BGRA8_SRGB : NHAL_GFX_FORMAT_BGRA8_UNORM;
+    const bool hdr = cs == NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
+    /* HDR: scRGB – RGBA16_FLOAT, linear, sRGB-Primärfarben; DWM setzt es für den Bildschirm um */
+    const DXGI_FORMAT buffer_format = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+    sf->format = hdr ? NHAL_GFX_FORMAT_RGBA16_FLOAT : c->srgb ? NHAL_GFX_FORMAT_BGRA8_SRGB : NHAL_GFX_FORMAT_BGRA8_UNORM;
     const UINT flags = V.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
     HRESULT hr;
     if (!sf->swapchain) {
@@ -2569,7 +2573,7 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
         memset(&d, 0, sizeof d);
         d.Width = w;
         d.Height = h;
-        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.Format = buffer_format;
         d.SampleDesc.Count = 1;
         d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         d.BufferCount = SWAP_BUFFERS;
@@ -2588,11 +2592,17 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
         release(sc1);
         if (FAILED(hr)) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "IDXGISwapChain3 fehlt (Windows 10 nötig)");
     } else {
-        hr = IDXGISwapChain3_ResizeBuffers(sf->swapchain, SWAP_BUFFERS, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
+        hr = IDXGISwapChain3_ResizeBuffers(sf->swapchain, SWAP_BUFFERS, w, h, buffer_format, flags);
         if (FAILED(hr)) {
             push_hr("IDXGISwapChain::ResizeBuffers", hr);
             return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Swapchain ließ sich nicht anpassen (Details: take_error)");
         }
+    }
+    const DXGI_COLOR_SPACE_TYPE space = hdr ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    hr = IDXGISwapChain3_SetColorSpace1(sf->swapchain, space);
+    if (FAILED(hr) && hdr) {
+        push_hr("IDXGISwapChain3::SetColorSpace1", hr);
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "scRGB-Farbraum wird nicht angenommen (Details: take_error)");
     }
     for (uint32_t i = 0; i < SWAP_BUFFERS; ++i) {
         nhal_gfx_texture* t = &sf->images[i];
@@ -2627,8 +2637,19 @@ static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_sur
 }
 
 static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
-    const nhal_gfx_surface_config c = { w, h, vsync, false, NHAL_GFX_FORMAT_NONE };
+    const nhal_gfx_surface_config c = { sizeof c, w, h, vsync, false, NHAL_GFX_FORMAT_NONE, NHAL_GFX_COLOR_SPACE_SRGB };
     return surface_configure_ex(sf, &c);
+}
+
+/* Flip-Modell mit FP16 und scRGB gibt es ab Windows 10 immer; DWM setzt es für SDR-Bildschirme um. */
+static uint32_t surface_color_spaces(nhal_gfx_surface* sf) {
+    if (!sf) return 0;
+    return (1u << NHAL_GFX_COLOR_SPACE_SRGB) | (1u << NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR);
+}
+
+static float surface_headroom(nhal_gfx_surface* sf) {
+    (void)sf;
+    return 0.0f; /* DXGI nennt Leuchtdichten, aber keinen verlässlichen SDR-Weißpunkt */
 }
 
 static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
@@ -3131,6 +3152,7 @@ static const nhal_gfx_device_v2 table = {
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
     surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
+    surface_color_spaces, surface_headroom,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

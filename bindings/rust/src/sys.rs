@@ -991,11 +991,13 @@ pub struct nhal_gfx_surface_desc {
 
 #[repr(C)]
 pub struct nhal_gfx_surface_config {
+    pub struct_size: u32,
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
     pub srgb: bool,
     pub depth_format: c_int,
+    pub color_space: c_int,
 }
 
 /// Wie nhal_window_native (gleiche Werte wie nhal_gfx_surface_kind).
@@ -1153,8 +1155,11 @@ pub struct nhal_gfx_device_v2 {
     pub commands_generate_mipmaps: unsafe extern "C" fn(*mut nhal_gfx_commands, *mut nhal_gfx_texture),
     pub depth_resolve_support: unsafe extern "C" fn() -> u32,
     pub format_support: unsafe extern "C" fn(c_int) -> u32,
+    pub surface_color_spaces: unsafe extern "C" fn(*mut nhal_gfx_surface) -> u32,
+    pub surface_headroom: unsafe extern "C" fn(*mut nhal_gfx_surface) -> f32,
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 624);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 640);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_surface_config>() == 24);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 200);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_binding_desc>() == 20);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_compute_pipeline_desc>() == 72);

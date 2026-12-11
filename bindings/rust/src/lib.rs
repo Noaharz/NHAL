@@ -4590,6 +4590,17 @@ impl Drop for Ui<'_, '_> {
 
 /* ── gfx.device: Oberflächen ─────────────────────────────────────────────── */
 
+/// Farbraum der Ausgabe (nhal_gfx_color_space).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum ColorSpace {
+    /// Standard: 8 Bit je Kanal, Werte 0..1.
+    #[default]
+    Srgb = 0,
+    /// HDR (EDR bzw. scRGB): RGBA16_FLOAT, linear, 1.0 = SDR-Weiß, größere Werte heller.
+    ExtendedLinear = 1,
+}
+
 /// Einstellungen für `Surface::configure_ex`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceConfig {
@@ -4597,8 +4608,22 @@ pub struct SurfaceConfig {
     pub height: u32,
     /// an den Bildschirm takten (Web: immer)
     pub vsync: bool,
-    /// Farbtextur als *_SRGB
+    /// Farbtextur als *_SRGB (nicht zusammen mit `ColorSpace::ExtendedLinear`)
     pub srgb: bool,
+    /// Farbraum; was geht, sagt `Surface::color_spaces`
+    pub color_space: ColorSpace,
+}
+
+fn raw_surface_config(c: &SurfaceConfig, depth: c_int) -> sys::nhal_gfx_surface_config {
+    sys::nhal_gfx_surface_config {
+        struct_size: std::mem::size_of::<sys::nhal_gfx_surface_config>() as u32,
+        width: c.width,
+        height: c.height,
+        vsync: c.vsync,
+        srgb: c.srgb,
+        depth_format: depth,
+        color_space: c.color_space as c_int,
+    }
 }
 
 /// Oberfläche eines NHAL-Fensters; das native Objekt dahinter regelt NHAL.
@@ -4637,10 +4662,18 @@ impl<'a, 'w> Surface<'a, 'w> {
     }
     pub fn configure_ex(&mut self, c: &SurfaceConfig) -> Result<(), Error> {
         self.shared.settle();
-        let raw = sys::nhal_gfx_surface_config { width: c.width, height: c.height, vsync: c.vsync, srgb: c.srgb, depth_format: 0 };
+        let raw = raw_surface_config(c, 0);
         check(unsafe { (self.shared.t().surface_configure_ex)(self.raw, &raw) })?;
         self.size = (c.width, c.height);
         Ok(())
+    }
+    /// Ob die Oberfläche diesen Farbraum kann.
+    pub fn supports(&self, space: ColorSpace) -> bool {
+        unsafe { (self.shared.t().surface_color_spaces)(self.raw) & (1u32 << space as u32) != 0 }
+    }
+    /// Größter Wert, den der Bildschirm gerade heller zeigt (1.0 = nur SDR); 0 = unbekannt.
+    pub fn headroom(&self) -> f32 {
+        unsafe { (self.shared.t().surface_headroom)(self.raw) }
     }
     /// Format der Farbtextur (für Batch2dDesc und Render-Pipelines).
     pub fn format(&self) -> Option<Format> {
@@ -5503,7 +5536,7 @@ impl<'a> Surface<'a, '_> {
     /// Wie `configure_ex`, dazu eine Tiefentextur in der Größe der Oberfläche.
     pub fn configure_with_depth(&mut self, c: &SurfaceConfig, depth: Format) -> Result<(), Error> {
         self.shared.settle();
-        let raw = sys::nhal_gfx_surface_config { width: c.width, height: c.height, vsync: c.vsync, srgb: c.srgb, depth_format: depth as c_int };
+        let raw = raw_surface_config(c, depth as c_int);
         check(unsafe { (self.shared.t().surface_configure_ex)(self.raw, &raw) })?;
         self.size = (c.width, c.height);
         Ok(())

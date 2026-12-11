@@ -145,10 +145,29 @@
  *   fasst höchstens max_groups Gruppen. Freigaben warten wie sonst, bis die GPU
  *   die Gruppen nicht mehr braucht.
  *
- * Oberflächen mit Tiefe und sRGB:
+ * Oberflächen mit Tiefe, sRGB und HDR:
  *   surface_configure_ex() legt zusätzlich fest, ob die Oberfläche sRGB ist
  *   (surface_format() meldet dann *_SRGB) und welches Tiefenformat NHAL
  *   passend zur Größe mitführt (surface_depth(); bei jeder Größenänderung neu).
+ *   config.struct_size muss gesetzt sein (sizeof).
+ *
+ *   color_space wählt den Farbraum der Ausgabe:
+ *     SRGB             Standard: 8 Bit je Kanal, Werte 0..1.
+ *     EXTENDED_LINEAR  HDR wie EDR (macOS) bzw. scRGB (Windows): Farbtextur
+ *                      RGBA16_FLOAT, linear, Primärfarben wie sRGB; 1.0 ist
+ *                      SDR-Weiß, größere Werte sind heller, negative Werte
+ *                      erweitern den Farbraum. Nicht zusammen mit srgb.
+ *   surface_color_spaces() sagt mit Bits (1u << NHAL_GFX_COLOR_SPACE_*),
+ *   was diese Oberfläche kann; wird ein fehlender Farbraum verlangt, liefert
+ *   surface_configure_ex() NHAL_ERR_UNSUPPORTED und lässt alles, wie es war.
+ *   surface_headroom() meldet, wie hell es gerade geht: größter Wert, den
+ *   der Bildschirm noch heller zeigt (1.0 = nur SDR), 0 = unbekannt. Der
+ *   Wert ändert sich mit Helligkeit und Bildschirm; pro Frame abfragen.
+ *   Plattformen: macOS (CAMetalLayer mit EDR, Headroom vom Bildschirm),
+ *   Windows (D3D12, scRGB über DXGI; Headroom 0), Vulkan, wo der Treiber
+ *   VK_EXT_swapchain_colorspace mit EXTENDED_SRGB_LINEAR anbietet (Headroom
+ *   0). Web: nur SRGB – eine WebGPU-Canvas mit Float-Format liest Werte als
+ *   sRGB-kodiert, einen linearen Farbraum gibt es dort nicht.
  *
  * Speicher (Unterschied wird beschrieben, nicht versteckt):
  *   info().unified_memory: CPU und GPU teilen sich den Speicher (Apple Silicon).
@@ -680,11 +699,18 @@ typedef struct nhal_gfx_surface_desc {
     void* handle;
 } nhal_gfx_surface_desc;
 
+typedef enum nhal_gfx_color_space {
+    NHAL_GFX_COLOR_SPACE_SRGB = 0,
+    NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR = 1 /* HDR: RGBA16_FLOAT, linear, 1.0 = SDR-Weiß */
+} nhal_gfx_color_space;
+
 typedef struct nhal_gfx_surface_config {
+    uint32_t struct_size;   /* sizeof(nhal_gfx_surface_config) */
     uint32_t width, height; /* Pixel */
     bool vsync;             /* Web: immer */
     bool srgb;              /* Farbtextur als *_SRGB (Schreiben rechnet linear → sRGB) */
     nhal_gfx_format depth_format; /* NONE oder ein Tiefenformat: surface_depth() */
+    nhal_gfx_color_space color_space; /* SRGB (Standard) oder EXTENDED_LINEAR (HDR) */
 } nhal_gfx_surface_config;
 
 /* ── Funktionstabelle ──────────────────────────────────────────────────── */
@@ -827,6 +853,10 @@ typedef struct nhal_gfx_device_v2 {
     uint32_t (*depth_resolve_support)(void);
     /* NHAL_GFX_FORMAT_SUPPORT_*-Bits; 0 = Format gibt es hier nicht. Erst nach ready(). */
     uint32_t (*format_support)(nhal_gfx_format format);
+    /* Bits 1u << NHAL_GFX_COLOR_SPACE_*; SRGB ist immer dabei. */
+    uint32_t (*surface_color_spaces)(nhal_gfx_surface* surface);
+    /* Größter Wert, den der Bildschirm gerade heller zeigt (1.0 = nur SDR); 0 = unbekannt. */
+    float (*surface_headroom)(nhal_gfx_surface* surface);
 } nhal_gfx_device_v2;
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {
