@@ -85,10 +85,14 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         Check(fs.ListDir(tmp).Select(e => e.Name).SequenceEqual(new[] { "daten.bin" }), "list_dir");
         try { fs.Open(tmp + "/fehlt", OpenFlags.Read).Dispose(); Check(false, "fehlende Datei"); }
         catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlende Datei liefert NotFound"); }
+        fs.WriteAll(file + ".neu", "neuer Stand"u8);   // sicher speichern: Zwischendatei, dann Rename
+        fs.Rename(file + ".neu", file);
+        Check(System.Text.Encoding.UTF8.GetString(fs.ReadAll(file)) == "neuer Stand" && !fs.Stat(file + ".neu").Exists,
+              "rename ersetzt");
         fs.Remove(file);
         fs.Remove(tmp);
         Check(!fs.Stat(tmp).Exists, "remove");
-        Console.WriteLine("csharp_test: fs.file – schreiben, lesen, seek, stat, list_dir, remove");
+        Console.WriteLine("csharp_test: fs.file – schreiben, lesen, seek, stat, list_dir, rename, remove");
     }
     var ts = ctx.Tensors;
     if (ts is not null)

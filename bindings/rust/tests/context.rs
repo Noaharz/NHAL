@@ -94,6 +94,12 @@ fn context_features_and_errors() {
         let names: Vec<String> = fs.list_dir(&dir).unwrap().into_iter().map(|e| e.name).collect();
         assert_eq!(names, vec!["daten.bin".to_string()]);
         assert_eq!(fs.open(&format!("{dir}/fehlt"), OpenFlags::READ).err().unwrap().code, Code::NotFound);
+        // Sicher speichern: Zwischendatei, dann rename ersetzt die alte.
+        let neu = format!("{dir}/daten.bin.neu");
+        fs.write_all(&neu, b"neuer Stand").expect("Zwischendatei");
+        fs.rename(&neu, &file).expect("umbenennen");
+        assert_eq!(fs.read_all(&file).unwrap(), b"neuer Stand");
+        assert!(!fs.stat(&neu).unwrap().exists);
         fs.remove(&file).unwrap();
         fs.remove(&dir).unwrap();
         assert!(!fs.stat(&dir).unwrap().exists);

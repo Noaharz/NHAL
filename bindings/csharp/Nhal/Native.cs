@@ -115,6 +115,7 @@ public unsafe struct FsFileV1
     public delegate* unmanaged[Cdecl]<byte*, delegate* unmanaged[Cdecl]<nint, DirEntry*, byte>, nint, Status> ListDir;
     public delegate* unmanaged[Cdecl]<byte*, Status> MakeDir;
     public delegate* unmanaged[Cdecl]<byte*, Status> Remove;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, Status> Rename;   // neu am Ende: nur, wenn StructSize es abdeckt
 }
 
 [StructLayout(LayoutKind.Sequential)]

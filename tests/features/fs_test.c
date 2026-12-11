@@ -36,10 +36,65 @@ static void on_read(void* user, nhal_status status, size_t bytes) {
     r->bytes = bytes;
 }
 
+/* Eine kleine Datei mit festem Inhalt schreiben bzw. lesen (für den rename-Test). */
+static void put_text(const nhal_fs_file_v1* fs, const char* path, const char* text) {
+    nhal_file* f = NULL;
+    CHECK_OK(fs->open(path, NHAL_FILE_WRITE | NHAL_FILE_CREATE | NHAL_FILE_TRUNCATE, &f));
+    if (!f) return;
+    CHECK_OK(fs->write(f, text, strlen(text)));
+    CHECK_OK(fs->sync(f));
+    fs->close(f);
+}
+
+static bool has_text(const nhal_fs_file_v1* fs, const char* path, const char* text) {
+    char buf[64] = { 0 };
+    nhal_file* f = NULL;
+    if (fs->open(path, NHAL_FILE_READ, &f).code != NHAL_OK || !f) return false;
+    size_t done = 0;
+    const bool ok = fs->read(f, buf, sizeof buf - 1, &done).code == NHAL_OK;
+    fs->close(f);
+    return ok && done == strlen(text) && memcmp(buf, text, done) == 0;
+}
+
+/* Sicher speichern: Zwischendatei schreiben, rename() ersetzt die alte. Umbenennen in einen Ordner, Fehler
+ * bei fehlender Quelle. Läuft im Testordner, der danach leer sein muss. */
+static void test_rename(const nhal_fs_file_v1* fs) {
+    CHECK(nhal_fs_file_has_rename(fs));
+    if (!nhal_fs_file_has_rename(fs)) return;
+#define ALT DIR_NAME "/stand.txt"
+#define NEU DIR_NAME "/stand.txt.neu"
+#define WEG DIR_NAME "/unter/stand.txt"
+    put_text(fs, ALT, "alt");
+    put_text(fs, NEU, "neuer Stand");
+    const nhal_status r = fs->rename(NEU, ALT);
+#if defined(NHAL_PLATFORM_XERNEL)
+    CHECK(r.code == NHAL_ERR_UNSUPPORTED);
+    fs->remove(NEU);
+    fs->remove(ALT);
+    return;
+#endif
+    CHECK_OK(r);
+    CHECK(has_text(fs, ALT, "neuer Stand")); /* ersetzt */
+    nhal_file_stat st;
+    CHECK_OK(fs->stat(NEU, &st));
+    CHECK(!st.exists); /* Zwischendatei ist weg */
+    CHECK_OK(fs->rename(ALT, WEG)); /* in einen Unterordner verschieben */
+    CHECK(has_text(fs, WEG, "neuer Stand"));
+    CHECK(fs->rename(ALT, NEU).code != NHAL_OK); /* Quelle fehlt */
+    CHECK(fs->rename("", NEU).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(fs->remove(WEG));
+#undef ALT
+#undef NEU
+#undef WEG
+}
+
 static void test_file(const nhal_fs_file_v1* fs) {
     nhal_file_stat st;
     CHECK_OK(fs->stat(DIR_NAME, &st));
     if (st.exists) { /* Reste eines abgebrochenen Laufs */
+        fs->remove(DIR_NAME "/stand.txt");
+        fs->remove(DIR_NAME "/stand.txt.neu");
+        fs->remove(DIR_NAME "/unter/stand.txt");
         fs->remove(FILE_NAME);
         fs->remove(DIR_NAME "/unter");
         fs->remove(DIR_NAME);
@@ -326,6 +381,7 @@ int main(void) {
     if (!fs) return check_report("fs_test");
 
     test_file(fs);
+    test_rename(fs);
     const nhal_fs_async_read_v2* ar = nhal_get_fs_async_read_v2(ctx);
     if (ar) test_async(ar);
     if (ar) test_cancel_read(ar);

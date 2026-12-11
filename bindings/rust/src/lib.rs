@@ -413,6 +413,18 @@ impl<'a> Files<'a> {
         let p = c_path(path)?;
         check(unsafe { (self.table.remove)(p.as_ptr()) })
     }
+
+    /// Umbenennen oder verschieben; eine vorhandene Zieldatei wird atomar ersetzt (sicher speichern:
+    /// Zwischendatei schreiben, `sync`, dann `rename`). Ältere Bibliotheken: `Code::Unsupported`.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_fs_file_v1, rename) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing("fs.file", "rename"));
+        }
+        let f = c_path(from)?;
+        let t = c_path(to)?;
+        check(unsafe { (self.table.rename)(f.as_ptr(), t.as_ptr()) })
+    }
 }
 
 /// Offene Datei; `Drop` schließt sie.

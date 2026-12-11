@@ -184,6 +184,8 @@ pub struct nhal_fs_file_v1 {
     pub list_dir: unsafe extern "C" fn(*const c_char, nhal_dir_fn, *mut c_void) -> nhal_status,
     pub make_dir: unsafe extern "C" fn(*const c_char) -> nhal_status,
     pub remove: unsafe extern "C" fn(*const c_char) -> nhal_status,
+    /* neu am Ende: nur, wenn struct_size es abdeckt */
+    pub rename: unsafe extern "C" fn(*const c_char, *const c_char) -> nhal_status,
 }
 
 /* compute.tensor_basic v1 */

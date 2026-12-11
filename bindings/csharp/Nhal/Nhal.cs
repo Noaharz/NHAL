@@ -454,6 +454,14 @@ public sealed unsafe class Files
 
     public void MakeDir(string path) { _ctx.EnsureAlive(); fixed (byte* p = Utf8(path)) NhalException.Check(_t->MakeDir(p)); }
     public void Remove(string path) { _ctx.EnsureAlive(); fixed (byte* p = Utf8(path)) NhalException.Check(_t->Remove(p)); }
+    /// <summary>Umbenennen oder verschieben; eine vorhandene Zieldatei wird atomar ersetzt.</summary>
+    public void Rename(string from, string to)
+    {
+        _ctx.EnsureAlive();
+        if (_t->StructSize < (uint)Marshal.OffsetOf<N.FsFileV1>(nameof(N.FsFileV1.Rename)) + (uint)IntPtr.Size)
+            throw new NhalException(Code.Unsupported, "fs.file", "rename fehlt in diesem Backend");
+        fixed (byte* f = Utf8(from)) fixed (byte* t = Utf8(to)) NhalException.Check(_t->Rename(f, t));
+    }
 }
 
 /// <summary>Offene Datei; Dispose schließt sie.</summary>
