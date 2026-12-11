@@ -754,6 +754,12 @@ pub struct nhal_window_basic_v1 {
     pub push_event: unsafe extern "C" fn(*const nhal_input_event) -> nhal_status,
     pub inject_key: unsafe extern "C" fn(u32, c_int, bool, u32) -> nhal_status,
     pub run: unsafe extern "C" fn(Option<unsafe extern "C" fn(*mut c_void) -> bool>, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void) -> nhal_status,
+    /* neu am Ende: nur, wenn struct_size es abdeckt */
+    pub set_relative_mouse: unsafe extern "C" fn(u32, bool) -> nhal_status,
+    pub set_fullscreen: unsafe extern "C" fn(u32, bool) -> nhal_status,
+    pub fullscreen: unsafe extern "C" fn(u32) -> bool,
+    pub raise: unsafe extern "C" fn(u32) -> nhal_status,
+    pub set_position: unsafe extern "C" fn(u32, i32, i32) -> nhal_status,
 }
 
 const _: () = assert!(std::mem::size_of::<nhal_input_event>() == 64);

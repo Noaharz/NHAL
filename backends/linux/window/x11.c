@@ -11,6 +11,10 @@
  * Datei-Drops über XDND (Version 5, text/uri-list, nur lokale Dateien);
  * Übertragungen in Stücken (INCR) gibt es nicht, die Liste darf also nicht
  * größer sein, als der X-Server in einer Eigenschaft erlaubt.
+ * Zeiger fangen: XGrabPointer auf das Fenster, unsichtbarer Zeiger, nach jeder
+ * Bewegung zurück in die Mitte (XWarpPointer); die Rücksprünge selbst werden
+ * nicht gemeldet. Vollbild und Aktivieren über EWMH (_NET_WM_STATE,
+ * _NET_ACTIVE_WINDOW); ohne Fenstermanager haben sie keine Wirkung.
  * Noch nicht: Touch und Stift (XInput2), HiDPI (scale 1).
  * Threads: alle Aufrufe aus einem Thread.
  */
@@ -39,6 +43,7 @@ typedef struct x_window {
     XIC xic;
     uint32_t width, height;
     bool focused, text_input, cursor_hidden;
+    bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / aktiv; Vollbild gewünscht */
     float mx, my;
     uint32_t buttons;
     uint32_t last_button, clicks;
@@ -156,6 +161,8 @@ static uint32_t mods_after(unsigned state, nhal_key k, bool down) {
     }
     return down ? (m | bit) : (m & ~bit);
 }
+
+static void lock_pointer(x_window* w, bool on);
 
 static x_window* find(uint32_t id) {
     for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
@@ -275,6 +282,7 @@ static void win_destroy(uint32_t id) {
     x_window* w = find(id);
     if (!w) return;
     if (X.dnd_window == w->id) X.dnd_window = 0;
+    lock_pointer(w, false);
     if (w->xic) XDestroyIC(w->xic);
     XDestroyWindow(X.dpy, w->xid);
     XFlush(X.dpy);
@@ -383,6 +391,39 @@ static void key_event(x_window* w, XKeyEvent* k, bool down) {
     t.time = e.time;
     t.text.cursor = -1;
     nhal_evq_push_text(&X.q, t, utf8);
+}
+
+/* Zeiger fangen bzw. freigeben (siehe Kopf). */
+static void lock_pointer(x_window* w, bool on) {
+    if (on == w->locked) return;
+    if (on) {
+        const int cx = (int)w->width / 2, cy = (int)w->height / 2;
+        const int r = XGrabPointer(X.dpy, w->xid, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync,
+                                   GrabModeAsync, w->xid, X.blank, CurrentTime);
+        if (r != GrabSuccess) return; /* später erneut, etwa beim nächsten Fokus */
+        XWarpPointer(X.dpy, None, w->xid, 0, 0, 0, 0, cx, cy);
+        w->mx = (float)cx;
+        w->my = (float)cy;
+    } else {
+        XUngrabPointer(X.dpy, CurrentTime);
+    }
+    XFlush(X.dpy);
+    w->locked = on;
+}
+
+/* EWMH-Nachricht an den Fenstermanager. */
+static void wm_message(x_window* w, const char* type, long a0, long a1, long a2) {
+    XEvent e;
+    memset(&e, 0, sizeof e);
+    e.xclient.type = ClientMessage;
+    e.xclient.window = w->xid;
+    e.xclient.message_type = XInternAtom(X.dpy, type, False);
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = a0;
+    e.xclient.data.l[1] = a1;
+    e.xclient.data.l[2] = a2;
+    XSendEvent(X.dpy, DefaultRootWindow(X.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+    XFlush(X.dpy);
 }
 
 static void mouse_event(x_window* w, nhal_event_type type, float x, float y, int button, unsigned state) {
@@ -559,6 +600,25 @@ static void handle(XEvent* ev) {
         break;
     }
     case MotionNotify:
+        if (w->locked) {
+            const int cx = (int)w->width / 2, cy = (int)w->height / 2;
+            const int dx = ev->xmotion.x - cx, dy = ev->xmotion.y - cy;
+            if (!dx && !dy) break; /* unser eigener Rücksprung */
+            nhal_input_event e;
+            memset(&e, 0, sizeof e);
+            e.type = NHAL_EVENT_MOUSE_MOVE;
+            e.window = w->id;
+            e.time = now_seconds();
+            e.mouse.x = w->mx;
+            e.mouse.y = w->my;
+            e.mouse.dx = (float)dx;
+            e.mouse.dy = (float)dy;
+            e.mouse.buttons = w->buttons;
+            e.mouse.mods = mods_from_state(ev->xmotion.state);
+            nhal_evq_push(&X.q, &e);
+            XWarpPointer(X.dpy, None, w->xid, 0, 0, 0, 0, cx, cy);
+            break;
+        }
         mouse_event(w, NHAL_EVENT_MOUSE_MOVE, (float)ev->xmotion.x, (float)ev->xmotion.y, -1, ev->xmotion.state);
         break;
     case EnterNotify:
@@ -575,6 +635,8 @@ static void handle(XEvent* ev) {
         if (w->xic) {
             if (in) XSetICFocus(w->xic); else XUnsetICFocus(w->xic);
         }
+        if (in && w->relative) lock_pointer(w, true);
+        if (!in) lock_pointer(w, false);
         nhal_input_event e;
         memset(&e, 0, sizeof e);
         e.type = in ? NHAL_EVENT_WINDOW_FOCUS : NHAL_EVENT_WINDOW_BLUR;
@@ -654,6 +716,51 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    w->relative = enabled;
+    if (!enabled || w->focused) lock_pointer(w, enabled);
+    return nhal_status_ok();
+}
+
+static bool win_is_fullscreen(uint32_t id) {
+    const x_window* w = find(id);
+    return w && w->fullscreen;
+}
+
+static nhal_status win_fullscreen(uint32_t id, bool enabled) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    w->fullscreen = enabled;
+    /* _NET_WM_STATE: 1 = hinzufügen, 0 = entfernen; 1 = Quelle normale Anwendung */
+    wm_message(w, "_NET_WM_STATE", enabled ? 1 : 0, (long)XInternAtom(X.dpy, "_NET_WM_STATE_FULLSCREEN", False), 0);
+    return nhal_status_ok();
+}
+
+static nhal_status win_raise(uint32_t id) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    XMapRaised(X.dpy, w->xid);
+    wm_message(w, "_NET_ACTIVE_WINDOW", 1, CurrentTime, 0);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if ((x == NHAL_WINDOW_CENTERED) != (y == NHAL_WINDOW_CENTERED))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "NHAL_WINDOW_CENTERED nur für beide Werte");
+    if (x == NHAL_WINDOW_CENTERED) {
+        const int screen = DefaultScreen(X.dpy);
+        x = (DisplayWidth(X.dpy, screen) - (int)w->width) / 2;
+        y = (DisplayHeight(X.dpy, screen) - (int)w->height) / 2;
+    }
+    XMoveWindow(X.dpy, w->xid, x, y);
+    XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -714,6 +821,7 @@ const nhal_window_basic_v1 nhal_linux_x11_window = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
 };
 
 nhal_status nhal_linux_x11_init(const nhal_allocator* allocator) { return feature_init(allocator); }

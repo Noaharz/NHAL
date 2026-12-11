@@ -362,6 +362,28 @@ static void step_xdnd(void) {
 
 /* ── Schritte ──────────────────────────────────────────────────────────── */
 
+/* Zeiger fangen, Vollbild, Lage: ohne Fokus (verstecktes Fenster) fängt nichts wirklich. */
+static void test_control(void) {
+    CHECK(nhal_window_has_control(W));
+    if (!nhal_window_has_control(W)) return;
+    CHECK(W->set_relative_mouse(9999, true).code == NHAL_ERR_NOT_FOUND);
+    CHECK(W->set_fullscreen(9999, true).code == NHAL_ERR_NOT_FOUND);
+    CHECK(W->raise(9999).code == NHAL_ERR_NOT_FOUND);
+    CHECK(W->set_position(9999, 0, 0).code == NHAL_ERR_NOT_FOUND);
+    CHECK(!W->fullscreen(9999));
+    CHECK(!W->fullscreen(g_win));
+    const nhal_status on = W->set_relative_mouse(g_win, true);
+    CHECK(on.code == NHAL_OK || on.code == NHAL_ERR_UNSUPPORTED);
+    CHECK_OK(W->set_relative_mouse(g_win, false));
+    const nhal_status pos = W->set_position(g_win, 40, 50);
+    CHECK(pos.code == NHAL_OK || pos.code == NHAL_ERR_UNSUPPORTED);
+    const nhal_status mid = W->set_position(g_win, NHAL_WINDOW_CENTERED, NHAL_WINDOW_CENTERED);
+    CHECK(mid.code == NHAL_OK || mid.code == NHAL_ERR_UNSUPPORTED);
+    if (mid.code == NHAL_OK) CHECK(W->set_position(g_win, NHAL_WINDOW_CENTERED, 7).code == NHAL_ERR_INVALID_ARGUMENT);
+    printf("window_test: Zeiger fangen %s, Lage %s\n", on.code ? "nicht verfügbar" : "an und aus",
+           pos.code ? "vom System bestimmt" : "gesetzt und zentriert");
+}
+
 static void step_setup(void) {
     const nhal_window_desc d = { "NHAL-Fenstertest", 320, 200, NHAL_WINDOW_RESIZABLE | NHAL_WINDOW_HIDDEN, NULL };
     const nhal_status s = W->create(&d, &g_win);
@@ -394,6 +416,7 @@ static void step_setup(void) {
 #endif
     CHECK_OK(W->set_title(g_win, "NHAL – Titel"));
     CHECK(W->size(9999, &sz).code == NHAL_ERR_NOT_FOUND);
+    test_control();
 
     /* Tasten über den Weg der Plattform, mit Text. */
     CHECK_OK(W->inject_key(g_win, NHAL_KEY_W, true, 0));

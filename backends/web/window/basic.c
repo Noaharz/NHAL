@@ -106,6 +106,25 @@ EM_JS(void, win_js_cursor, (int id, int visible), {
     globalThis.nhalWin.wins[id].canvas.style.cursor = visible ? "" : "none";
 })
 
+EM_JS(void, win_js_relative, (int id, int on), {
+    const w = globalThis.nhalWin.wins[id];
+    w.relative = on !== 0;
+    if (on) w.lock();
+    else if (document.pointerLockElement === w.canvas) document.exitPointerLock();
+})
+
+EM_JS(void, win_js_fullscreen, (int id, int on), {
+    const w = globalThis.nhalWin.wins[id];
+    w.wantFull = on !== 0;
+    if (on) w.full();
+    else if (document.fullscreenElement === w.canvas && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+})
+
+EM_JS(int, win_js_is_fullscreen, (int id), {
+    const w = globalThis.nhalWin.wins[id];
+    return w && typeof document !== "undefined" && document.fullscreenElement === w.canvas ? 1 : 0;
+})
+
 EM_JS(int, win_js_take, (int* ints, float* floats, double* time, int* window, char* str, int cap), {
     const g = globalThis.nhalWin;
     if (!g || !g.q.length) return 0;
@@ -336,6 +355,33 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+/* Browser erlauben Pointer Lock und Vollbild nur nach einer Nutzeraktion;
+ * NHAL fordert sofort an und holt es beim nächsten Klick nach. */
+static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
+    if (!find(id)) return no_window();
+    win_js_relative((int)id, enabled);
+    return nhal_status_ok();
+}
+
+static nhal_status win_fullscreen(uint32_t id, bool enabled) {
+    if (!find(id)) return no_window();
+    win_js_fullscreen((int)id, enabled);
+    return nhal_status_ok();
+}
+
+static bool win_is_fullscreen(uint32_t id) { return find(id) && win_js_is_fullscreen((int)id); }
+
+static nhal_status win_raise(uint32_t id) {
+    if (!find(id)) return no_window();
+    return nhal_status_ok(); /* eine Seite kann sich nicht nach vorn holen */
+}
+
+static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
+    (void)x, (void)y;
+    if (!find(id)) return no_window();
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Im Browser liegt die Canvas, wo die Seite sie hinlegt");
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -403,6 +449,7 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     win_run,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

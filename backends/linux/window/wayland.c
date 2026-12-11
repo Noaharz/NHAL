@@ -305,6 +305,68 @@ static const struct wl_interface zwp_tablet_pad_strip_v2_interface = {
     "zwp_tablet_pad_strip_v2", 1, 2, ring_strip_requests, 4, strip_events
 };
 
+/* ── relative-pointer-v1 und pointer-constraints-v1 (Zeiger fangen) ──── */
+
+struct zwp_relative_pointer_manager_v1;
+struct zwp_relative_pointer_v1;
+struct zwp_pointer_constraints_v1;
+struct zwp_locked_pointer_v1;
+
+static const struct wl_interface zwp_relative_pointer_v1_interface;
+static const struct wl_interface zwp_locked_pointer_v1_interface;
+static const struct wl_interface zwp_confined_pointer_v1_interface;
+
+static const struct wl_interface* ptr_types[] = {
+    NULL, NULL, NULL, NULL, NULL, NULL,                                    /* 0: einfache Argumente */
+    &zwp_relative_pointer_v1_interface, &wl_pointer_interface,             /* 6: get_relative_pointer */
+    &zwp_locked_pointer_v1_interface, &wl_surface_interface, &wl_pointer_interface, &wl_region_interface, NULL,
+    /* 8: lock_pointer */
+    &zwp_confined_pointer_v1_interface, &wl_surface_interface, &wl_pointer_interface, &wl_region_interface, NULL,
+    /* 13: confine_pointer */
+    &wl_region_interface, /* 18: set_region */
+};
+static const struct wl_message rel_mgr_requests[] = {
+    { "destroy", "", ptr_types + 0 },
+    { "get_relative_pointer", "no", ptr_types + 6 },
+};
+static const struct wl_interface zwp_relative_pointer_manager_v1_interface = {
+    "zwp_relative_pointer_manager_v1", 1, 2, rel_mgr_requests, 0, NULL
+};
+static const struct wl_message rel_requests[] = { { "destroy", "", ptr_types + 0 } };
+static const struct wl_message rel_events[] = { { "relative_motion", "uuffff", ptr_types + 0 } };
+static const struct wl_interface zwp_relative_pointer_v1_interface = {
+    "zwp_relative_pointer_v1", 1, 1, rel_requests, 1, rel_events
+};
+static const struct wl_message constraints_requests[] = {
+    { "destroy", "", ptr_types + 0 },
+    { "lock_pointer", "noo?ou", ptr_types + 8 },
+    { "confine_pointer", "noo?ou", ptr_types + 13 },
+};
+static const struct wl_interface zwp_pointer_constraints_v1_interface = {
+    "zwp_pointer_constraints_v1", 1, 3, constraints_requests, 0, NULL
+};
+static const struct wl_message locked_requests[] = {
+    { "destroy", "", ptr_types + 0 },
+    { "set_cursor_position_hint", "ff", ptr_types + 0 },
+    { "set_region", "?o", ptr_types + 18 },
+};
+static const struct wl_message locked_events[] = { { "locked", "", ptr_types + 0 }, { "unlocked", "", ptr_types + 0 } };
+static const struct wl_interface zwp_locked_pointer_v1_interface = {
+    "zwp_locked_pointer_v1", 1, 3, locked_requests, 2, locked_events
+};
+static const struct wl_message confined_requests[] = { { "destroy", "", ptr_types + 0 }, { "set_region", "?o", ptr_types + 18 } };
+static const struct wl_message confined_events[] = { { "confined", "", ptr_types + 0 }, { "unconfined", "", ptr_types + 0 } };
+static const struct wl_interface zwp_confined_pointer_v1_interface = {
+    "zwp_confined_pointer_v1", 1, 2, confined_requests, 2, confined_events
+};
+struct rel_listener {
+    void (*motion)(void*, struct zwp_relative_pointer_v1*, uint32_t, uint32_t, wl_fixed_t, wl_fixed_t, wl_fixed_t, wl_fixed_t);
+};
+struct locked_listener {
+    void (*locked)(void*, struct zwp_locked_pointer_v1*);
+    void (*unlocked)(void*, struct zwp_locked_pointer_v1*);
+};
+
 /* Aufrufe wie aus wayland-scanner. */
 static void req_destroy(void* proxy) {
     wl_proxy_marshal_flags((struct wl_proxy*)proxy, 0, NULL, wl_proxy_get_version((struct wl_proxy*)proxy),
@@ -377,6 +439,7 @@ typedef struct w_window {
     uint32_t outputs; /* Bit i: liegt auf L.out[i] */
     bool high_dpi, resizable, borderless, configured, visible;
     bool focused, text_input, cursor_hidden;
+    bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / gerade gefangen; Vollbild gewünscht */
     char title[256];
     float mx, my;
     uint32_t buttons, last_button, clicks;
@@ -421,6 +484,11 @@ static struct {
         float x, y, pressure, tilt_x, tilt_y;
     } tools[MAX_TOOLS];
     uint64_t next_tool_id;
+    struct zwp_relative_pointer_manager_v1* rel_mgr;
+    struct zwp_relative_pointer_v1* rel;
+    struct zwp_pointer_constraints_v1* constraints;
+    struct zwp_locked_pointer_v1* lock; /* höchstens ein Fenster fängt den Zeiger */
+    uint32_t lock_window;
     struct zwp_text_input_manager_v3* ti_mgr;
     struct zwp_text_input_v3* ti;
     uint32_t ti_window;   /* Fenster mit dem Fokus der Eingabemethode */
@@ -626,6 +694,8 @@ static struct {
     struct libdecor_state* (*state_new)(int, int);
     void (*state_free)(struct libdecor_state*);
     void (*commit)(struct libdecor_frame*, struct libdecor_state*, struct libdecor_configuration*);
+    void (*set_fullscreen)(struct libdecor_frame*, struct wl_output*); /* optional */
+    void (*unset_fullscreen)(struct libdecor_frame*);
 } D;
 
 static void decor_error(struct libdecor* c, int code, const char* msg) {
@@ -664,6 +734,8 @@ static void load_libdecor(void) {
     DECOR_SYM(state_free, "libdecor_state_free");
     DECOR_SYM(commit, "libdecor_frame_commit");
 #undef DECOR_SYM
+    *(void**)(&D.set_fullscreen) = dlsym(D.lib, "libdecor_frame_set_fullscreen");
+    *(void**)(&D.unset_fullscreen) = dlsym(D.lib, "libdecor_frame_unset_fullscreen");
     if (ok) D.ctx = D.new_(L.dpy, &decor_iface);
     if (!D.ctx) {
         dlclose(D.lib);
@@ -779,7 +851,7 @@ static void drop_role(w_window* w) {
 
 static void apply_cursor(void) {
     if (!L.pointer || !L.pointer_win) return;
-    if (L.pointer_win->cursor_hidden || !L.theme || !L.cursor_surface) {
+    if (L.pointer_win->cursor_hidden || L.pointer_win->locked || !L.theme || !L.cursor_surface) {
         wl_pointer_set_cursor(L.pointer, L.pointer_serial, NULL, 0, 0);
         return;
     }
@@ -885,6 +957,51 @@ static void ptr_axis(void* d, struct wl_pointer* p, uint32_t time, uint32_t axis
 }
 static const struct wl_pointer_listener pointer_listener = { .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion,
                                                              .button = ptr_button, .axis = ptr_axis };
+
+/* Gefangener Zeiger: nur Bewegung, Position bleibt stehen. */
+static void rel_motion(void* d, struct zwp_relative_pointer_v1* r, uint32_t hi, uint32_t lo, wl_fixed_t dx, wl_fixed_t dy,
+                       wl_fixed_t udx, wl_fixed_t udy) {
+    (void)d, (void)r, (void)hi, (void)lo, (void)udx, (void)udy;
+    w_window* w = L.lock_window ? find(L.lock_window) : NULL;
+    if (!w || !w->locked) return;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_MOUSE_MOVE;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.mouse.x = w->mx;
+    e.mouse.y = w->my;
+    e.mouse.dx = (float)wl_fixed_to_double(dx);
+    e.mouse.dy = (float)wl_fixed_to_double(dy);
+    e.mouse.buttons = w->buttons;
+    e.mouse.mods = current_mods();
+    nhal_evq_push(&L.q, &e);
+}
+static const struct rel_listener relative_listener = { rel_motion };
+
+static void lock_on(void* d, struct zwp_locked_pointer_v1* l) {
+    (void)d, (void)l;
+    w_window* w = L.lock_window ? find(L.lock_window) : NULL;
+    if (w) w->locked = true;
+    apply_cursor();
+}
+static void lock_off(void* d, struct zwp_locked_pointer_v1* l) {
+    (void)d, (void)l;
+    w_window* w = L.lock_window ? find(L.lock_window) : NULL;
+    if (w) w->locked = false;
+    apply_cursor();
+}
+static const struct locked_listener lock_listener = { lock_on, lock_off };
+
+/* Sperre lösen (Zeiger wieder frei). */
+static void unlock_pointer(void) {
+    w_window* w = L.lock_window ? find(L.lock_window) : NULL;
+    if (L.lock) req_destroy(L.lock);
+    L.lock = NULL;
+    L.lock_window = 0;
+    if (w) w->locked = false;
+    apply_cursor();
+}
 
 /* ── Tastatur ──────────────────────────────────────────────────────────── */
 
@@ -1452,6 +1569,10 @@ static void reg_global(void* d, struct wl_registry* r, uint32_t name, const char
         wl_seat_add_listener(L.seat, &seat_listener, NULL);
     } else if (!strcmp(iface, zwp_tablet_manager_v2_interface.name) && !L.tab_mgr) {
         L.tab_mgr = (struct zwp_tablet_manager_v2*)wl_registry_bind(r, name, &zwp_tablet_manager_v2_interface, 1);
+    } else if (!strcmp(iface, zwp_relative_pointer_manager_v1_interface.name) && !L.rel_mgr) {
+        L.rel_mgr = (struct zwp_relative_pointer_manager_v1*)wl_registry_bind(r, name, &zwp_relative_pointer_manager_v1_interface, 1);
+    } else if (!strcmp(iface, zwp_pointer_constraints_v1_interface.name) && !L.constraints) {
+        L.constraints = (struct zwp_pointer_constraints_v1*)wl_registry_bind(r, name, &zwp_pointer_constraints_v1_interface, 1);
     } else if (!strcmp(iface, zwp_text_input_manager_v3_interface.name) && !L.ti_mgr) {
         L.ti_mgr = (struct zwp_text_input_manager_v3*)wl_registry_bind(r, name, &zwp_text_input_manager_v3_interface, 1);
     } else if (!strcmp(iface, wl_data_device_manager_interface.name) && !L.ddm) {
@@ -1559,6 +1680,7 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
 static void win_destroy(uint32_t id) {
     w_window* w = find(id);
     if (!w) return;
+    if (L.lock_window == w->id) unlock_pointer();
     if (L.pointer_win == w) L.pointer_win = NULL;
     if (L.kbd_win == w) L.kbd_win = NULL;
     if (L.dnd_window == w->id) L.dnd_window = 0;
@@ -1688,6 +1810,73 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+/* Zeiger fangen über pointer-constraints (Sperre „persistent“: der Compositor
+ * fängt neu, sobald das Fenster wieder den Zeiger hat) und relative-pointer. */
+static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (!enabled) {
+        w->relative = false;
+        if (L.lock_window == id) unlock_pointer();
+        wl_display_flush(L.dpy);
+        return nhal_status_ok();
+    }
+    if (!L.rel_mgr || !L.constraints || !L.pointer)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Compositor ohne relative-pointer-v1 bzw. pointer-constraints-v1");
+    if (L.lock_window && L.lock_window != id) {
+        w_window* old = find(L.lock_window);
+        if (old) old->relative = false;
+        unlock_pointer();
+    }
+    w->relative = true;
+    if (!L.rel) {
+        L.rel = (struct zwp_relative_pointer_v1*)req_new(L.rel_mgr, 1, &zwp_relative_pointer_v1_interface, L.pointer);
+        if (L.rel) wl_proxy_add_listener((struct wl_proxy*)L.rel, (void (**)(void))&relative_listener, NULL);
+    }
+    if (!L.lock) {
+        L.lock = (struct zwp_locked_pointer_v1*)wl_proxy_marshal_flags(
+            (struct wl_proxy*)L.constraints, 1, &zwp_locked_pointer_v1_interface, 1, 0, NULL, w->surface, L.pointer, NULL,
+            2u /* persistent */);
+        if (L.lock) wl_proxy_add_listener((struct wl_proxy*)L.lock, (void (**)(void))&lock_listener, NULL);
+        L.lock_window = id;
+    }
+    wl_display_flush(L.dpy);
+    return nhal_status_ok();
+}
+
+static bool win_is_fullscreen(uint32_t id) {
+    const w_window* w = find(id);
+    return w && w->fullscreen;
+}
+
+static nhal_status win_fullscreen(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->fullscreen = enabled;
+    if (w->frame) {
+        if (!D.set_fullscreen || !D.unset_fullscreen)
+            return nhal_status_error(NHAL_ERR_UNSUPPORTED, "libdecor ohne Vollbild-Funktionen");
+        if (enabled) D.set_fullscreen(w->frame, NULL);
+        else D.unset_fullscreen(w->frame);
+    } else if (w->top) {
+        if (enabled) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 11, NULL, 1, 0, NULL); /* set_fullscreen */
+        else wl_proxy_marshal_flags((struct wl_proxy*)w->top, 12, NULL, 1, 0);           /* unset_fullscreen */
+    }
+    wl_display_flush(L.dpy);
+    return nhal_status_ok(); /* die neue Größe meldet der Compositor über configure → RESIZE */
+}
+
+static nhal_status win_raise(uint32_t id) {
+    if (!find(id)) return no_window();
+    return nhal_status_ok(); /* unter Wayland entscheidet der Compositor über Lage und Fokus */
+}
+
+static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
+    (void)x, (void)y;
+    if (!find(id)) return no_window();
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Unter Wayland legt der Compositor die Lage fest");
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -1748,6 +1937,9 @@ static void feature_shutdown(void) {
     if (L.dpy) {
         if (L.cursor_surface) wl_surface_destroy(L.cursor_surface);
         if (L.theme) wl_cursor_theme_destroy(L.theme);
+        if (L.rel) req_destroy(L.rel);
+        if (L.rel_mgr) req_destroy(L.rel_mgr);
+        if (L.constraints) req_destroy(L.constraints);
         if (L.pointer) wl_pointer_destroy(L.pointer);
         if (L.kbd) wl_keyboard_destroy(L.kbd);
         if (L.touch) wl_touch_destroy(L.touch);
@@ -1799,6 +1991,7 @@ const nhal_window_basic_v1 nhal_linux_wayland_window = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
 };
 
 nhal_status nhal_linux_wayland_init(const nhal_allocator* allocator) { return feature_init(allocator); }

@@ -188,6 +188,13 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   VK_EXT_swapchain_colorspace, wo der Treiber es anbietet; Web abgelehnt
   (WebGPU-Canvas kennt keinen linearen Farbraum). Rust `ColorSpace`,
   `Surface::supports`/`headroom`; C# `ColorSpace`, `GpuSurface.Supports`/`Headroom`.
+- **SDL ersetzen (2026-12):** ✅ `window.basic` hinten angehängt:
+  `set_relative_mouse` (Zeiger fangen; macOS CGAssociateMouse, Windows Raw
+  Input mit ClipCursor, X11 Grab und Rücksprung, Wayland relative-pointer und
+  pointer-constraints, Web Pointer Lock), `set_fullscreen`/`fullscreen`
+  (randlos, Desktop-Auflösung), `raise`, `set_position` mit
+  `NHAL_WINDOW_CENTERED`; Rust und C# angebunden. Offen: Rumble am Gamepad,
+  Tastennamen für Belegungen.
 
 ## Offene Designfragen
 

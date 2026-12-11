@@ -48,6 +48,10 @@ typedef struct w_window {
     uint32_t pwidth, pheight;  /* Pixel */
     float scale;
     bool focused, text_input, cursor_hidden, tracking, resizable;
+    bool relative, locked;     /* Zeiger fangen: gewünscht, gerade aktiv */
+    bool fullscreen;
+    WINDOWPLACEMENT before_fs; /* Lage vor dem Vollbild */
+    LONG_PTR style_before_fs;
     float mx, my;
     uint32_t buttons;
     uint32_t last_button, clicks;
@@ -276,6 +280,49 @@ static void on_mouse(w_window* w, nhal_event_type type, LPARAM lp, int button) {
     nhal_evq_push(&X.q, &e);
 }
 
+/* Zeiger fangen: Raw Input für die Bewegung, Zeiger auf die Fenstermitte geklemmt. */
+static void lock_pointer(w_window* w, bool on) {
+    if (on == w->locked) return;
+    RAWINPUTDEVICE dev = { 0x01, 0x02, on ? 0u : RIDEV_REMOVE, on ? w->hwnd : NULL }; /* generische Maus */
+    RegisterRawInputDevices(&dev, 1, sizeof dev);
+    if (on) {
+        RECT r;
+        GetClientRect(w->hwnd, &r);
+        POINT c = { (r.right - r.left) / 2, (r.bottom - r.top) / 2 };
+        w->mx = (float)c.x / w->scale;
+        w->my = (float)c.y / w->scale;
+        ClientToScreen(w->hwnd, &c);
+        SetCursorPos(c.x, c.y);
+        const RECT clip = { c.x, c.y, c.x + 1, c.y + 1 };
+        ClipCursor(&clip);
+        SetCursor(NULL);
+    } else {
+        ClipCursor(NULL);
+        if (!w->cursor_hidden) SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+    }
+    w->locked = on;
+}
+
+static void on_raw_input(w_window* w, HRAWINPUT h) {
+    RAWINPUT ri;
+    UINT size = sizeof ri;
+    if (GetRawInputData(h, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1) return;
+    if (ri.header.dwType != RIM_TYPEMOUSE || (ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) return;
+    if (!ri.data.mouse.lLastX && !ri.data.mouse.lLastY) return;
+    nhal_input_event e;
+    memset(&e, 0, sizeof e);
+    e.type = NHAL_EVENT_MOUSE_MOVE;
+    e.window = w->id;
+    e.time = now_seconds();
+    e.mouse.x = w->mx;
+    e.mouse.y = w->my;
+    e.mouse.dx = (float)ri.data.mouse.lLastX;
+    e.mouse.dy = (float)ri.data.mouse.lLastY;
+    e.mouse.buttons = w->buttons;
+    e.mouse.mods = mods_now();
+    nhal_evq_push(&X.q, &e);
+}
+
 static void wheel_event(w_window* w, WPARAM wp, LPARAM lp, bool horizontal) {
     POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) }; /* Bildschirmkoordinaten */
     ScreenToClient(w->hwnd, &p);
@@ -469,7 +516,11 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         push_text_utf16(w, &c, 1);
         return 0;
     }
+    case WM_INPUT:
+        if (w->locked) on_raw_input(w, (HRAWINPUT)lp);
+        break; /* DefWindowProc räumt auf */
     case WM_MOUSEMOVE:
+        if (w->locked) return 0; /* Bewegung kommt über WM_INPUT */
         if (!w->tracking) {
             TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
             TrackMouseEvent(&t);
@@ -501,17 +552,25 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETFOCUS:
         if (!w->focused) {
             w->focused = true;
+            if (w->relative) lock_pointer(w, true);
             push_simple(w, NHAL_EVENT_WINDOW_FOCUS);
         }
         return 0;
     case WM_KILLFOCUS:
         if (w->focused) {
             w->focused = false;
+            lock_pointer(w, false);
             push_simple(w, NHAL_EVENT_WINDOW_BLUR);
             memset(X.down, 0, sizeof X.down);
         }
         return 0;
-    case WM_SIZE: update_size(w, true); return 0;
+    case WM_SIZE:
+        update_size(w, true);
+        if (w->locked) { /* Mitte neu klemmen */
+            lock_pointer(w, false);
+            lock_pointer(w, true);
+        }
+        return 0;
     case WM_DPICHANGED: {
         const RECT* r = (const RECT*)lp;
         SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -519,7 +578,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SETCURSOR:
-        if (w->cursor_hidden && LOWORD(lp) == HTCLIENT) {
+        if ((w->cursor_hidden || w->locked) && LOWORD(lp) == HTCLIENT) {
             SetCursor(NULL);
             return TRUE;
         }
@@ -620,6 +679,7 @@ static void win_destroy(uint32_t id) {
     w_window* w = find(id);
     if (!w) return;
     const HWND h = w->hwnd;
+    lock_pointer(w, false);
     memset(w, 0, sizeof *w); /* zuerst austragen: wnd_proc sieht keine Ereignisse mehr */
     DestroyWindow(h);
 }
@@ -709,6 +769,76 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->relative = enabled;
+    if (!enabled || GetForegroundWindow() == w->hwnd) lock_pointer(w, enabled);
+    return nhal_status_ok();
+}
+
+static bool win_is_fullscreen(uint32_t id) {
+    const w_window* w = find(id);
+    return w && w->fullscreen;
+}
+
+/* Randlos über den ganzen Bildschirm des Fensters; vorher Lage und Stil merken. */
+static nhal_status win_fullscreen(uint32_t id, bool enabled) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (enabled == w->fullscreen) return nhal_status_ok();
+    if (enabled) {
+        MONITORINFO mi = { sizeof mi };
+        w->before_fs.length = sizeof w->before_fs;
+        if (!GetWindowPlacement(w->hwnd, &w->before_fs) ||
+            !GetMonitorInfoW(MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+            return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Bildschirm des Fensters unbekannt");
+        w->style_before_fs = GetWindowLongPtrW(w->hwnd, GWL_STYLE);
+        w->fullscreen = true;
+        SetWindowLongPtrW(w->hwnd, GWL_STYLE, (w->style_before_fs & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        const RECT r = mi.rcMonitor;
+        SetWindowPos(w->hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        w->fullscreen = false;
+        SetWindowLongPtrW(w->hwnd, GWL_STYLE, w->style_before_fs);
+        SetWindowPlacement(w->hwnd, &w->before_fs);
+        SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    return nhal_status_ok();
+}
+
+static nhal_status win_raise(uint32_t id) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (IsIconic(w->hwnd)) ShowWindow(w->hwnd, SW_RESTORE);
+    else if (!IsWindowVisible(w->hwnd)) ShowWindow(w->hwnd, SW_SHOW);
+    BringWindowToTop(w->hwnd);
+    SetForegroundWindow(w->hwnd); /* Windows darf das verweigern; dann blinkt die Taskleiste */
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if ((x == NHAL_WINDOW_CENTERED) != (y == NHAL_WINDOW_CENTERED))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "NHAL_WINDOW_CENTERED nur für beide Werte");
+    RECT r;
+    GetWindowRect(w->hwnd, &r);
+    int px, py;
+    if (x == NHAL_WINDOW_CENTERED) {
+        MONITORINFO mi = { sizeof mi };
+        GetMonitorInfoW(MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+        const RECT a = mi.rcWork;
+        px = a.left + ((a.right - a.left) - (r.right - r.left)) / 2;
+        py = a.top + ((a.bottom - a.top) - (r.bottom - r.top)) / 2;
+    } else { /* Punkte → Pixel mit der Skalierung des Fensters */
+        px = (int)((float)x * w->scale);
+        py = (int)((float)y * w->scale);
+    }
+    SetWindowPos(w->hwnd, NULL, px, py, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return nhal_status_ok();
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -776,6 +906,7 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

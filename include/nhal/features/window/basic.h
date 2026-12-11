@@ -16,6 +16,24 @@
  *     gehen neue verloren und dropped_events() zählt mit.
  *   - Text kommt nur, solange text_input(window, true) gilt (Standard: an).
  *
+ * Zeiger fangen, Vollbild, Fensterlage (neu, hinten angehängt; siehe
+ * nhal_window_has_control):
+ *   set_relative_mouse  an: Zeiger unsichtbar und im Fenster festgehalten,
+ *                       MOUSE_MOVE liefert nur noch Bewegung (dx, dy; x, y
+ *                       bleiben stehen) – für Kameras. Aus: Zeiger wieder
+ *                       frei und sichtbar, an derselben Stelle. Verliert das
+ *                       Fenster den Fokus, lässt NHAL den Zeiger los und
+ *                       fängt ihn bei Rückkehr wieder.
+ *   set_fullscreen      randloses Vollbild auf dem Bildschirm des Fensters
+ *                       (Desktop-Auflösung, kein Moduswechsel); RESIZE folgt.
+ *   fullscreen          aktueller Zustand.
+ *   raise               nach vorn holen, aus dem Dock bzw. der Taskleiste
+ *                       wiederherstellen und Fokus anfordern (das System darf
+ *                       den Fokus verweigern).
+ *   set_position        linke obere Ecke in Punkten, Ursprung oben links auf
+ *                       dem Hauptbildschirm; NHAL_WINDOW_CENTERED für beide
+ *                       Werte zentriert auf dem Bildschirm des Fensters.
+ *
  * Zum Testen und für Replays:
  *   push_event   reiht ein fertiges Ereignis ein (synthetic = true), am
  *                System vorbei.
@@ -47,17 +65,29 @@
  *     angelegte). Titel setzt document.title. wait_events kann nicht
  *     blockieren. QUIT gibt es nicht. Abgelegte Dateien schreibt NHAL ins
  *     virtuelle FS unter /drop/ und meldet dann den Pfad.
+ *     set_relative_mouse und set_fullscreen fordern Pointer Lock bzw.
+ *     Fullscreen an; der Browser erlaubt beides nur nach einer Nutzeraktion
+ *     (Klick, Taste) und kann ablehnen – NHAL holt es beim nächsten Klick
+ *     nach. raise tut nichts, set_position liefert NHAL_ERR_UNSUPPORTED.
+ *   - Wayland: set_position liefert NHAL_ERR_UNSUPPORTED und raise tut
+ *     nichts (Lage und Fokus bestimmt der Compositor). Relative Maus über
+ *     relative-pointer-v1 und pointer-constraints-v1; fehlen sie,
+ *     NHAL_ERR_UNSUPPORTED. Vollbild über xdg_toplevel bzw. libdecor.
+ *   - X11: Vollbild und raise über EWMH; ohne Fenstermanager ohne Wirkung.
  */
 #ifndef NHAL_FEATURES_WINDOW_BASIC_H
 #define NHAL_FEATURES_WINDOW_BASIC_H
 
 #include "nhal/features/input/events.h"
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define NHAL_WINDOW_QUEUE 256u
+#define NHAL_WINDOW_CENTERED ((int32_t)0x7FFFFFFF) /* set_position: zentrieren */
 
 enum {
     NHAL_WINDOW_RESIZABLE = 1u << 0,
@@ -141,7 +171,18 @@ typedef struct nhal_window_basic_v1 {
      * Aufräumen in done erledigen. frame sollte nicht blockieren; zum Warten
      * ohne Bild wait_events() nehmen. */
     nhal_status (*run)(bool (*frame)(void* user), void (*done)(void* user), void* user);
+
+    /* ── neu, hinten angehängt (nhal_window_has_control) ── */
+    nhal_status (*set_relative_mouse)(uint32_t window, bool enabled);
+    nhal_status (*set_fullscreen)(uint32_t window, bool enabled);
+    bool (*fullscreen)(uint32_t window);
+    nhal_status (*raise)(uint32_t window);
+    nhal_status (*set_position)(uint32_t window, int32_t x, int32_t y);
 } nhal_window_basic_v1;
+
+static inline bool nhal_window_has_control(const nhal_window_basic_v1* w) {
+    return w && w->struct_size >= offsetof(nhal_window_basic_v1, set_position) + sizeof w->set_position && w->set_position;
+}
 
 static inline const nhal_window_basic_v1* nhal_get_window_basic_v1(const nhal_context* ctx) {
     return (const nhal_window_basic_v1*)nhal_get(ctx, NHAL_FEATURE_WINDOW_BASIC, 1u);

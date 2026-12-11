@@ -2006,6 +2006,47 @@ public sealed unsafe class Window : IDisposable
     public bool Focused => _t->Focused(Id) != 0;
     public void TextInput(bool enabled) => NhalException.Check(_t->TextInput(Id, enabled ? (byte)1 : (byte)0));
     public void SetCursorVisible(bool visible) => NhalException.Check(_t->SetCursorVisible(Id, visible ? (byte)1 : (byte)0));
+
+    void Control(string what)
+    {
+        if (_t->StructSize < (uint)Marshal.OffsetOf<N.WindowBasicV1>(nameof(N.WindowBasicV1.SetPosition)) + (uint)IntPtr.Size)
+            throw new NhalException(Code.Unsupported, "window.basic", what + " fehlt in diesem Backend");
+    }
+    /// <summary>Zeiger fangen: unsichtbar, festgehalten, nur noch Bewegung (Dx, Dy) – für Kameras.</summary>
+    public void SetRelativeMouse(bool enabled)
+    {
+        Control("set_relative_mouse");
+        NhalException.Check(_t->SetRelativeMouse(Id, enabled ? (byte)1 : (byte)0));
+    }
+    /// <summary>Randloses Vollbild auf dem Bildschirm des Fensters; RESIZE folgt.</summary>
+    public void SetFullscreen(bool enabled)
+    {
+        Control("set_fullscreen");
+        NhalException.Check(_t->SetFullscreen(Id, enabled ? (byte)1 : (byte)0));
+    }
+    /// <summary>Gerade im Vollbild?</summary>
+    public bool IsFullscreen
+    {
+        get
+        {
+            Control("fullscreen");
+            return _t->Fullscreen(Id) != 0;
+        }
+    }
+    /// <summary>Nach vorn holen, wiederherstellen, Fokus anfordern.</summary>
+    public void Raise()
+    {
+        Control("raise");
+        NhalException.Check(_t->Raise(Id));
+    }
+    /// <summary>Linke obere Ecke in Punkten.</summary>
+    public void SetPosition(int x, int y)
+    {
+        Control("set_position");
+        NhalException.Check(_t->SetPosition(Id, x, y));
+    }
+    /// <summary>Zentriert auf dem Bildschirm des Fensters.</summary>
+    public void Center() => SetPosition(int.MaxValue, int.MaxValue);
     /// <summary>Tastendruck durch den Weg der Plattform schicken.</summary>
     public void InjectKey(Key key, bool down, Mods mods = Mods.None) =>
         NhalException.Check(_t->InjectKey(Id, (int)key, down ? (byte)1 : (byte)0, (uint)mods));

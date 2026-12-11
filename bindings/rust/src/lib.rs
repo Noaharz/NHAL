@@ -2500,6 +2500,38 @@ impl Window<'_> {
     pub fn set_cursor_visible(&self, visible: bool) -> Result<(), Error> {
         check(unsafe { (self.table.set_cursor_visible)(self.id, visible) })
     }
+    fn control(&self, what: &str) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_window_basic_v1, set_position) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing("window.basic", what));
+        }
+        Ok(())
+    }
+    /// Zeiger fangen: unsichtbar, festgehalten, nur noch Bewegung (dx, dy) – für Kameras.
+    pub fn set_relative_mouse(&self, enabled: bool) -> Result<(), Error> {
+        self.control("set_relative_mouse")?;
+        check(unsafe { (self.table.set_relative_mouse)(self.id, enabled) })
+    }
+    /// Randloses Vollbild auf dem Bildschirm des Fensters; RESIZE folgt.
+    pub fn set_fullscreen(&self, enabled: bool) -> Result<(), Error> {
+        self.control("set_fullscreen")?;
+        check(unsafe { (self.table.set_fullscreen)(self.id, enabled) })
+    }
+    /// Gerade im Vollbild?
+    pub fn is_fullscreen(&self) -> bool {
+        self.control("fullscreen").is_ok() && unsafe { (self.table.fullscreen)(self.id) }
+    }
+    /// Nach vorn holen, wiederherstellen, Fokus anfordern.
+    pub fn raise(&self) -> Result<(), Error> {
+        self.control("raise")?;
+        check(unsafe { (self.table.raise)(self.id) })
+    }
+    /// Linke obere Ecke in Punkten; `None` = zentriert auf dem Bildschirm des Fensters.
+    pub fn set_position(&self, at: Option<(i32, i32)>) -> Result<(), Error> {
+        self.control("set_position")?;
+        let (x, y) = at.unwrap_or((i32::MAX, i32::MAX)); /* NHAL_WINDOW_CENTERED */
+        check(unsafe { (self.table.set_position)(self.id, x, y) })
+    }
     /// Tastendruck durch den Weg der Plattform schicken (prüft auch die Übersetzung).
     pub fn inject_key(&self, key: Key, down: bool, mods: u32) -> Result<(), Error> {
         check(unsafe { (self.table.inject_key)(self.id, key.0 as c_int, down, mods) })

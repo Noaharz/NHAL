@@ -519,6 +519,11 @@ public unsafe struct WindowBasicV1
     public delegate* unmanaged[Cdecl]<InputEvent*, Status> PushEvent;
     public delegate* unmanaged[Cdecl]<uint, int, byte, uint, Status> InjectKey;
     public delegate* unmanaged[Cdecl]<delegate* unmanaged[Cdecl]<nint, byte>, nint, nint, Status> Run;
+    public delegate* unmanaged[Cdecl]<uint, byte, Status> SetRelativeMouse;   // neu am Ende: nur, wenn StructSize es abdeckt
+    public delegate* unmanaged[Cdecl]<uint, byte, Status> SetFullscreen;
+    public delegate* unmanaged[Cdecl]<uint, byte> Fullscreen;
+    public delegate* unmanaged[Cdecl]<uint, Status> Raise;
+    public delegate* unmanaged[Cdecl]<uint, int, int, Status> SetPosition;
 }
 
 [StructLayout(LayoutKind.Sequential)]

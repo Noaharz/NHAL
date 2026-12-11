@@ -31,6 +31,9 @@ typedef struct mac_window {
     bool high_dpi;
     bool cursor_hidden;
     uint32_t buttons;
+    bool relative;      /* Zeiger gefangen (gewünscht) */
+    bool locked;        /* gerade wirklich gefangen (nur mit Fokus) */
+    float lock_x, lock_y; /* gemeldete Position, solange gefangen */
 } mac_window;
 
 static mac_window g_win[MAX_WINDOWS];
@@ -154,6 +157,25 @@ static mac_window* find(uint32_t id) {
         if (id && g_win[i].id == id) return &g_win[i];
     }
     return NULL;
+}
+
+/* Zeiger fangen bzw. freigeben: unsichtbar, von der Maus entkoppelt, in die
+ * Fenstermitte gesetzt. Nur das Fenster mit Fokus fängt wirklich. */
+static void lock_pointer(mac_window* w, bool on) {
+    if (on == w->locked) return;
+    if (on) {
+        const NSRect r = [w->window convertRectToScreen:[w->view convertRect:w->view.bounds toView:nil]];
+        const CGFloat main_h = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
+        CGWarpMouseCursorPosition(CGPointMake(NSMidX(r), main_h - NSMidY(r)));
+        CGAssociateMouseAndMouseCursorPosition(false);
+        if (!w->cursor_hidden) [NSCursor hide];
+        w->lock_x = (float)(w->view.bounds.size.width * 0.5);
+        w->lock_y = (float)(w->view.bounds.size.height * 0.5);
+    } else {
+        CGAssociateMouseAndMouseCursorPosition(true);
+        if (!w->cursor_hidden) [NSCursor unhide];
+    }
+    w->locked = on;
 }
 
 static nhal_input_event base_event(nhal_event_type t, uint32_t window, NSTimeInterval time) {
@@ -314,8 +336,8 @@ static nhal_mouse_button button_of(NSEvent* ev) {
     if (!w) return;
     const NSPoint p = [self pos:ev];
     nhal_input_event e = base_event(NHAL_EVENT_MOUSE_MOVE, self.wid, ev.timestamp);
-    e.mouse.x = (float)p.x;
-    e.mouse.y = (float)p.y;
+    e.mouse.x = w->locked ? w->lock_x : (float)p.x;
+    e.mouse.y = w->locked ? w->lock_y : (float)p.y;
     e.mouse.dx = (float)ev.deltaX;
     e.mouse.dy = (float)ev.deltaY;
     e.mouse.buttons = w->buttons;
@@ -456,10 +478,14 @@ static NSString* plain(id s) { return [s isKindOfClass:[NSAttributedString class
 - (void)windowDidChangeBackingProperties:(NSNotification*)n { [self windowDidResize:n]; }
 - (void)windowDidBecomeKey:(NSNotification*)n {
     (void)n;
+    mac_window* w = find(self.wid);
+    if (w && w->relative) lock_pointer(w, true);
     [self simple:NHAL_EVENT_WINDOW_FOCUS];
 }
 - (void)windowDidResignKey:(NSNotification*)n {
     (void)n;
+    mac_window* w = find(self.wid);
+    if (w && w->locked) lock_pointer(w, false);
     [self simple:NHAL_EVENT_WINDOW_BLUR];
 }
 @end
@@ -577,6 +603,7 @@ static void win_destroy(uint32_t id) {
     mac_window* w = find(id);
     if (!w || !NSThread.isMainThread) return;
     @autoreleasepool {
+        if (w->locked) lock_pointer(w, false);
         if (w->cursor_hidden) [NSCursor unhide];
         [w->window orderOut:nil];
         w->window.delegate = nil;
@@ -691,9 +718,65 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     if (!NSThread.isMainThread) return not_main();
     mac_window* w = find(id);
     if (!w) return no_window();
-    if (visible && w->cursor_hidden) [NSCursor unhide];
-    if (!visible && !w->cursor_hidden) [NSCursor hide];
+    if (!w->locked) { /* gefangen ist er ohnehin versteckt */
+        if (visible && w->cursor_hidden) [NSCursor unhide];
+        if (!visible && !w->cursor_hidden) [NSCursor hide];
+    }
     w->cursor_hidden = !visible;
+    return nhal_status_ok();
+}
+
+static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    w->relative = enabled;
+    if (!enabled || w->window.isKeyWindow) lock_pointer(w, enabled);
+    return nhal_status_ok();
+}
+
+static bool win_is_fullscreen(uint32_t id) {
+    if (!NSThread.isMainThread) return false;
+    mac_window* w = find(id);
+    return w && (w->window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+
+/* Vollbild über die Spaces des Systems (wie der grüne Knopf); läuft animiert, RESIZE folgt. */
+static nhal_status win_fullscreen(uint32_t id, bool enabled) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    w->window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    if (enabled != win_is_fullscreen(id)) [w->window toggleFullScreen:nil];
+    return nhal_status_ok();
+}
+
+static nhal_status win_raise(uint32_t id) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    if (w->window.isMiniaturized) [w->window deminiaturize:nil];
+    [w->window makeKeyAndOrderFront:nil];
+    activate_app();
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    if ((x == NHAL_WINDOW_CENTERED) != (y == NHAL_WINDOW_CENTERED))
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "NHAL_WINDOW_CENTERED nur für beide Werte");
+    const NSRect f = w->window.frame;
+    if (x == NHAL_WINDOW_CENTERED) {
+        NSScreen* screen = w->window.screen ? w->window.screen : NSScreen.mainScreen;
+        const NSRect v = screen.visibleFrame;
+        [w->window setFrameOrigin:NSMakePoint(NSMidX(v) - f.size.width * 0.5, NSMidY(v) - f.size.height * 0.5)];
+        return nhal_status_ok();
+    }
+    /* Cocoa zählt von unten links; NHAL von oben links auf dem Hauptbildschirm */
+    const CGFloat main_h = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
+    [w->window setFrameTopLeftPoint:NSMakePoint((CGFloat)x, main_h - (CGFloat)y)];
     return nhal_status_ok();
 }
 
@@ -762,6 +845,7 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

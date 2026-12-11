@@ -31,6 +31,12 @@ static nhal_status f_cursor(uint32_t w, bool v) { return B->set_cursor_visible(w
 static nhal_status f_push(const nhal_input_event* e) { return B->push_event(e); }
 static nhal_status f_inject(uint32_t w, nhal_key k, bool d, uint32_t m) { return B->inject_key(w, k, d, m); }
 
+static nhal_status f_relative(uint32_t w, bool e) { return B->set_relative_mouse(w, e); }
+static nhal_status f_fullscreen(uint32_t w, bool e) { return B->set_fullscreen(w, e); }
+static bool f_is_fullscreen(uint32_t w) { return B->fullscreen(w); }
+static nhal_status f_raise(uint32_t w) { return B->raise(w); }
+static nhal_status f_position(uint32_t w, int32_t x, int32_t y) { return B->set_position(w, x, y); }
+
 static bool want_wayland(void) {
     const char* force = getenv("NHAL_WINDOW_BACKEND");
     if (force && !strcmp(force, "x11")) return false;
@@ -61,6 +67,7 @@ static const nhal_window_basic_v1 table = {
     f_text, f_cursor,
     f_push, f_inject,
     nhal_window_run_loop,
+    f_relative, f_fullscreen, f_is_fullscreen, f_raise, f_position,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

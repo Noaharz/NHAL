@@ -45,6 +45,19 @@ addToLibrary({
       };
       const target = () => (win.textInput ? text : canvas);
       win.focus = () => target().focus({ preventScroll: true });
+      const quiet = (r) => { if (r && r.catch) r.catch(() => {}); };
+      win.lock = () => {
+          if (document.pointerLockElement === canvas || !canvas.requestPointerLock) return;
+          try { quiet(canvas.requestPointerLock()); } catch (x) {}
+      };
+      win.full = () => {
+          if (document.fullscreenElement === canvas || !canvas.requestFullscreen) return;
+          try { quiet(canvas.requestFullscreen()); } catch (x) {}
+      };
+      win.retry = () => {
+          if (win.relative) win.lock();
+          if (win.wantFull) win.full();
+      };
 
       const onKey = (e, down) => {
           const key = g.index[e.code] || 0;
@@ -108,6 +121,7 @@ addToLibrary({
       canvas.addEventListener("pointerdown", (e) => {
           if (e.pointerType !== "touch") e.preventDefault();
           win.focus();
+          win.retry(); /* Pointer Lock und Vollbild brauchen eine Nutzeraktion */
           if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (x) {} }
           pointer(e, 0);
       }, opt);
