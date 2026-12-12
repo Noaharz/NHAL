@@ -136,7 +136,9 @@ jobs:
       # Als root: neue /dev/input/event* gehören root:input.
       - name: Gamepad über uinput (Linux, evdev und Rumble)
         if: runner.os == 'Linux'
+        shell: bash
         run: |
+          set -o pipefail
           sudo modprobe uinput || true
           if [ ! -e /dev/uinput ]; then echo "kein /dev/uinput – übersprungen"; exit 0; fi
           cmake -S . -B build/pad -DCMAKE_BUILD_TYPE=Release # Warnungen prüft der linux-Job

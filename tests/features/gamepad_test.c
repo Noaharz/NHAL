@@ -94,9 +94,12 @@ static void rumble_check(const nhal_input_gamepad_v1* G, int fd, int slot) {
     for (int t = 0; t < 200 && (seen.plays < 1 || seen.stops < 1); ++t) usleep(5000);
     seen.done = 1;
     pthread_join(th, NULL);
-    CHECK(seen.uploads == 1 && seen.plays == 1 && seen.stops == 1);
-    CHECK(seen.strong == 65535u && seen.weak >= 16380u && seen.weak <= 16390u && seen.length == 300u);
-    printf("gamepad_test: Rumble über Force Feedback geprüft (stark %u, leicht %u, %u ms)\n", seen.strong, seen.weak,
+    const bool counts = seen.uploads == 1 && seen.plays == 1 && seen.stops == 1;
+    const bool values = seen.strong == 65535u && seen.weak >= 16380u && seen.weak <= 16390u && seen.length == 300u;
+    CHECK(counts);
+    CHECK(values);
+    if (counts && values)
+        printf("gamepad_test: Rumble über Force Feedback geprüft (stark %u, leicht %u, %u ms)\n", seen.strong, seen.weak,
            seen.length);
 }
 
@@ -112,7 +115,7 @@ static int find_virtual(const nhal_input_gamepad_v1* G, nhal_gamepad_state* out)
 }
 
 static void virtual_pad(const nhal_input_gamepad_v1* G) {
-    const int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    const int fd = open("/dev/uinput", O_RDWR | O_NONBLOCK); /* lesen: Rumble-Anfragen an den "Treiber" */
     if (fd < 0) {
         printf("gamepad_test: /dev/uinput nicht beschreibbar – virtuelles Gamepad übersprungen\n");
         return;
