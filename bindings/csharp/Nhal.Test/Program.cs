@@ -469,6 +469,16 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         {
             pads.Poll();
             Check(pads.State(0) is not null && pads.State(99) is null, "Gamepad-Plätze");
+            try { pads.Rumble(99, 1, 1, 100); Check(false, "Rumble auf Platz 99"); }
+            catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Rumble auf Platz 99"); }
+            for (uint i = 0; i < 8; ++i)
+            {
+                if (pads.State(i)!.Connected) continue;
+                Check(pads.Features(i) == GamepadFeatures.None, "leerer Platz ohne Fähigkeiten");
+                try { pads.Rumble(i, 0.5f, 0.5f, 100); Check(false, "Rumble auf leerem Platz"); }
+                catch (NhalException e) { Check(e.Code == Code.NotFound, "Rumble auf leerem Platz"); }
+                break;
+            }
             Console.WriteLine($"csharp_test: input.gamepad – {pads.ConnectedCount} verbunden, Plätze geprüft");
         }
         if (ctx.Actions is { } act)

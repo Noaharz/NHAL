@@ -2149,7 +2149,40 @@ public sealed unsafe class Gamepads
                                 Marshal.PtrToStringUTF8((nint)s.Name) ?? "");
     }
     public uint ConnectedCount => T->ConnectedCount();
+
+    void Feedback(string what)
+    {
+        if (T->StructSize < (uint)Marshal.OffsetOf<N.InputGamepadV1>(nameof(N.InputGamepadV1.TriggerResistance)) + (uint)IntPtr.Size)
+            throw new NhalException(Code.Unsupported, "input.gamepad", what + " fehlt in diesem Backend");
+    }
+    /// <summary>Was das Gerät auf dem Platz kann; None bei leerem Platz oder altem Backend.</summary>
+    public GamepadFeatures Features(uint slot)
+    {
+        _ctx.EnsureAlive();
+        if (T->StructSize < (uint)Marshal.OffsetOf<N.InputGamepadV1>(nameof(N.InputGamepadV1.TriggerResistance)) + (uint)IntPtr.Size)
+            return GamepadFeatures.None;
+        return (GamepadFeatures)T->Features(slot);
+    }
+    /// <summary>Vibration: schwerer (low) und leichter Motor (high), je 0..1, für durationMs.
+    /// Ein neuer Aufruf ersetzt den alten; 0 ms oder beide 0 hält an.</summary>
+    public void Rumble(uint slot, float low, float high, uint durationMs)
+    {
+        _ctx.EnsureAlive();
+        Feedback("rumble");
+        NhalException.Check(T->Rumble(slot, low, high, durationMs));
+    }
+    /// <summary>Widerstand im Trigger ab Stellung start (0..1) mit strength (0..1; 0 = aus). Nur DualSense.</summary>
+    public void TriggerResistance(uint slot, bool right, float start, float strength)
+    {
+        _ctx.EnsureAlive();
+        Feedback("trigger_resistance");
+        NhalException.Check(T->TriggerResistance(slot, right ? (byte)1 : (byte)0, start, strength));
+    }
 }
+
+/// <summary>Fähigkeiten eines Gamepads (Bits wie NHAL_GAMEPAD_FEATURE_*).</summary>
+[Flags]
+public enum GamepadFeatures : uint { None = 0, Rumble = 1 << 0, TriggerResistance = 1 << 1 }
 
 /// <summary>Woran eine Aktion hängt.</summary>
 public abstract record Binding

@@ -26,7 +26,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `gfx.raytracing` – Beschleunigungsstrukturen (BLAS/TLAS) und Ray Queries | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `gfx2d.batch` – 2D auf gfx.device: Sprites, Rechtecke, Tilemaps, Text (eingebaute Bitmap-Schrift) und Dreiecke für Immediate-Mode-UIs | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.actions` – Aktionen mit Bindungen an Tasten, Maus und Gamepad, Standard-Belegung | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
-| `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll() | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `input.gamepad` – Gamepads mit einheitlicher Belegung, Zustand per poll(), Rumble und Trigger-Widerstand | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `input.state` – Zustand von Tastatur, Maus und Touch mit Flanken (pressed/released je Frame) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `ipc.local_socket` – Lokale Verbindungen zwischen Prozessen unter einem Namen (Bytestrom, nicht blockierend, mit wait) | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `mem.frame` – Linearer Frame-Allocator mit Marken und Reset | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |

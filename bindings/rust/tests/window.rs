@@ -144,6 +144,12 @@ fn input(ctx: &Context) {
     if let Some(g) = &pads {
         g.poll();
         assert!(g.state(0).is_some() && g.state(99).is_none());
+        assert_eq!(g.rumble(99, 1.0, 1.0, 100).unwrap_err().code, nhal::Code::InvalidArgument);
+        if let Some(free) = (0..8).find(|&i| !g.state(i).unwrap().connected) {
+            assert!(!g.features(free).rumble);
+            assert_eq!(g.rumble(free, 0.5, 0.5, 100).unwrap_err().code, nhal::Code::NotFound);
+            assert_eq!(g.trigger_resistance(free, true, 0.0, 0.5).unwrap_err().code, nhal::Code::NotFound);
+        }
         println!("input.gamepad: {} verbunden, Plätze geprüft", g.connected_count());
     }
     let Some(act) = ctx.actions() else { return };

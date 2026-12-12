@@ -1,13 +1,13 @@
 id = "input.gamepad"
 version = 1
 status = "experimental"
-summary = "Gamepads mit einheitlicher Belegung, Zustand per poll()"
+summary = "Gamepads mit einheitlicher Belegung, Zustand per poll(), Rumble und Trigger-Widerstand"
 requires = []
 
 [platforms.macos]
 policy = "native"
 sources = ["backends/macos/input/gamepad.m"]
-link = ["-Wl,-framework,GameController", "-Wl,-framework,Foundation", "-Wl,-framework,CoreFoundation"]
+link = ["-Wl,-framework,GameController", "-Wl,-framework,CoreHaptics", "-Wl,-framework,Foundation", "-Wl,-framework,CoreFoundation"]
 note = "GameController-Framework; auch ohne Fokus"
 
 [platforms.windows]

@@ -816,7 +816,13 @@ pub struct nhal_input_gamepad_v1 {
     pub poll: unsafe extern "C" fn(),
     pub state: unsafe extern "C" fn(u32, *mut nhal_gamepad_state) -> bool,
     pub connected_count: unsafe extern "C" fn() -> u32,
+    pub features: unsafe extern "C" fn(u32) -> u32,
+    pub rumble: unsafe extern "C" fn(u32, f32, f32, u32) -> nhal_status,
+    pub trigger_resistance: unsafe extern "C" fn(u32, bool, f32, f32) -> nhal_status,
 }
+
+pub const NHAL_GAMEPAD_FEATURE_RUMBLE: u32 = 1 << 0;
+pub const NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE: u32 = 1 << 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

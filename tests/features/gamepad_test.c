@@ -1,7 +1,8 @@
 /*
  * input.gamepad: Plätze, Abfragen, Grenzen (ohne angeschlossenes Pad prüfbar).
  * Linux: Ist /dev/uinput beschreibbar, legt der Test ein virtuelles Gamepad an
- * und prüft Tasten, Sticks, Trigger, Steuerkreuz und das Abziehen über evdev.
+ * und prüft Tasten, Sticks, Trigger, Steuerkreuz und das Abziehen über evdev,
+ * dazu Rumble: ein Thread spielt den Treiber und beantwortet die Uploads.
  */
 #if defined(__linux__)
 #define _DEFAULT_SOURCE
@@ -13,6 +14,8 @@
 #if defined(__linux__)
 #include <fcntl.h>
 #include <linux/uinput.h>
+#include <poll.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #ifndef _WIN32
@@ -26,6 +29,75 @@ static void emit(int fd, int type, int code, int value) {
     ev.code = (unsigned short)code;
     ev.value = value;
     if (write(fd, &ev, sizeof ev) != (ssize_t)sizeof ev) fprintf(stderr, "gamepad_test: uinput-Schreiben fehlgeschlagen\n");
+}
+
+/* Treiberseite des virtuellen Pads: Effekte annehmen und Start/Stopp mitschreiben. */
+typedef struct ff_seen {
+    int fd;
+    volatile int done;
+    int uploads, plays, stops;
+    unsigned strong, weak, length;
+} ff_seen;
+
+static void* ff_driver(void* arg) {
+    ff_seen* f = (ff_seen*)arg;
+    while (!f->done) {
+        struct pollfd p = { f->fd, POLLIN, 0 };
+        if (poll(&p, 1, 10) <= 0) continue;
+        struct input_event ev;
+        while (read(f->fd, &ev, sizeof ev) == (ssize_t)sizeof ev) {
+            if (ev.type == EV_UINPUT && ev.code == UI_FF_UPLOAD) {
+                struct uinput_ff_upload up;
+                memset(&up, 0, sizeof up);
+                up.request_id = (unsigned)ev.value;
+                if (ioctl(f->fd, UI_BEGIN_FF_UPLOAD, &up) == 0) {
+                    f->strong = up.effect.u.rumble.strong_magnitude;
+                    f->weak = up.effect.u.rumble.weak_magnitude;
+                    f->length = up.effect.replay.length;
+                    ++f->uploads;
+                    up.retval = 0;
+                    ioctl(f->fd, UI_END_FF_UPLOAD, &up);
+                }
+            } else if (ev.type == EV_UINPUT && ev.code == UI_FF_ERASE) {
+                struct uinput_ff_erase er;
+                memset(&er, 0, sizeof er);
+                er.request_id = (unsigned)ev.value;
+                if (ioctl(f->fd, UI_BEGIN_FF_ERASE, &er) == 0) {
+                    er.retval = 0;
+                    ioctl(f->fd, UI_END_FF_ERASE, &er);
+                }
+            } else if (ev.type == EV_FF) {
+                if (ev.value) ++f->plays;
+                else ++f->stops;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void rumble_check(const nhal_input_gamepad_v1* G, int fd, int slot) {
+    if (!nhal_gamepad_has_feedback(G)) return;
+    const uint32_t f = G->features((uint32_t)slot);
+    if (!(f & NHAL_GAMEPAD_FEATURE_RUMBLE)) {
+        printf("gamepad_test: virtuelles Gamepad ohne schreibbares evdev – Rumble übersprungen\n");
+        return;
+    }
+    CHECK(!(f & NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE));
+    CHECK(G->trigger_resistance((uint32_t)slot, true, 0.2f, 0.5f).code == NHAL_ERR_UNSUPPORTED);
+    ff_seen seen;
+    memset(&seen, 0, sizeof seen);
+    seen.fd = fd;
+    pthread_t th;
+    if (pthread_create(&th, NULL, ff_driver, &seen) != 0) return;
+    CHECK_OK(G->rumble((uint32_t)slot, 1.0f, 0.25f, 300));
+    CHECK_OK(G->rumble((uint32_t)slot, 0.0f, 0.0f, 0)); /* anhalten */
+    for (int t = 0; t < 200 && (seen.plays < 1 || seen.stops < 1); ++t) usleep(5000);
+    seen.done = 1;
+    pthread_join(th, NULL);
+    CHECK(seen.uploads == 1 && seen.plays == 1 && seen.stops == 1);
+    CHECK(seen.strong == 65535u && seen.weak >= 16380u && seen.weak <= 16390u && seen.length == 300u);
+    printf("gamepad_test: Rumble über Force Feedback geprüft (stark %u, leicht %u, %u ms)\n", seen.strong, seen.weak,
+           seen.length);
 }
 
 static int find_virtual(const nhal_input_gamepad_v1* G, nhal_gamepad_state* out) {
@@ -49,8 +121,11 @@ static void virtual_pad(const nhal_input_gamepad_v1* G) {
     const int keys[] = { BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_SELECT, BTN_START };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i) ioctl(fd, UI_SET_KEYBIT, keys[i]);
     ioctl(fd, UI_SET_EVBIT, EV_ABS);
+    ioctl(fd, UI_SET_EVBIT, EV_FF);
+    ioctl(fd, UI_SET_FFBIT, FF_RUMBLE);
     struct uinput_user_dev d;
     memset(&d, 0, sizeof d);
+    d.ff_effects_max = 4;
     snprintf(d.name, sizeof d.name, "NHAL-Testpad");
     d.id.bustype = BUS_VIRTUAL;
     const int sticks[] = { ABS_X, ABS_Y, ABS_RX, ABS_RY };
@@ -95,6 +170,7 @@ static void virtual_pad(const nhal_input_gamepad_v1* G) {
         CHECK(s.axes[NHAL_GAMEPAD_LEFT_X] > 0.99f && s.axes[NHAL_GAMEPAD_LEFT_Y] < -0.99f);
         CHECK(s.axes[NHAL_GAMEPAD_LEFT_TRIGGER] > 0.99f && s.axes[NHAL_GAMEPAD_RIGHT_TRIGGER] == 0.0f);
         printf("gamepad_test: virtuelles Gamepad über evdev geprüft (Platz %d)\n", slot);
+        rumble_check(G, fd, slot);
     }
     ioctl(fd, UI_DEV_DESTROY);
     close(fd);
@@ -139,6 +215,20 @@ int main(void) {
     CHECK(!G->state(NHAL_GAMEPAD_MAX, &s));
     CHECK(!G->state(0, NULL));
     printf("gamepad_test: %u Gamepad(s) verbunden\n", seen);
+    CHECK(nhal_gamepad_has_feedback(G));
+    if (nhal_gamepad_has_feedback(G)) {
+        CHECK(G->features(NHAL_GAMEPAD_MAX) == 0);
+        CHECK(G->rumble(NHAL_GAMEPAD_MAX, 1.0f, 1.0f, 100).code == NHAL_ERR_INVALID_ARGUMENT);
+        CHECK(G->trigger_resistance(NHAL_GAMEPAD_MAX, false, 0.0f, 1.0f).code == NHAL_ERR_INVALID_ARGUMENT);
+        for (uint32_t i = 0; i < NHAL_GAMEPAD_MAX; ++i) {
+            if (G->state(i, &s) && !s.connected) {
+                CHECK(G->features(i) == 0);
+                CHECK(G->rumble(i, 0.5f, 0.5f, 100).code == NHAL_ERR_NOT_FOUND);
+                CHECK(G->trigger_resistance(i, true, 0.0f, 0.5f).code == NHAL_ERR_NOT_FOUND);
+                break;
+            }
+        }
+    }
 #if defined(__linux__)
     virtual_pad(G);
 #endif

@@ -2732,6 +2732,42 @@ impl Gamepads<'_> {
     pub fn connected_count(&self) -> u32 {
         unsafe { (self.table.connected_count)() }
     }
+    fn feedback(&self, what: &str) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_input_gamepad_v1, trigger_resistance) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing("input.gamepad", what));
+        }
+        Ok(())
+    }
+    /// Was das Gerät auf dem Platz kann; leer bei leerem Platz oder altem Backend.
+    pub fn features(&self, slot: u32) -> GamepadFeatures {
+        if self.feedback("features").is_err() {
+            return GamepadFeatures { rumble: false, trigger_resistance: false };
+        }
+        let f = unsafe { (self.table.features)(slot) };
+        GamepadFeatures {
+            rumble: f & sys::NHAL_GAMEPAD_FEATURE_RUMBLE != 0,
+            trigger_resistance: f & sys::NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE != 0,
+        }
+    }
+    /// Vibration: schwerer (low) und leichter Motor (high), je 0..1, für `duration_ms`.
+    /// Ein neuer Aufruf ersetzt den alten; 0 ms oder beide 0 hält an.
+    pub fn rumble(&self, slot: u32, low: f32, high: f32, duration_ms: u32) -> Result<(), Error> {
+        self.feedback("rumble")?;
+        check(unsafe { (self.table.rumble)(slot, low, high, duration_ms) })
+    }
+    /// Widerstand im Trigger ab Stellung `start` (0..1) mit `strength` (0..1; 0 = aus). Nur DualSense.
+    pub fn trigger_resistance(&self, slot: u32, right: bool, start: f32, strength: f32) -> Result<(), Error> {
+        self.feedback("trigger_resistance")?;
+        check(unsafe { (self.table.trigger_resistance)(slot, right, start, strength) })
+    }
+}
+
+/// Fähigkeiten eines Gamepads (input.gamepad, features).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GamepadFeatures {
+    pub rumble: bool,
+    pub trigger_resistance: bool,
 }
 
 /// Woran eine Aktion hängt.

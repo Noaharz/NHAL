@@ -193,8 +193,13 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Input mit ClipCursor, X11 Grab und Rücksprung, Wayland relative-pointer und
   pointer-constraints, Web Pointer Lock), `set_fullscreen`/`fullscreen`
   (randlos, Desktop-Auflösung), `raise`, `set_position` mit
-  `NHAL_WINDOW_CENTERED`; Rust und C# angebunden. Offen: Rumble am Gamepad,
-  Tastennamen für Belegungen.
+  `NHAL_WINDOW_CENTERED`; Rust und C# angebunden.
+- **SDL ersetzen, Gamepad (2026-12):** ✅ `input.gamepad` hinten angehängt:
+  `features`, `rumble` (zwei Motoren mit Dauer; macOS Core Haptics,
+  Windows XInput, Linux FF_RUMBLE, Web vibrationActuator) und
+  `trigger_resistance` (DualSense unter macOS, sonst UNSUPPORTED). Der
+  Linux-Test spielt über uinput selbst den Treiber und prüft Stärken und
+  Dauer. Rust und C# angebunden. Offen: Tastennamen für Belegungen.
 
 ## Offene Designfragen
 

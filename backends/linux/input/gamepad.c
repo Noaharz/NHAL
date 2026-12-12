@@ -8,6 +8,9 @@
  * Steuerkreuz als BTN_DPAD_* oder ABS_HAT0X/Y.
  * Neue Geräte sucht poll() höchstens einmal pro Sekunde; ein abgezogenes Gerät
  * meldet read() mit ENODEV. Ohne Leserechte (Gruppe "input") bleibt es unsichtbar.
+ * Rumble über Force Feedback (FF_RUMBLE): ein Effekt je Gerät, bei jedem
+ * Aufruf neu hochgeladen; dafür öffnet NHAL das Gerät zum Lesen und Schreiben
+ * (geht das nicht, nur lesend – dann ohne Rumble).
  */
 #define _GNU_SOURCE
 
@@ -34,6 +37,8 @@ typedef struct pad {
     struct input_absinfo abs[ABS_CNT];
     bool has_abs[ABS_CNT];
     bool hat_dpad; /* Steuerkreuz über ABS_HAT0 statt Tasten */
+    bool rumble;   /* FF_RUMBLE und schreibbar */
+    int effect;    /* hochgeladener Effekt, -1 = keiner */
     nhal_gamepad_state st;
 } pad;
 
@@ -50,6 +55,7 @@ static void close_pad(pad* p) {
     if (p->fd >= 0) close(p->fd);
     memset(p, 0, sizeof *p);
     p->fd = -1;
+    p->effect = -1;
 }
 
 static bool known(dev_t dev) {
@@ -67,7 +73,12 @@ static void try_open(const char* path) {
         if (g_pads[i].fd < 0) slot = &g_pads[i];
     }
     if (!slot) return;
-    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    bool writable = true;
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        writable = false;
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    }
     if (fd < 0) return; /* keine Rechte oder schon weg */
     unsigned long keys[BITS(KEY_CNT)], abs[BITS(ABS_CNT)];
     memset(keys, 0, sizeof keys);
@@ -86,6 +97,11 @@ static void try_open(const char* path) {
         if (TEST(abs, a) && ioctl(fd, EVIOCGABS(a), &slot->abs[a]) == 0) slot->has_abs[a] = true;
     }
     slot->hat_dpad = slot->has_abs[ABS_HAT0X];
+    unsigned long ff[BITS(FF_CNT)];
+    memset(ff, 0, sizeof ff);
+    ioctl(fd, EVIOCGBIT(EV_FF, sizeof ff), ff);
+    slot->rumble = writable && TEST(ff, FF_RUMBLE);
+    slot->effect = -1;
     slot->st.connected = true;
     slot->st.standard_mapping = TEST(keys, BTN_SOUTH) && TEST(keys, BTN_EAST) && TEST(abs, ABS_RX);
     if (ioctl(fd, EVIOCGNAME(sizeof slot->st.name - 1), slot->st.name) < 0) strcpy(slot->st.name, "Gamepad");
@@ -207,11 +223,65 @@ static uint32_t gp_connected(void) {
     return n;
 }
 
+static uint32_t gp_features(uint32_t slot) {
+    if (slot >= NHAL_GAMEPAD_MAX || g_pads[slot].fd < 0) return 0;
+    return g_pads[slot].rumble ? NHAL_GAMEPAD_FEATURE_RUMBLE : 0u;
+}
+
+static float clamp01(float v) { return v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f; }
+
+static nhal_status slot_check(uint32_t slot) {
+    if (slot >= NHAL_GAMEPAD_MAX) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Platz außerhalb von NHAL_GAMEPAD_MAX");
+    if (g_pads[slot].fd < 0) return nhal_status_error(NHAL_ERR_NOT_FOUND, "Kein Gamepad auf diesem Platz");
+    return nhal_status_ok();
+}
+
+static bool ff_play(pad* p, int value) {
+    struct input_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = EV_FF;
+    ev.code = (uint16_t)p->effect;
+    ev.value = value;
+    return write(p->fd, &ev, sizeof ev) == (ssize_t)sizeof ev;
+}
+
+static nhal_status gp_rumble(uint32_t slot, float low, float high, uint32_t ms) {
+    const nhal_status st = slot_check(slot);
+    if (st.code) return st;
+    pad* p = &g_pads[slot];
+    if (!p->rumble) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Gamepad ohne FF_RUMBLE oder ohne Schreibrechte");
+    low = clamp01(low);
+    high = clamp01(high);
+    if (!ms || (low <= 0.0f && high <= 0.0f)) {
+        if (p->effect >= 0) ff_play(p, 0);
+        return nhal_status_ok();
+    }
+    struct ff_effect e;
+    memset(&e, 0, sizeof e);
+    e.type = FF_RUMBLE;
+    e.id = (int16_t)p->effect; /* -1 = neu, sonst ersetzen */
+    e.u.rumble.strong_magnitude = (uint16_t)(low * 65535.0f);
+    e.u.rumble.weak_magnitude = (uint16_t)(high * 65535.0f);
+    e.replay.length = (uint16_t)(ms > 65535u ? 65535u : ms);
+    if (ioctl(p->fd, EVIOCSFF, &e) < 0) return nhal_status_error(NHAL_ERR_IO, "Effekt ließ sich nicht hochladen");
+    p->effect = e.id;
+    if (!ff_play(p, 1)) return nhal_status_error(NHAL_ERR_IO, "Effekt ließ sich nicht starten");
+    return nhal_status_ok();
+}
+
+static nhal_status gp_trigger_resistance(uint32_t slot, bool right, float start, float strength) {
+    (void)right, (void)start, (void)strength;
+    const nhal_status st = slot_check(slot);
+    if (st.code) return st;
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Trigger-Widerstand gibt es über evdev nicht");
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     (void)allocator;
     for (uint32_t i = 0; i < NHAL_GAMEPAD_MAX; ++i) {
         memset(&g_pads[i], 0, sizeof g_pads[i]);
         g_pads[i].fd = -1;
+        g_pads[i].effect = -1;
     }
     g_last_scan = 0.0;
     return nhal_status_ok();
@@ -223,6 +293,8 @@ static void feature_shutdown(void) {
     }
 }
 
-static const nhal_input_gamepad_v1 table = { sizeof(nhal_input_gamepad_v1), gp_poll, gp_state, gp_connected };
+static const nhal_input_gamepad_v1 table = {
+    sizeof(nhal_input_gamepad_v1), gp_poll, gp_state, gp_connected, gp_features, gp_rumble, gp_trigger_resistance,
+};
 
 const nhal_feature_impl nhal_impl_input_gamepad = { 1u, feature_init, feature_shutdown, &table };

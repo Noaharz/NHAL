@@ -3,10 +3,12 @@
  *
  * Platz = Index des Browsers (bleibt gleich, solange das Gerät verbunden ist).
  * Belegung "standard" der Gamepad API: Tasten 0–16, Achsen 0–3.
+ * Rumble über vibrationActuator.playEffect("dual-rumble"), wo es das gibt.
  */
 #include "nhal/features/input/gamepad.h"
 #include "nhal/nhal_backend.h"
 
+#include <emscripten.h>
 #include <emscripten/html5.h>
 #include <string.h>
 
@@ -60,6 +62,54 @@ static uint32_t gp_connected_count(void) {
     return n;
 }
 
+/* 1 = Gerät mit "dual-rumble", 0 = ohne, -1 = kein Gerät */
+EM_JS(int, gp_js_can_rumble, (int i), {
+    if (typeof navigator === "undefined" || !navigator.getGamepads) return -1;
+    const g = navigator.getGamepads()[i];
+    if (!g) return -1;
+    const a = g.vibrationActuator;
+    if (!a || !a.playEffect) return 0;
+    return !a.effects || a.effects.includes("dual-rumble") ? 1 : 0;
+})
+
+EM_JS(void, gp_js_rumble, (int i, float low, float high, int ms), {
+    const g = navigator.getGamepads()[i];
+    const a = g && g.vibrationActuator;
+    if (!a) return;
+    const quiet = (r) => { if (r && r.catch) r.catch(() => {}); };
+    if (ms <= 0 || (low <= 0 && high <= 0)) {
+        if (a.reset) quiet(a.reset());
+        return;
+    }
+    quiet(a.playEffect("dual-rumble", { duration: ms, strongMagnitude: low, weakMagnitude: high }));
+})
+
+static uint32_t gp_features(uint32_t slot) {
+    if (slot >= NHAL_GAMEPAD_MAX || !g_state[slot].connected) return 0;
+    return gp_js_can_rumble((int)slot) == 1 ? NHAL_GAMEPAD_FEATURE_RUMBLE : 0u;
+}
+
+static nhal_status slot_check(uint32_t slot) {
+    if (slot >= NHAL_GAMEPAD_MAX) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Platz außerhalb von NHAL_GAMEPAD_MAX");
+    if (!g_state[slot].connected) return nhal_status_error(NHAL_ERR_NOT_FOUND, "Kein Gamepad auf diesem Platz");
+    return nhal_status_ok();
+}
+
+static nhal_status gp_rumble(uint32_t slot, float low, float high, uint32_t ms) {
+    const nhal_status st = slot_check(slot);
+    if (st.code) return st;
+    if (gp_js_can_rumble((int)slot) != 1) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Browser oder Gamepad ohne dual-rumble");
+    gp_js_rumble((int)slot, clampf(low, 0.f, 1.f), clampf(high, 0.f, 1.f), ms > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)ms);
+    return nhal_status_ok();
+}
+
+static nhal_status gp_trigger_resistance(uint32_t slot, bool right, float start, float strength) {
+    (void)right, (void)start, (void)strength;
+    const nhal_status st = slot_check(slot);
+    if (st.code) return st;
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Die Gamepad API kennt keinen Trigger-Widerstand");
+}
+
 static nhal_status feature_init(const nhal_allocator* allocator) {
     (void)allocator;
     memset(g_state, 0, sizeof g_state);
@@ -69,7 +119,7 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 static void feature_shutdown(void) { memset(g_state, 0, sizeof g_state); }
 
 static const nhal_input_gamepad_v1 table = {
-    sizeof(nhal_input_gamepad_v1), gp_poll, gp_state, gp_connected_count,
+    sizeof(nhal_input_gamepad_v1), gp_poll, gp_state, gp_connected_count, gp_features, gp_rumble, gp_trigger_resistance,
 };
 
 const nhal_feature_impl nhal_impl_input_gamepad = { 1u, feature_init, feature_shutdown, &table };

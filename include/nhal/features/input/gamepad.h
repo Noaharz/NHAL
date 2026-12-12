@@ -14,18 +14,39 @@
  *     belegt und können abweichen.
  *   - poll() und state() gehören in denselben Thread.
  *
+ * Rückmeldung (neu, hinten angehängt; siehe nhal_gamepad_has_feedback):
+ *   - features(slot) sagt mit NHAL_GAMEPAD_FEATURE_*, was das Gerät kann;
+ *     0 bei leerem oder ungültigem Platz.
+ *   - rumble(slot, low, high, ms): Vibration mit dem schweren (low, tiefe
+ *     Frequenz) und dem leichten Motor (high), je 0..1, für ms
+ *     Millisekunden. Ein neuer Aufruf ersetzt den alten; ms = 0 oder beide
+ *     Stärken 0 hält an. Gibt es keine Motoren: NHAL_ERR_UNSUPPORTED.
+ *   - trigger_resistance(slot, right, start, strength): Widerstand im
+ *     Trigger ab Stellung start (0..1) mit strength (0..1); strength 0 = aus.
+ *     Nur Trigger mit Motor (DualSense); sonst NHAL_ERR_UNSUPPORTED.
+ *   - Leerer Platz: NHAL_ERR_NOT_FOUND, Platz ≥ NHAL_GAMEPAD_MAX:
+ *     NHAL_ERR_INVALID_ARGUMENT.
+ *
  * Plattformabhängig:
  *   - macOS: GameController-Framework. Neue Geräte meldet das System über
  *     die Main-Runloop. poll() im Hauptthread verarbeitet anstehende
  *     Meldungen selbst, damit es auch ohne Cocoa-App geht. Eingaben kommen
  *     auch an, wenn die App nicht im Vordergrund ist.
+ *     Rumble über Core Haptics, Trigger-Widerstand für DualSense (ab macOS
+ *     11.3).
+ *   - Windows: XInput; Rumble ja, Trigger-Widerstand nein.
+ *   - Linux: Rumble über Force Feedback (FF_RUMBLE) des Kernels; dafür
+ *     braucht NHAL Schreibrechte auf das Gerät. Trigger-Widerstand nein.
  *   - Web: Gamepad API. Browser melden ein Gamepad erst nach dem ersten
- *     Tastendruck darauf.
+ *     Tastendruck darauf. Rumble über vibrationActuator ("dual-rumble"),
+ *     wo der Browser es kann; Trigger-Widerstand nein.
  */
 #ifndef NHAL_FEATURES_INPUT_GAMEPAD_H
 #define NHAL_FEATURES_INPUT_GAMEPAD_H
 
 #include "nhal/nhal_core.h"
+
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,6 +82,11 @@ typedef enum nhal_gamepad_axis {
     NHAL_GAMEPAD_AXIS_COUNT = 6
 } nhal_gamepad_axis;
 
+enum {
+    NHAL_GAMEPAD_FEATURE_RUMBLE = 1u << 0,             /* rumble() */
+    NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE = 1u << 1  /* trigger_resistance() */
+};
+
 typedef struct nhal_gamepad_state {
     bool connected;
     bool standard_mapping;
@@ -75,7 +101,16 @@ typedef struct nhal_input_gamepad_v1 {
     /* false bei ungültigem Platz; sonst gefüllt (auch wenn nicht verbunden). */
     bool (*state)(uint32_t slot, nhal_gamepad_state* out);
     uint32_t (*connected_count)(void);
+    /* ── neu, hinten angehängt (nhal_gamepad_has_feedback) ── */
+    uint32_t (*features)(uint32_t slot);
+    nhal_status (*rumble)(uint32_t slot, float low, float high, uint32_t duration_ms);
+    nhal_status (*trigger_resistance)(uint32_t slot, bool right, float start, float strength);
 } nhal_input_gamepad_v1;
+
+static inline bool nhal_gamepad_has_feedback(const nhal_input_gamepad_v1* g) {
+    return g && g->struct_size >= offsetof(nhal_input_gamepad_v1, trigger_resistance) + sizeof g->trigger_resistance &&
+           g->trigger_resistance;
+}
 
 static inline const nhal_input_gamepad_v1* nhal_get_input_gamepad_v1(const nhal_context* ctx) {
     return (const nhal_input_gamepad_v1*)nhal_get(ctx, NHAL_FEATURE_INPUT_GAMEPAD, 1u);

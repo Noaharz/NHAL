@@ -570,6 +570,9 @@ public unsafe struct InputGamepadV1
     public delegate* unmanaged[Cdecl]<void> Poll;
     public delegate* unmanaged[Cdecl]<uint, GamepadStateRaw*, byte> State;
     public delegate* unmanaged[Cdecl]<uint> ConnectedCount;
+    public delegate* unmanaged[Cdecl]<uint, uint> Features;
+    public delegate* unmanaged[Cdecl]<uint, float, float, uint, Status> Rumble;
+    public delegate* unmanaged[Cdecl]<uint, byte, float, float, Status> TriggerResistance;
 }
 
 [StructLayout(LayoutKind.Sequential)]
