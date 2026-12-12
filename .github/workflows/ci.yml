@@ -139,7 +139,7 @@ jobs:
         run: |
           sudo modprobe uinput || true
           if [ ! -e /dev/uinput ]; then echo "kein /dev/uinput – übersprungen"; exit 0; fi
-          cmake -S . -B build/pad -DNHAL_WERROR=ON -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build/pad -DCMAKE_BUILD_TYPE=Release # Warnungen prüft der linux-Job
           cmake --build build/pad -j4 --target gamepad
           sudo ./build/pad/tests/gamepad | tee pad.log
           grep -q "virtuelles Gamepad über evdev geprüft" pad.log

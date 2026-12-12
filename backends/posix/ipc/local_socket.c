@@ -83,7 +83,7 @@ static nhal_ipc_socket* wrap(int fd, bool server, const char* path) {
     s->fd = fd;
     s->lock = -1;
     s->server = server;
-    if (path) strncpy(s->path, path, sizeof s->path - 1);
+    if (path) snprintf(s->path, sizeof s->path, "%s", path);
     return s;
 }
 

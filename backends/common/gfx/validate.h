@@ -12,6 +12,7 @@
 #include "nhal/nhal_backend.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #define NHAL_GFX_UNIFORM_ALIGN 256u
@@ -877,8 +878,7 @@ static inline void nhal_gfx_error_push(nhal_gfx_error_ring* r, const char* msg) 
         idx = (r->head + r->count) % NHAL_GFX_ERROR_RING;
         ++r->count;
     }
-    strncpy(r->text[idx], msg ? msg : "?", NHAL_GFX_ERROR_LEN - 1u);
-    r->text[idx][NHAL_GFX_ERROR_LEN - 1u] = '\0';
+    snprintf(r->text[idx], NHAL_GFX_ERROR_LEN, "%s", msg ? msg : "?"); /* kürzt, immer mit Abschluss */
 }
 
 static inline bool nhal_gfx_error_take(nhal_gfx_error_ring* r, char* buf, size_t cap) {
