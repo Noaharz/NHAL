@@ -44,6 +44,7 @@ typedef struct x_window {
     uint32_t width, height;
     bool focused, text_input, cursor_hidden;
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / aktiv; Vollbild gewünscht */
+    bool no_activate;                  /* NHAL_WINDOW_NO_ACTIVATE */
     float mx, my;
     uint32_t buttons;
     uint32_t last_button, clicks;
@@ -266,6 +267,12 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
     if (X.xim) {
         w->xic = XCreateIC(X.xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, w->xid,
                            XNFocusWindow, w->xid, (char*)NULL);
+    }
+    w->no_activate = (flags & NHAL_WINDOW_NO_ACTIVATE) != 0;
+    if (w->no_activate) { /* EWMH: Nutzerzeit 0 = beim Abbilden keinen Fokus geben */
+        const long zero = 0;
+        XChangeProperty(X.dpy, w->xid, XInternAtom(X.dpy, "_NET_WM_USER_TIME", False), XA_CARDINAL, 32,
+                        PropModeReplace, (const unsigned char*)&zero, 1);
     }
     if (!(flags & NHAL_WINDOW_HIDDEN)) XMapWindow(X.dpy, w->xid);
     XFlush(X.dpy);
@@ -742,7 +749,8 @@ static nhal_status win_raise(uint32_t id) {
     x_window* w = find(id);
     if (!w) return no_window();
     XMapRaised(X.dpy, w->xid);
-    wm_message(w, "_NET_ACTIVE_WINDOW", 1, CurrentTime, 0);
+    if (!w->no_activate) wm_message(w, "_NET_ACTIVE_WINDOW", 1, CurrentTime, 0);
+    XFlush(X.dpy);
     return nhal_status_ok();
 }
 

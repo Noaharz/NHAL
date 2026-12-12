@@ -50,6 +50,7 @@ typedef struct w_window {
     bool focused, text_input, cursor_hidden, tracking, resizable;
     bool relative, locked;     /* Zeiger fangen: gewünscht, gerade aktiv */
     bool fullscreen;
+    bool no_activate; /* NHAL_WINDOW_NO_ACTIVATE */
     WINDOWPLACEMENT before_fs; /* Lage vor dem Vollbild */
     LONG_PTR style_before_fs;
     float mx, my;
@@ -667,9 +668,10 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
     SetWindowPos(w->hwnd, NULL, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     w->pwidth = w->pheight = 0;
     update_size(w, false);
+    w->no_activate = (flags & NHAL_WINDOW_NO_ACTIVATE) != 0;
     if (!(flags & NHAL_WINDOW_HIDDEN)) {
-        ShowWindow(w->hwnd, SW_SHOW);
-        SetForegroundWindow(w->hwnd);
+        ShowWindow(w->hwnd, w->no_activate ? SW_SHOWNOACTIVATE : SW_SHOW);
+        if (!w->no_activate) SetForegroundWindow(w->hwnd);
     }
     *out = id;
     return nhal_status_ok();
@@ -687,7 +689,7 @@ static void win_destroy(uint32_t id) {
 static nhal_status win_show(uint32_t id, bool visible) {
     w_window* w = find(id);
     if (!w) return no_window();
-    ShowWindow(w->hwnd, visible ? SW_SHOW : SW_HIDE);
+    ShowWindow(w->hwnd, !visible ? SW_HIDE : w->no_activate ? SW_SHOWNOACTIVATE : SW_SHOW);
     return nhal_status_ok();
 }
 
@@ -797,7 +799,8 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
         w->fullscreen = true;
         SetWindowLongPtrW(w->hwnd, GWL_STYLE, (w->style_before_fs & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
         const RECT r = mi.rcMonitor;
-        SetWindowPos(w->hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        SetWindowPos(w->hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED | (w->no_activate ? SWP_NOACTIVATE : 0u));
     } else {
         w->fullscreen = false;
         SetWindowLongPtrW(w->hwnd, GWL_STYLE, w->style_before_fs);
@@ -807,9 +810,17 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
     return nhal_status_ok();
 }
 
+/* raise() für NHAL_WINDOW_NO_ACTIVATE: nach vorn, ohne Fokus. */
+static nhal_status raise_quiet(w_window* w) {
+    if (IsIconic(w->hwnd) || !IsWindowVisible(w->hwnd)) ShowWindow(w->hwnd, SW_SHOWNOACTIVATE);
+    SetWindowPos(w->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return nhal_status_ok();
+}
+
 static nhal_status win_raise(uint32_t id) {
     w_window* w = find(id);
     if (!w) return no_window();
+    if (w->no_activate) return raise_quiet(w);
     if (IsIconic(w->hwnd)) ShowWindow(w->hwnd, SW_RESTORE);
     else if (!IsWindowVisible(w->hwnd)) ShowWindow(w->hwnd, SW_SHOW);
     BringWindowToTop(w->hwnd);

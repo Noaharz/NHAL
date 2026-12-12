@@ -1817,7 +1817,7 @@ public enum Key
     KpEqual = 114,}
 
 [Flags] public enum Mods : uint { None = 0, Shift = 1, Ctrl = 2, Alt = 4, Super = 8, CapsLock = 16 }
-[Flags] public enum WindowFlags : uint { None = 0, Resizable = 1, Hidden = 2, Borderless = 4, HighDpi = 8 }
+[Flags] public enum WindowFlags : uint { None = 0, Resizable = 1, Hidden = 2, Borderless = 4, HighDpi = 8, NoActivate = 16 }
 public enum MouseButton { Left = 0, Right, Middle, X1, X2 }
 public enum PointerPhase { Down = 0, Move, Up, Cancel }
 public enum EventType

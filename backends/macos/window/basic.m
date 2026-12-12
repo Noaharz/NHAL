@@ -34,6 +34,10 @@ typedef struct mac_window {
     bool relative;      /* Zeiger gefangen (gewünscht) */
     bool locked;        /* gerade wirklich gefangen (nur mit Fokus) */
     float lock_x, lock_y; /* gemeldete Position, solange gefangen */
+    bool no_activate;     /* NHAL_WINDOW_NO_ACTIVATE */
+    bool fullscreen;      /* randlos über den ganzen Bildschirm */
+    NSRect before_fs;     /* Rahmen vor dem Vollbild */
+    NSWindowStyleMask style_before_fs;
 } mac_window;
 
 static mac_window g_win[MAX_WINDOWS];
@@ -456,6 +460,25 @@ static NSString* plain(id s) { return [s isKindOfClass:[NSAttributedString class
 
 /* ── Fenster- und App-Delegate ─────────────────────────────────────────── */
 
+/* Randlose Fenster (NHAL_WINDOW_BORDERLESS, Vollbild) brauchen das, um Tastatur-Fokus zu bekommen. */
+@interface NHALWindow : NSWindow
+@end
+
+@implementation NHALWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
+/* Dock und Menüleiste ausblenden, solange ein Vollbild-Fenster den Fokus hat. */
+static void fullscreen_chrome(bool hide) {
+    const NSApplicationPresentationOptions o = NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar;
+    @try {
+        NSApp.presentationOptions = hide ? (NSApp.presentationOptions | o) : (NSApp.presentationOptions & ~o);
+    } @catch (NSException* e) {
+        (void)e; /* ungültige Kombination mit Optionen der App: dann eben sichtbar */
+    }
+}
+
 @interface NHALWindowDelegate : NSObject <NSWindowDelegate>
 @property(nonatomic) uint32_t wid;
 @end
@@ -480,12 +503,14 @@ static NSString* plain(id s) { return [s isKindOfClass:[NSAttributedString class
     (void)n;
     mac_window* w = find(self.wid);
     if (w && w->relative) lock_pointer(w, true);
+    if (w && w->fullscreen) fullscreen_chrome(true);
     [self simple:NHAL_EVENT_WINDOW_FOCUS];
 }
 - (void)windowDidResignKey:(NSNotification*)n {
     (void)n;
     mac_window* w = find(self.wid);
     if (w && w->locked) lock_pointer(w, false);
+    if (w && w->fullscreen) fullscreen_chrome(false);
     [self simple:NHAL_EVENT_WINDOW_BLUR];
 }
 @end
@@ -513,10 +538,15 @@ static void activate_app(void) {
     }
 }
 
-static void ensure_app(void) {
+/* background: nur Fenster mit NHAL_WINDOW_NO_ACTIVATE – dann ohne Dock-Symbol (Accessory).
+ * Ein normales Fenster macht die App wieder regulär. */
+static void ensure_app(bool background) {
     [NSApplication sharedApplication];
-    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    const NSApplicationActivationPolicy want =
+        background ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited ||
+        (!background && NSApp.activationPolicy == NSApplicationActivationPolicyAccessory))
+        [NSApp setActivationPolicy:want];
     if (!NSApp.mainMenu) {
         NSMenu* bar = [NSMenu new];
         NSMenuItem* appItem = [NSMenuItem new];
@@ -544,6 +574,16 @@ static nhal_status not_main(void) {
 
 static nhal_status no_window(void) { return nhal_status_error(NHAL_ERR_NOT_FOUND, "Unbekanntes Fenster"); }
 
+/* Nach vorn; mit NHAL_WINDOW_NO_ACTIVATE ohne der aktiven App den Fokus zu nehmen. */
+static void bring_front(mac_window* w) {
+    if (w->no_activate) {
+        [w->window orderFrontRegardless];
+    } else {
+        [w->window makeKeyAndOrderFront:nil];
+        activate_app();
+    }
+}
+
 static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
     if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_id ist NULL");
     *out = 0;
@@ -554,8 +594,8 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
     }
     if (!w) return nhal_status_error(NHAL_ERR_BUSY, "Zu viele Fenster (höchstens 16)");
     @autoreleasepool {
-        ensure_app();
         const uint32_t flags = d ? d->flags : 0;
+        ensure_app((flags & NHAL_WINDOW_NO_ACTIVATE) != 0);
         const CGFloat width = d && d->width ? d->width : 1280;
         const CGFloat height = d && d->height ? d->height : 720;
         NSWindowStyleMask style = NSWindowStyleMaskBorderless;
@@ -563,7 +603,7 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
             style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
             if (flags & NHAL_WINDOW_RESIZABLE) style |= NSWindowStyleMaskResizable;
         }
-        NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+        NSWindow* window = [[NHALWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                                        styleMask:style
                                                          backing:NSBackingStoreBuffered
                                                            defer:NO];
@@ -590,10 +630,9 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
         w->high_dpi = (flags & NHAL_WINDOW_HIGH_DPI) != 0;
         w->buttons = 0;
         w->cursor_hidden = false;
-        if (!(flags & NHAL_WINDOW_HIDDEN)) {
-            [window makeKeyAndOrderFront:nil];
-            activate_app();
-        }
+        w->no_activate = (flags & NHAL_WINDOW_NO_ACTIVATE) != 0;
+        w->fullscreen = false;
+        if (!(flags & NHAL_WINDOW_HIDDEN)) bring_front(w);
     }
     *out = w->id;
     return nhal_status_ok();
@@ -605,6 +644,7 @@ static void win_destroy(uint32_t id) {
     @autoreleasepool {
         if (w->locked) lock_pointer(w, false);
         if (w->cursor_hidden) [NSCursor unhide];
+        if (w->fullscreen && w->window.isKeyWindow) fullscreen_chrome(false);
         [w->window orderOut:nil];
         w->window.delegate = nil;
         [w->window close];
@@ -620,8 +660,7 @@ static nhal_status win_show(uint32_t id, bool visible) {
     mac_window* w = find(id);
     if (!w) return no_window();
     if (visible) {
-        [w->window makeKeyAndOrderFront:nil];
-        activate_app();
+        bring_front(w);
     } else {
         [w->window orderOut:nil];
     }
@@ -738,16 +777,37 @@ static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
 static bool win_is_fullscreen(uint32_t id) {
     if (!NSThread.isMainThread) return false;
     mac_window* w = find(id);
-    return w && (w->window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    return w && w->fullscreen;
 }
 
-/* Vollbild über die Spaces des Systems (wie der grüne Knopf); läuft animiert, RESIZE folgt. */
+/* Randlos über den ganzen Bildschirm, sofort und ohne eigenen Space (der grüne Knopf
+ * nutzt Spaces: animiert, verzögert, eigener Desktop). Dock und Menüleiste blendet
+ * NHAL aus, solange das Fenster den Fokus hat. RESIZE folgt. */
 static nhal_status win_fullscreen(uint32_t id, bool enabled) {
     if (!NSThread.isMainThread) return not_main();
     mac_window* w = find(id);
     if (!w) return no_window();
-    w->window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
-    if (enabled != win_is_fullscreen(id)) [w->window toggleFullScreen:nil];
+    if (enabled == w->fullscreen) return nhal_status_ok();
+    @autoreleasepool {
+        NSWindow* win = w->window;
+        if (win.styleMask & NSWindowStyleMaskFullScreen) [win toggleFullScreen:nil]; /* Spaces-Vollbild des Nutzers */
+        if (enabled) {
+            NSScreen* screen = win.screen ? win.screen : NSScreen.mainScreen;
+            if (!screen) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Kein Bildschirm");
+            w->before_fs = win.frame;
+            w->style_before_fs = win.styleMask;
+            w->fullscreen = true;
+            win.styleMask = NSWindowStyleMaskBorderless;
+            [win setFrame:screen.frame display:YES];
+            if (win.isKeyWindow) fullscreen_chrome(true);
+        } else {
+            w->fullscreen = false;
+            if (win.isKeyWindow) fullscreen_chrome(false);
+            win.styleMask = w->style_before_fs;
+            [win setFrame:w->before_fs display:YES];
+        }
+        [win makeFirstResponder:w->view];
+    }
     return nhal_status_ok();
 }
 
@@ -756,8 +816,7 @@ static nhal_status win_raise(uint32_t id) {
     mac_window* w = find(id);
     if (!w) return no_window();
     if (w->window.isMiniaturized) [w->window deminiaturize:nil];
-    [w->window makeKeyAndOrderFront:nil];
-    activate_app();
+    bring_front(w);
     return nhal_status_ok();
 }
 

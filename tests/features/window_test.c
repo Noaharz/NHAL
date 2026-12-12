@@ -382,6 +382,30 @@ static void test_control(void) {
     if (mid.code == NHAL_OK) CHECK(W->set_position(g_win, NHAL_WINDOW_CENTERED, 7).code == NHAL_ERR_INVALID_ARGUMENT);
     printf("window_test: Zeiger fangen %s, Lage %s\n", on.code ? "nicht verfügbar" : "an und aus",
            pos.code ? "vom System bestimmt" : "gesetzt und zentriert");
+#if defined(__APPLE__) || defined(_WIN32)
+    /* Vollbild wirkt hier sofort (macOS ohne Spaces) und kehrt zum alten Rahmen zurück. */
+    nhal_window_size fs;
+    CHECK_OK(W->set_fullscreen(g_win, true));
+    CHECK(W->fullscreen(g_win));
+    CHECK_OK(W->size(g_win, &fs));
+    CHECK(fs.width > 320 && fs.height > 200);
+    const uint32_t fw = fs.width, fh = fs.height;
+    CHECK_OK(W->set_fullscreen(g_win, true)); /* doppelt: nichts passiert */
+    CHECK_OK(W->set_fullscreen(g_win, false));
+    CHECK(!W->fullscreen(g_win));
+    CHECK_OK(W->size(g_win, &fs));
+    CHECK(fs.width == 320 && fs.height == 200);
+    printf("window_test: Vollbild %u×%u und zurück auf %u×%u\n", fw, fh, fs.width, fs.height);
+#endif
+    /* Fenster, das keinen Fokus nimmt: anlegen, zeigen, nach vorn, weg. */
+    uint32_t quiet = 0;
+    const nhal_window_desc qd = { "NHAL-Hintergrund", 160, 100, NHAL_WINDOW_NO_ACTIVATE | NHAL_WINDOW_BORDERLESS, NULL };
+    CHECK_OK(W->create(&qd, &quiet));
+    if (quiet) {
+        CHECK_OK(W->show(quiet, true));
+        CHECK_OK(W->raise(quiet));
+        W->destroy(quiet);
+    }
 }
 
 static void step_setup(void) {

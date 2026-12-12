@@ -199,7 +199,13 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Windows XInput, Linux FF_RUMBLE, Web vibrationActuator) und
   `trigger_resistance` (DualSense unter macOS, sonst UNSUPPORTED). Der
   Linux-Test spielt über uinput selbst den Treiber und prüft Stärken und
-  Dauer. Rust und C# angebunden. Offen: Tastennamen für Belegungen.
+  Dauer (in der CI auf dem Runner mit echtem /dev/uinput). Rust und C#
+  angebunden.
+- **SDL ersetzen, Fenster im Hintergrund (2026-12):** ✅
+  `NHAL_WINDOW_NO_ACTIVATE` (Anlegen, show, raise ohne Fokusraub; macOS ohne
+  Dock-Symbol, X11 über _NET_WM_USER_TIME). macOS-Vollbild jetzt sofort und
+  ohne eigenen Space wie unter Windows; randlose Fenster bekommen unter macOS
+  den Tastatur-Fokus (eigene NSWindow-Unterklasse).
 
 ## Offene Designfragen
 

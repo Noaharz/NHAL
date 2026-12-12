@@ -25,11 +25,21 @@
  *                       Fenster den Fokus, lässt NHAL den Zeiger los und
  *                       fängt ihn bei Rückkehr wieder.
  *   set_fullscreen      randloses Vollbild auf dem Bildschirm des Fensters
- *                       (Desktop-Auflösung, kein Moduswechsel); RESIZE folgt.
+ *                       (Desktop-Auflösung, kein Moduswechsel, macOS ohne
+ *                       eigenen Space); RESIZE folgt. Aus: alter Rahmen.
  *   fullscreen          aktueller Zustand.
  *   raise               nach vorn holen, aus dem Dock bzw. der Taskleiste
  *                       wiederherstellen und Fokus anfordern (das System darf
- *                       den Fokus verweigern).
+ *                       den Fokus verweigern). Mit NHAL_WINDOW_NO_ACTIVATE
+ *                       nur nach vorn, ohne Fokus.
+ *
+ * NHAL_WINDOW_NO_ACTIVATE (beim Anlegen): Anlegen, show und raise nehmen
+ * der aktiven App den Fokus nicht – für Testläufe und Werkzeuge im
+ * Hintergrund. Ein Klick ins Fenster gibt ihm wie üblich den Fokus. macOS:
+ * Solange nur solche Fenster existieren, hat die App kein Dock-Symbol und
+ * keine Menüleiste; das erste normale Fenster ändert das. X11: über
+ * _NET_WM_USER_TIME = 0. Wayland und Web: Fenster nehmen ohnehin keinen
+ * Fokus; das Flag ändert nichts.
  *   set_position        linke obere Ecke in Punkten, Ursprung oben links auf
  *                       dem Hauptbildschirm; NHAL_WINDOW_CENTERED für beide
  *                       Werte zentriert auf dem Bildschirm des Fensters.
@@ -93,7 +103,8 @@ enum {
     NHAL_WINDOW_RESIZABLE = 1u << 0,
     NHAL_WINDOW_HIDDEN = 1u << 1,     /* erst mit show() sichtbar */
     NHAL_WINDOW_BORDERLESS = 1u << 2,
-    NHAL_WINDOW_HIGH_DPI = 1u << 3    /* volle Pixeldichte (sonst scale 1) */
+    NHAL_WINDOW_HIGH_DPI = 1u << 3,   /* volle Pixeldichte (sonst scale 1) */
+    NHAL_WINDOW_NO_ACTIVATE = 1u << 4 /* nimmt beim Zeigen keinen Fokus (siehe oben) */
 };
 
 typedef struct nhal_window_desc {

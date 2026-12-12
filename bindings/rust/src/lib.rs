@@ -2066,6 +2066,8 @@ pub mod window_flags {
     pub const HIDDEN: u32 = 1 << 1;
     pub const BORDERLESS: u32 = 1 << 2;
     pub const HIGH_DPI: u32 = 1 << 3;
+    /// Nimmt beim Anlegen, show und raise keinen Fokus (Testläufe, Werkzeuge im Hintergrund).
+    pub const NO_ACTIVATE: u32 = 1 << 4;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
