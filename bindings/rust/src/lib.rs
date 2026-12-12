@@ -667,6 +667,60 @@ impl<'a> Tls<'a> {
         check(unsafe { (self.table.connect)(h.as_ptr(), port, &o, &mut raw) })?;
         Ok(TlsStream { table: self.table, raw })
     }
+    /// Gibt es den Server-Teil (listen/accept) in diesem Backend?
+    pub fn has_server(&self) -> bool {
+        let end = std::mem::offset_of!(sys::nhal_net_tls_v1, listener_close) + std::mem::size_of::<usize>();
+        self.table.struct_size as usize >= end
+    }
+    /// TLS-Server: Zertifikat und unverschlüsselter Schlüssel als PEM-Dateien.
+    /// Port 0 = vom System gewählt (`TlsListener::address` verrät ihn); `backlog` 0 = Systemstandard.
+    pub fn listen(&self, bind: &Address, backlog: u32, cert_file: &str, key_file: &str) -> Result<TlsListener<'a>, Error> {
+        if !self.has_server() {
+            return Err(missing("net.tls", "listen"));
+        }
+        let (c, k) = (c_path(cert_file)?, c_path(key_file)?);
+        let o = sys::nhal_tls_server_options {
+            struct_size: std::mem::size_of::<sys::nhal_tls_server_options>() as u32,
+            cert_file: c.as_ptr(),
+            key_file: k.as_ptr(),
+        };
+        let raw_bind = bind.to_raw();
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.listen)(&raw_bind, backlog, &o, &mut raw) })?;
+        Ok(TlsListener { table: self.table, raw })
+    }
+}
+
+/// Lauschender TLS-Server; `Drop` schließt ihn (angenommene Verbindungen bleiben offen).
+pub struct TlsListener<'a> {
+    table: &'a sys::nhal_net_tls_v1,
+    raw: *mut sys::nhal_tls_listener,
+}
+
+impl<'a> TlsListener<'a> {
+    /// Wartende Verbindung annehmen; `Busy` = niemand wartet. Der Handshake läuft danach
+    /// wie beim Client weiter (`TlsStream::state` / `wait`).
+    pub fn accept(&mut self) -> Result<(TlsStream<'a>, Address), Error> {
+        let mut s = std::ptr::null_mut();
+        let mut peer = empty_address();
+        check(unsafe { (self.table.accept)(self.raw, &mut s, &mut peer) })?;
+        Ok((TlsStream { table: self.table, raw: s }, Address::from_raw(&peer)))
+    }
+    /// Wartet bis zu `timeout_ns` auf eine Verbindung; `Busy` = Zeit um.
+    pub fn wait(&mut self, timeout_ns: u64) -> Result<(), Error> {
+        check(unsafe { (self.table.listener_wait)(self.raw, timeout_ns) })
+    }
+    pub fn address(&mut self) -> Result<Address, Error> {
+        let mut a = empty_address();
+        check(unsafe { (self.table.listener_address)(self.raw, &mut a) })?;
+        Ok(Address::from_raw(&a))
+    }
+}
+
+impl Drop for TlsListener<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.listener_close)(self.raw) };
+    }
 }
 
 /// Offene TLS-Verbindung; `Drop` schließt sie. Fehler wie in C: `Code::Busy` = gerade nicht.

@@ -141,6 +141,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         }
         catch (NhalException e) { Check(e.Code == Code.Unavailable, "abgelehnter Port sofort Unavailable"); }
         Console.WriteLine("csharp_test: net.tls – Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
+        TlsServer(tls);
     }
     var files = ctx.Files;
     var rd = ctx.Reader;
@@ -1150,3 +1151,70 @@ using (var again = new Context(Request.Need("time.monotonic", 1))) { Check(again
 
 Console.WriteLine(failures == 0 ? "csharp_test: alles in Ordnung" : $"csharp_test: {failures} Prüfung(en) fehlgeschlagen");
 return failures == 0 ? 0 : 1;
+
+/* net.tls-Server gegen den eigenen Client: Zertifikat über das openssl-Werkzeug, Handshake, Echo. */
+void TlsServer(Tls tls)
+{
+    if (!tls.HasServer) { Console.WriteLine("csharp_test: net.tls – Server fehlt in diesem Backend"); return; }
+    var dir = Path.Combine(Path.GetTempPath(), "nhal-cs-tls-" + Environment.ProcessId);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string conf = Path.Combine(dir, "req.cnf"), cert = Path.Combine(dir, "cert.pem"), key = Path.Combine(dir, "key.pem");
+        File.WriteAllText(conf, "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n" +
+            "[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n" +
+            "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\nextendedKeyUsage=serverAuth\n");
+        bool made;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("openssl")
+            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            foreach (var a in new[] { "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-sha256",
+                                      "-days", "2", "-keyout", key, "-out", cert, "-config", conf })
+                psi.ArgumentList.Add(a);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            p.StandardOutput.ReadToEnd();
+            p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            made = p.ExitCode == 0 && File.Exists(cert);
+        }
+        catch (System.ComponentModel.Win32Exception) { made = false; }
+        if (!made) { Console.WriteLine("csharp_test: net.tls – kein openssl-Werkzeug, Server-Durchlauf übersprungen"); return; }
+
+        var any = new Address(Family.V4, new byte[] { 127, 0, 0, 1 }, 0);
+        try { tls.Listen(any, cert, Path.Combine(dir, "gibt-es-nicht.pem")).Dispose(); Check(false, "fehlender Schlüssel"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlender Schlüssel liefert NotFound"); }
+        using var l = tls.Listen(any, cert, key);
+        var port = l.Address.Port;
+        Check(port != 0, "Port vom System");
+        try { l.Accept().Connection.Dispose(); Check(false, "niemand wartet"); }
+        catch (NhalException e) { Check(e.Code == Code.Busy, "niemand wartet liefert Busy"); }
+        using var c = tls.Connect("127.0.0.1", port, cert, "localhost");
+        l.Wait(5_000_000_000);
+        var (srv, peer) = l.Accept();
+        using var s = srv;
+        Check(peer.Bytes[0] == 127, "Gegenstelle 127.0.0.1");
+        static Code St(TlsStream t) { try { t.State(); return Code.Ok; } catch (NhalException e) { return e.Code; } }
+        Code cs = St(c), ss = St(s);
+        for (int i = 0; i < 2000 && (cs == Code.Busy || ss == Code.Busy); ++i)
+        {
+            try { c.Wait(true, true, 1_000_000); } catch (NhalException) { }
+            try { s.Wait(true, true, 1_000_000); } catch (NhalException) { }
+            cs = St(c);
+            ss = St(s);
+        }
+        Check(cs == Code.Ok && ss == Code.Ok, "Handshake auf beiden Seiten");
+        Check(c.Version >= 12 && c.Version == s.Version, "gleiche TLS-Version");
+        Check(c.Send("hallo"u8) == 5, "senden");
+        var got = new List<byte>();
+        var buf = new byte[16];
+        for (int i = 0; i < 2000 && got.Count < 5; ++i)
+        {
+            try { got.AddRange(buf.AsSpan(0, s.Recv(buf)).ToArray()); }
+            catch (NhalException e) when (e.Code == Code.Busy) { try { s.Wait(true, false, 1_000_000); } catch (NhalException) { } }
+        }
+        Check(System.Text.Encoding.ASCII.GetString(got.ToArray()) == "hallo", "Echo kommt an");
+        Console.WriteLine($"csharp_test: net.tls – eigener Server, TLS 1.{c.Version % 10} mit dem eigenen Client, Echo geprüft");
+    }
+    finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+}

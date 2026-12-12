@@ -648,6 +648,63 @@ public sealed unsafe class Tls
         }
         return new TlsStream(_t, s);
     }
+
+    /// <summary>Gibt es den Server-Teil (Listen/Accept) in diesem Backend?</summary>
+    public bool HasServer =>
+        _t->StructSize >= (uint)Marshal.OffsetOf<N.NetTlsV1>(nameof(N.NetTlsV1.ListenerClose)) + (uint)IntPtr.Size;
+
+    /// <summary>TLS-Server: Zertifikat und unverschlüsselter Schlüssel als PEM-Dateien.
+    /// Port 0 = vom System gewählt (TlsListener.Address verrät ihn); backlog 0 = Systemstandard.</summary>
+    public TlsListener Listen(Address bind, string certFile, string keyFile, uint backlog = 0)
+    {
+        _ctx.EnsureAlive();
+        if (!HasServer) throw new NhalException(Code.Unsupported, "net.tls", "listen fehlt in diesem Backend");
+        var raw = bind.ToRaw();
+        nint l = 0;
+        fixed (byte* c = Utf8(certFile)) fixed (byte* k = Utf8(keyFile))
+        {
+            var o = new N.TlsServerOptions { StructSize = (uint)sizeof(N.TlsServerOptions), CertFile = c, KeyFile = k };
+            NhalException.Check(_t->Listen(&raw, backlog, &o, &l));
+        }
+        return new TlsListener(_t, l);
+    }
+}
+
+/// <summary>Lauschender TLS-Server; Dispose schließt ihn (angenommene Verbindungen bleiben offen).</summary>
+public sealed unsafe class TlsListener : IDisposable
+{
+    readonly N.NetTlsV1* _t;
+    nint _l;
+    internal TlsListener(N.NetTlsV1* t, nint l) { _t = t; _l = l; }
+
+    nint Handle => _l != 0 ? _l : throw new ObjectDisposedException(nameof(TlsListener));
+
+    /// <summary>Wartende Verbindung annehmen; wirft Busy, wenn niemand wartet. Der Handshake läuft
+    /// danach wie beim Client weiter (TlsStream.State / Wait).</summary>
+    public (TlsStream Connection, Address Peer) Accept()
+    {
+        nint c = 0;
+        N.NetAddress peer;
+        NhalException.Check(_t->Accept(Handle, &c, &peer));
+        return (new TlsStream(_t, c), Address.FromRaw(&peer));
+    }
+    /// <summary>Wartet bis zu timeoutNs auf eine Verbindung; wirft Busy, wenn die Zeit um ist.</summary>
+    public void Wait(ulong timeoutNs) => NhalException.Check(_t->ListenerWait(Handle, timeoutNs));
+    public Address Address
+    {
+        get
+        {
+            N.NetAddress a;
+            NhalException.Check(_t->ListenerAddress(Handle, &a));
+            return Address.FromRaw(&a);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_l != 0) _t->ListenerClose(_l);
+        _l = 0;
+    }
 }
 
 /// <summary>Offene TLS-Verbindung. Fehler wie in C: Code.Busy = gerade nicht.</summary>

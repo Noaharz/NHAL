@@ -244,6 +244,21 @@ pub struct nhal_net_tls_v1 {
     pub wait: unsafe extern "C" fn(*mut nhal_tls_stream, u32, u64, *mut u32) -> nhal_status,
     pub version: unsafe extern "C" fn(*mut nhal_tls_stream) -> u32,
     pub close: unsafe extern "C" fn(*mut nhal_tls_stream),
+    /* Server, hinten angehängt */
+    pub listen: unsafe extern "C" fn(*const nhal_net_address, u32, *const nhal_tls_server_options, *mut *mut nhal_tls_listener) -> nhal_status,
+    pub accept: unsafe extern "C" fn(*mut nhal_tls_listener, *mut *mut nhal_tls_stream, *mut nhal_net_address) -> nhal_status,
+    pub listener_wait: unsafe extern "C" fn(*mut nhal_tls_listener, u64) -> nhal_status,
+    pub listener_address: unsafe extern "C" fn(*mut nhal_tls_listener, *mut nhal_net_address) -> nhal_status,
+    pub listener_close: unsafe extern "C" fn(*mut nhal_tls_listener),
+}
+
+pub enum nhal_tls_listener {}
+
+#[repr(C)]
+pub struct nhal_tls_server_options {
+    pub struct_size: u32,
+    pub cert_file: *const c_char,
+    pub key_file: *const c_char,
 }
 
 /* fs.async_read v2 */

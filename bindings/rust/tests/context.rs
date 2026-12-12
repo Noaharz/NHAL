@@ -150,6 +150,7 @@ fn context_features_and_errors() {
             }
         }
         println!("net.tls: Fehlerwege (leerer Name, unbekannter Rechner, abgelehnter Port)");
+        tls_server(&tls);
     }
     if let (Some(fs), Some(rd)) = (ctx.files(), ctx.reader()) {
         let path = std::env::temp_dir().join(format!("nhal-rust-{}.bin", std::process::id()));
@@ -501,4 +502,86 @@ fn context_features_and_errors() {
 
     /* Nach dem Ende geht ein neuer Kontext. */
     assert!(Context::new(&[Request::required::<TimeMonotonic>()]).is_ok());
+}
+
+/// Selbst signiertes EC-Zertifikat für localhost über das openssl-Werkzeug; None ohne Werkzeug.
+fn test_cert() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let dir = std::env::temp_dir().join(format!("nhal-rs-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let conf = dir.join("req.cnf");
+    std::fs::write(
+        &conf,
+        "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n\
+         [ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:TRUE\n\
+         keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign\nextendedKeyUsage=serverAuth\n",
+    )
+    .ok()?;
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    let ok = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-sha256", "-days", "2"])
+        .arg("-keyout").arg(&key).arg("-out").arg(&cert).arg("-config").arg(&conf)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    ok.then_some((cert, key))
+}
+
+/// net.tls-Server gegen den eigenen Client: Handshake, Echo, Fehlerwege.
+fn tls_server(tls: &nhal::Tls) {
+    if !tls.has_server() {
+        println!("net.tls: Server fehlt in diesem Backend");
+        return;
+    }
+    let Some((cert, key)) = test_cert() else {
+        println!("net.tls: kein openssl-Werkzeug – Server-Durchlauf übersprungen");
+        return;
+    };
+    let (cert, key) = (cert.to_str().unwrap(), key.to_str().unwrap());
+    let any = nhal::Address::v4([127, 0, 0, 1], 0);
+    assert_eq!(tls.listen(&any, 0, cert, "gibt-es-nicht.pem").err().unwrap().code, Code::NotFound);
+    assert_eq!(tls.listen(&any, 0, key, cert).err().unwrap().code, Code::InvalidArgument);
+    let mut l = tls.listen(&any, 0, cert, key).unwrap();
+    let bound = l.address().unwrap();
+    assert!(bound.port != 0);
+    assert_eq!(l.accept().err().unwrap().code, Code::Busy);
+    let mut c = tls.connect("127.0.0.1", bound.port, Some(cert), Some("localhost")).unwrap();
+    l.wait(5_000_000_000).unwrap();
+    let (mut s, peer) = l.accept().unwrap();
+    assert_eq!(peer.bytes[..4], [127, 0, 0, 1]);
+    let busy = |r: &Result<(), nhal::Error>| matches!(r, Err(e) if e.code == Code::Busy);
+    let (mut cs, mut ss) = (c.state(), s.state());
+    for _ in 0..2000 {
+        if !busy(&cs) && !busy(&ss) {
+            break;
+        }
+        let _ = c.wait(true, true, 1_000_000);
+        let _ = s.wait(true, true, 1_000_000);
+        cs = c.state();
+        ss = s.state();
+    }
+    cs.unwrap();
+    ss.unwrap();
+    assert!(c.version() >= 12 && c.version() == s.version());
+    assert_eq!(c.send(b"hallo").unwrap(), 5);
+    let mut buf = [0u8; 16];
+    let mut got = Vec::new();
+    for _ in 0..2000 {
+        match s.recv(&mut buf) {
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(e) if e.code == Code::Busy => {
+                let _ = s.wait(true, false, 1_000_000);
+            }
+            Err(e) => panic!("recv: {e:?}"),
+        }
+        if got.len() >= 5 {
+            break;
+        }
+    }
+    assert_eq!(got, b"hallo");
+    println!("net.tls: eigener Server, TLS 1.{} mit dem eigenen Client, Echo geprüft", c.version() % 10);
+    if let Some(dir) = std::path::Path::new(cert).parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

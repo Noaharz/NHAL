@@ -168,6 +168,20 @@ public unsafe struct NetTlsV1
     public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
     public delegate* unmanaged[Cdecl]<nint, uint> Version;
     public delegate* unmanaged[Cdecl]<nint, void> Close;
+    /* Server, hinten angehängt */
+    public delegate* unmanaged[Cdecl]<NetAddress*, uint, TlsServerOptions*, nint*, Status> Listen;
+    public delegate* unmanaged[Cdecl]<nint, nint*, NetAddress*, Status> Accept;
+    public delegate* unmanaged[Cdecl]<nint, ulong, Status> ListenerWait;
+    public delegate* unmanaged[Cdecl]<nint, NetAddress*, Status> ListenerAddress;
+    public delegate* unmanaged[Cdecl]<nint, void> ListenerClose;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TlsServerOptions
+{
+    public uint StructSize;
+    public byte* CertFile;
+    public byte* KeyFile;
 }
 
 [StructLayout(LayoutKind.Sequential)]
