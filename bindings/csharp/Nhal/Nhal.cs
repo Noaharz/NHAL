@@ -2574,9 +2574,8 @@ public sealed unsafe class Gpu
     public GpuSurface CreateSurface(Window window)
     {
         _ctx.EnsureAlive();
-        N.WindowNative n;
-        NhalException.Check(window._t->Native(window.Id, &n));
-        var d = new N.GfxSurfaceDesc { Kind = n.Kind, Handle = n.Handle };
+        var r = new N.GfxWindowRef { Windows = window._t, Window = window.Id };
+        var d = new N.GfxSurfaceDesc { Kind = 7 /* NHAL_GFX_SURFACE_WINDOW */, Handle = (nint)(&r) };
         nint s = 0;
         NhalException.Check(T->SurfaceCreate(&d, &s));
         return new GpuSurface(this, s);

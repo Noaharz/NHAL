@@ -4767,9 +4767,11 @@ pub struct Frame<'s, 'a, 'w> {
 impl<'a> Gpu<'a> {
     /// Oberfläche für ein Fenster aus window.basic; danach `configure`.
     pub fn surface<'w>(&self, window: &'w Window<'_>) -> Result<Surface<'a, 'w>, Error> {
-        let mut n = sys::nhal_window_native { kind: 0, handle: std::ptr::null_mut() };
-        check(unsafe { (window.table.native)(window.id, (&mut n as *mut sys::nhal_window_native).cast()) })?;
-        let d = sys::nhal_gfx_surface_desc { kind: n.kind, handle: n.handle };
+        let r = sys::nhal_gfx_window_ref { windows: window.table, window: window.id };
+        let d = sys::nhal_gfx_surface_desc {
+            kind: sys::NHAL_GFX_SURFACE_WINDOW,
+            handle: (&r as *const sys::nhal_gfx_window_ref).cast_mut().cast(),
+        };
         let mut raw = std::ptr::null_mut();
         check(unsafe { (self.t().surface_create)(&d, &mut raw) })?;
         Ok(Surface { shared: self.shared.clone(), raw, size: (0, 0), _ctx: PhantomData })

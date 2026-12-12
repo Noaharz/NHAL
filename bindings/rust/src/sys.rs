@@ -1016,6 +1016,15 @@ pub struct nhal_gfx_surface_desc {
     pub handle: *mut c_void,
 }
 
+/// handle: *const nhal_gfx_window_ref – NHAL-Fenster, überall gleich.
+pub const NHAL_GFX_SURFACE_WINDOW: c_int = 7;
+
+#[repr(C)]
+pub struct nhal_gfx_window_ref {
+    pub windows: *const nhal_window_basic_v1,
+    pub window: u32,
+}
+
 #[repr(C)]
 pub struct nhal_gfx_surface_config {
     pub struct_size: u32,

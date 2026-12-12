@@ -145,6 +145,13 @@
  *   fasst höchstens max_groups Gruppen. Freigaben warten wie sonst, bis die GPU
  *   die Gruppen nicht mehr braucht.
  *
+ * Oberflächen aus NHAL-Fenstern:
+ *   NHAL_GFX_SURFACE_WINDOW mit nhal_gfx_window_ref { windows, window } legt
+ *   die Oberfläche für ein Fenster aus window.basic an; das native Objekt holt
+ *   NHAL selbst (überall gleicher App-Code). Unbekanntes Fenster:
+ *   NHAL_ERR_NOT_FOUND. Die übrigen Arten (NSVIEW, HWND, ...) bleiben für
+ *   Fenster, die nicht von NHAL stammen.
+ *
  * Oberflächen mit Tiefe, sRGB und HDR:
  *   surface_configure_ex() legt zusätzlich fest, ob die Oberfläche sRGB ist
  *   (surface_format() meldet dann *_SRGB) und welches Tiefenformat NHAL
@@ -222,7 +229,7 @@
  *   - Web: R32/RG32/RGBA32_FLOAT lassen sich nicht filtern (kein linearer
  *     Sampler). Eine Canvas wird präsentiert, sobald die Seite in die
  *     Ereignisschleife zurückkehrt; surface_present() gibt nur die Textur ab.
- *   - macOS: NSVIEW-Oberflächen nur im Hauptthread anlegen.
+ *   - macOS: NSVIEW- und WINDOW-Oberflächen nur im Hauptthread anlegen.
  *
  * Fehler beim Aufzeichnen:
  *   pass_*- und commands_copy_*-Funktionen geben nichts zurück. Den ersten
@@ -679,8 +686,20 @@ typedef enum nhal_gfx_surface_kind {
     NHAL_GFX_SURFACE_CANVAS,          /* handle: const char* CSS-Selektor, z. B. "#canvas" */
     NHAL_GFX_SURFACE_XLIB,            /* handle: const nhal_gfx_xlib* */
     NHAL_GFX_SURFACE_HWND,            /* handle: HWND (Windows) */
-    NHAL_GFX_SURFACE_WAYLAND          /* handle: const nhal_gfx_wayland* */
+    NHAL_GFX_SURFACE_WAYLAND,         /* handle: const nhal_gfx_wayland* */
+    NHAL_GFX_SURFACE_WINDOW           /* handle: const nhal_gfx_window_ref* – NHAL-Fenster, überall gleich */
 } nhal_gfx_surface_kind;
+
+struct nhal_window_basic_v1; /* window/basic.h; hier nur als Zeiger gebraucht */
+
+/* Oberfläche für ein Fenster aus window.basic: Tabelle und Fenster-ID genügen,
+ * das native Objekt (NSView, HWND, X11, Wayland, Canvas) holt NHAL selbst.
+ * So kommt die App ohne plattformabhängigen Code aus. Die Oberfläche gilt,
+ * solange das Fenster lebt; vor destroy() des Fensters surface_destroy(). */
+typedef struct nhal_gfx_window_ref {
+    const struct nhal_window_basic_v1* windows; /* nhal_get_window_basic_v1(ctx) */
+    uint32_t window;                            /* ID aus create() */
+} nhal_gfx_window_ref;
 
 /* Wayland: wl_display* und wl_surface* (gleiches Layout wie nhal_window_wayland). */
 typedef struct nhal_gfx_wayland {

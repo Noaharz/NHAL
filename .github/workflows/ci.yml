@@ -30,7 +30,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --timeout 900
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build
@@ -67,7 +67,7 @@ jobs:
       - name: Testen (unter Xvfb)
         run: |
           xvfb-run -a ctest --test-dir build --output-on-failure --timeout 900
-          xvfb-run -a ctest --test-dir build -V -R "^(window|gfx2|gfx3|gfx_limits|gfx_address|tensor_gpu|websocket_tls|tls_echo)$" | grep -E "(window|gfx[23]|gfx_limits|gfx_address|tensor_gpu|websocket|tls)_test:|wss_echo"
+          xvfb-run -a ctest --test-dir build -V -R "^(window|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|tensor_gpu|websocket_tls|tls_echo)$" | grep -E "(window|gfx_window|gfx[23]|gfx_limits|gfx_address|tensor_gpu|websocket|tls)_test:|wss_echo"
       - name: Testen (unter Wayland, weston headless)
         shell: bash
         run: |
@@ -77,7 +77,7 @@ jobs:
           for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wayland-nhal" ] && break; sleep 0.1; done
           [ -S "$XDG_RUNTIME_DIR/wayland-nhal" ] || { cat /tmp/weston.log; exit 1; }
           export WAYLAND_DISPLAY=wayland-nhal
-          timeout 300 ctest --test-dir build --output-on-failure -V -R "^(window|game_input|ui|gfx|gfx3)$" \
+          timeout 300 ctest --test-dir build --output-on-failure -V -R "^(window|game_input|ui|gfx|gfx_window|gfx3)$" \
             | grep -E "_test:|game_input:|tests passed|Failed|\*\*\*"
           # Rahmen über libdecor (wie auf GNOME), hier erzwungen, weil weston selbst Rahmen zeichnet
           NHAL_WAYLAND_LIBDECOR=1 timeout 120 ctest --test-dir build --output-on-failure -V -R "^(window|game_input)$" \

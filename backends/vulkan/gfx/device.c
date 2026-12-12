@@ -15,6 +15,7 @@
 #endif
 
 #include "nhal/features/gfx/device.h"
+#include "common/gfx/surface_window.h"
 #include "vulkan/gfx/vk.h"
 
 #include <glslang/Include/glslang_c_interface.h>
@@ -2122,7 +2123,7 @@ static void release_swapchain(nhal_gfx_surface* sf) {
     sf->current = UINT32_MAX;
 }
 
-static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surface** out) {
+static nhal_status surface_create_native(const nhal_gfx_surface_desc* d, nhal_gfx_surface** out) {
     if (!out || !d || !d->handle) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc, handle oder out fehlt");
     *out = NULL;
     nhal_status s = not_ready();
@@ -2188,6 +2189,15 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
     sf->current = UINT32_MAX;
     *out = sf;
     return nhal_status_ok();
+}
+
+/* NHAL_GFX_SURFACE_WINDOW zuerst in die native Art übersetzen. */
+static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surface** out) {
+    if (out) *out = NULL;
+    nhal_gfx_surface_desc native;
+    const nhal_status s = nhal_gfx_resolve_window(d, &native);
+    if (s.code) return s;
+    return surface_create_native(&native, out);
 }
 
 static void surface_destroy(nhal_gfx_surface* sf) {

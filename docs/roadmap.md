@@ -206,6 +206,11 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Dock-Symbol, X11 über _NET_WM_USER_TIME). macOS-Vollbild jetzt sofort und
   ohne eigenen Space wie unter Windows; randlose Fenster bekommen unter macOS
   den Tastatur-Fokus (eigene NSWindow-Unterklasse).
+- **Ohne native Handles (2026-12):** ✅ `NHAL_GFX_SURFACE_WINDOW` mit
+  `nhal_gfx_window_ref` – Oberfläche direkt aus der NHAL-Fenster-ID, das
+  native Objekt holt `gfx.device` selbst über `window.basic`. Rust
+  (`Gpu::surface`) und C# (`CreateSurface`) nutzen nur noch diesen Weg;
+  `gfx_window_test` malt und liest zurück.
 
 ## Offene Designfragen
 

@@ -915,6 +915,10 @@ public struct WindowNative { public int Kind; public nint Handle; }
 [StructLayout(LayoutKind.Sequential)]
 public struct GfxSurfaceDesc { public int Kind; public nint Handle; }
 
+/// <summary>handle für NHAL_GFX_SURFACE_WINDOW (Art 7): Fenster-Tabelle und ID.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct GfxWindowRef { public WindowBasicV1* Windows; public uint Window; }
+
 [StructLayout(LayoutKind.Sequential)]
 public struct GfxSurfaceConfig { public uint StructSize, Width, Height; public byte Vsync, Srgb; public int DepthFormat, ColorSpace; }
 
