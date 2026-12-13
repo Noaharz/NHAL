@@ -44,7 +44,22 @@ static bool alive(uint64_t pid) {
     CloseHandle(h);
     return running;
 #else
-    return kill((pid_t)pid, 0) == 0;
+    if (kill((pid_t)pid, 0) != 0) return false;
+#if defined(__linux__)
+    /* Beendet, aber nicht eingesammelt (Zombie): zählt als weg. In Containern
+     * sammelt PID 1 verwaiste Prozesse oft nicht ein. */
+    char path[64], buf[256];
+    snprintf(path, sizeof path, "/proc/%llu/stat", (unsigned long long)pid);
+    FILE* f = fopen(path, "r");
+    if (f) {
+        const size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        const char* close_paren = strrchr(buf, ')');
+        if (close_paren && close_paren[1] == ' ' && close_paren[2] == 'Z') return false;
+    }
+#endif
+    return true;
 #endif
 }
 
