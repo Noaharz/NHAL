@@ -27,6 +27,7 @@
 
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <linux/input-event-codes.h>
@@ -43,8 +44,12 @@ typedef struct x_window {
     XIC xic;
     uint32_t width, height;
     bool focused, text_input, cursor_hidden;
+    nhal_window_cursor cursor;         /* set_cursor */
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / aktiv; Vollbild gewünscht */
     bool no_activate;                  /* NHAL_WINDOW_NO_ACTIVATE */
+    bool has_text_rect;                /* set_text_input_rect gerufen */
+    int32_t text_x, text_y;            /* Punkte = Pixel (scale 1) */
+    uint32_t text_h;
     float mx, my;
     uint32_t buttons;
     uint32_t last_button, clicks;
@@ -65,6 +70,7 @@ static struct {
     uint32_t dnd_window;
     float dnd_x, dnd_y;
     Cursor blank;
+    Cursor shapes[NHAL_CURSOR_COUNT]; /* Font-Zeiger je Form, beim ersten Gebrauch angelegt */
     x_window win[MAX_WINDOWS];
     uint32_t next_id;
     bool down[256]; /* gedrückte X-Keycodes für repeat */
@@ -711,16 +717,57 @@ static nhal_status win_text_input(uint32_t id, bool enabled) {
     return nhal_status_ok();
 }
 
+/* set_cursor: Zeiger aus dem Cursor-Font (gibt es auf jedem X-Server). Schräg: die Eckpfeile. */
+static Cursor shape_cursor(nhal_window_cursor c) {
+    static const unsigned font[NHAL_CURSOR_COUNT] = {
+        XC_left_ptr, XC_xterm, XC_hand2, XC_sb_h_double_arrow, XC_sb_v_double_arrow,
+        XC_top_right_corner, XC_top_left_corner, XC_fleur, XC_X_cursor,
+    };
+    if ((unsigned)c >= NHAL_CURSOR_COUNT) c = NHAL_CURSOR_ARROW;
+    if (!X.shapes[c]) X.shapes[c] = XCreateFontCursor(X.dpy, font[c]);
+    return X.shapes[c];
+}
+
+static void apply_cursor(x_window* w) {
+    if (w->cursor_hidden) {
+        XDefineCursor(X.dpy, w->xid, X.blank);
+    } else if (w->cursor == NHAL_CURSOR_ARROW) {
+        XUndefineCursor(X.dpy, w->xid);
+    } else {
+        XDefineCursor(X.dpy, w->xid, shape_cursor(w->cursor));
+    }
+    XFlush(X.dpy);
+}
+
 static nhal_status win_cursor(uint32_t id, bool visible) {
     x_window* w = find(id);
     if (!w) return no_window();
-    if (visible) {
-        XUndefineCursor(X.dpy, w->xid);
-    } else {
-        XDefineCursor(X.dpy, w->xid, X.blank);
-    }
-    XFlush(X.dpy);
+    w->cursor_hidden = !visible;
+    apply_cursor(w);
     return nhal_status_ok();
+}
+
+static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
+    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+    x_window* w = find(id);
+    if (!w) return no_window();
+    w->cursor = cursor;
+    apply_cursor(w);
+    return nhal_status_ok();
+}
+
+/* Zwischenablage unter X11 läuft über Selections (Besitz, SelectionRequest beantworten, beim Lesen auf
+ * SelectionNotify warten). Das ist noch nicht gebaut — ehrlich gemeldet statt still leer. */
+static nhal_status win_set_clipboard(const char* utf8) {
+    (void)utf8;
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter X11 noch nicht gebaut");
+}
+
+static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
+    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+    *out_len = 0;
+    if (out && capacity) out[0] = '\0';
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter X11 noch nicht gebaut");
 }
 
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
@@ -751,6 +798,31 @@ static nhal_status win_raise(uint32_t id) {
     XMapRaised(X.dpy, w->xid);
     if (!w->no_activate) wm_message(w, "_NET_ACTIVE_WINDOW", 1, CurrentTime, 0);
     XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
+/* XIM: Lage für die Vorschau bzw. Kandidaten (unter dem Cursor). */
+static void apply_text_rect(x_window* w) {
+    if (!w->xic || !w->has_text_rect) return;
+    XPoint p;
+    p.x = (short)w->text_x;
+    p.y = (short)(w->text_y + (int32_t)w->text_h);
+    XVaNestedList l = XVaCreateNestedList(0, XNSpotLocation, &p, (char*)NULL);
+    if (!l) return;
+    XSetICValues(w->xic, XNPreeditAttributes, l, (char*)NULL);
+    XFree(l);
+    XFlush(X.dpy);
+}
+
+static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t cw, uint32_t ch) {
+    (void)cw;
+    x_window* w = find(id);
+    if (!w) return no_window();
+    w->has_text_rect = true;
+    w->text_x = x;
+    w->text_y = y;
+    w->text_h = ch;
+    apply_text_rect(w);
     return nhal_status_ok();
 }
 
@@ -815,6 +887,9 @@ static void feature_shutdown(void) {
     }
     if (X.dpy) {
         if (X.blank) XFreeCursor(X.dpy, X.blank);
+        for (unsigned c = 0; c < NHAL_CURSOR_COUNT; ++c) {
+            if (X.shapes[c]) XFreeCursor(X.dpy, X.shapes[c]);
+        }
         if (X.xim) XCloseIM(X.xim);
         XCloseDisplay(X.dpy);
     }
@@ -829,7 +904,8 @@ const nhal_window_basic_v1 nhal_linux_x11_window = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
-    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
+    win_set_cursor, win_set_clipboard, win_clipboard,
 };
 
 nhal_status nhal_linux_x11_init(const nhal_allocator* allocator) { return feature_init(allocator); }

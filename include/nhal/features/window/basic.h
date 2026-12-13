@@ -44,6 +44,24 @@
  *                       dem Hauptbildschirm; NHAL_WINDOW_CENTERED für beide
  *                       Werte zentriert auf dem Bildschirm des Fensters.
  *
+ * Kandidatenfenster der Eingabemethode (neu, hinten angehängt; siehe
+ * nhal_window_has_text_rect):
+ *   set_text_input_rect  Lage des Textcursors bzw. des Eingabefelds in
+ *                        Punkten, relativ zur linken oberen Ecke des
+ *                        Fensterinhalts. Dorthin (meist darunter) legt das
+ *                        System das Kandidatenfenster für Japanisch,
+ *                        Chinesisch, Koreanisch. Bei jeder Bewegung des
+ *                        Cursors aufrufen; das ist billig. Ohne Aufruf:
+ *                        linke obere Ecke des Fensters. w, h dürfen 0 sein.
+ *
+ * Mauszeiger und Zwischenablage (neu, hinten angehängt; siehe
+ * nhal_window_has_clipboard):
+ *   set_cursor          Form des Zeigers über dem Fenster (nhal_window_cursor).
+ *                       Ein versteckter Zeiger (set_cursor_visible) bleibt
+ *                       versteckt; die Form gilt wieder, sobald er sichtbar ist.
+ *   set_clipboard_text  Text in die Zwischenablage des Systems (UTF-8).
+ *   clipboard_text      Text aus der Zwischenablage, siehe unten bei der Tabelle.
+ *
  * Zum Testen und für Replays:
  *   push_event   reiht ein fertiges Ereignis ein (synthetic = true), am
  *                System vorbei.
@@ -84,6 +102,22 @@
  *     relative-pointer-v1 und pointer-constraints-v1; fehlen sie,
  *     NHAL_ERR_UNSUPPORTED. Vollbild über xdg_toplevel bzw. libdecor.
  *   - X11: Vollbild und raise über EWMH; ohne Fenstermanager ohne Wirkung.
+ *     set_text_input_rect über XNSpotLocation; ob die Eingabemethode es
+ *     beachtet, entscheidet sie (XIM mit PreeditNothing).
+ *   - Web: set_text_input_rect schiebt das unsichtbare Textfeld, das die
+ *     Eingabemethode des Browsers bedient, an die Stelle über der Canvas.
+ *   - Zeigerformen: macOS NSCursor (schräge Pfeile öffentlich erst ab macOS
+ *     15, davor die Fensterecken-Zeiger des Systems, notfalls das
+ *     Fadenkreuz; RESIZE_ALL ist die offene Hand), Windows IDC_*, X11 der
+ *     Cursor-Font (schräg: die Eckpfeile), Wayland das Zeiger-Thema
+ *     (CSS-Namen, dann die alten X-Namen, sonst der Pfeil), Web CSS cursor.
+ *   - Zwischenablage: macOS NSPasteboard, Windows CF_UNICODETEXT (braucht
+ *     ein offenes NHAL-Fenster, sonst NHAL_ERR_UNAVAILABLE; hält eine andere
+ *     App sie offen, NHAL_ERR_BUSY). Web: Lesen geht im Browser nur
+ *     asynchron, clipboard_text liefert daher den zuletzt kopierten oder in
+ *     Canvas bzw. Textfeld eingefügten Text; Kopieren schreibt zusätzlich in
+ *     die Ablage des Systems, wenn der Browser es erlaubt. X11 und Wayland:
+ *     noch nicht gebaut, beide Funktionen liefern NHAL_ERR_UNSUPPORTED.
  */
 #ifndef NHAL_FEATURES_WINDOW_BASIC_H
 #define NHAL_FEATURES_WINDOW_BASIC_H
@@ -146,6 +180,23 @@ typedef struct nhal_window_size {
     float scale;
 } nhal_window_size;
 
+/* Form des Mauszeigers über dem Fenster (set_cursor). Gilt für das Fenster,
+ * bis die nächste Form gesetzt wird; über anderen Fenstern bleibt der Zeiger
+ * des Systems. Gibt es eine Form auf einer Plattform nicht, nimmt NHAL die
+ * nächstliegende (siehe Plattformen oben) statt eines Fehlers. */
+typedef enum nhal_window_cursor {
+    NHAL_CURSOR_ARROW = 0,
+    NHAL_CURSOR_TEXT,        /* Textcursor (I-Balken) */
+    NHAL_CURSOR_HAND,        /* Verweis / anklickbar */
+    NHAL_CURSOR_RESIZE_EW,   /* waagerecht ziehen */
+    NHAL_CURSOR_RESIZE_NS,   /* senkrecht ziehen */
+    NHAL_CURSOR_RESIZE_NESW, /* schräg, rechts oben ↔ links unten */
+    NHAL_CURSOR_RESIZE_NWSE, /* schräg, links oben ↔ rechts unten */
+    NHAL_CURSOR_RESIZE_ALL,  /* verschieben in alle Richtungen */
+    NHAL_CURSOR_NOT_ALLOWED,
+    NHAL_CURSOR_COUNT
+} nhal_window_cursor;
+
 typedef struct nhal_window_basic_v1 {
     uint32_t struct_size;
 
@@ -189,10 +240,31 @@ typedef struct nhal_window_basic_v1 {
     bool (*fullscreen)(uint32_t window);
     nhal_status (*raise)(uint32_t window);
     nhal_status (*set_position)(uint32_t window, int32_t x, int32_t y);
+    /* ── neu, hinten angehängt (nhal_window_has_text_rect) ── */
+    nhal_status (*set_text_input_rect)(uint32_t window, int32_t x, int32_t y, uint32_t w, uint32_t h);
+    /* ── neu, hinten angehängt (nhal_window_has_clipboard) ── */
+    nhal_status (*set_cursor)(uint32_t window, nhal_window_cursor cursor);
+    /* Zwischenablage des Systems als UTF-8-Text (nur im Hauptthread).
+     * set_clipboard_text(NULL oder "") leert sie. clipboard_text schreibt
+     * höchstens capacity-1 Bytes plus Null nach out und meldet in *out_len
+     * die volle Länge ohne Null — mit out = NULL nur die Länge, für den
+     * passenden Puffer. Kein Text in der Ablage: *out_len = 0, NHAL_OK. */
+    nhal_status (*set_clipboard_text)(const char* utf8);
+    nhal_status (*clipboard_text)(char* out, size_t capacity, size_t* out_len);
 } nhal_window_basic_v1;
 
 static inline bool nhal_window_has_control(const nhal_window_basic_v1* w) {
     return w && w->struct_size >= offsetof(nhal_window_basic_v1, set_position) + sizeof w->set_position && w->set_position;
+}
+
+static inline bool nhal_window_has_text_rect(const nhal_window_basic_v1* w) {
+    return w && w->struct_size >= offsetof(nhal_window_basic_v1, set_text_input_rect) + sizeof w->set_text_input_rect &&
+           w->set_text_input_rect;
+}
+
+static inline bool nhal_window_has_clipboard(const nhal_window_basic_v1* w) {
+    return w && w->struct_size >= offsetof(nhal_window_basic_v1, clipboard_text) + sizeof w->clipboard_text &&
+           w->clipboard_text;
 }
 
 static inline const nhal_window_basic_v1* nhal_get_window_basic_v1(const nhal_context* ctx) {

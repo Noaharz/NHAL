@@ -719,8 +719,10 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                     Check(uiName == "Ali ü", $"ui Text getippt: {uiName}");
                     Frame(idle with { Keys = UiKeys.Backspace });
                     Check(uiName == "Ali ", "ui Backspace löscht ü");
+                    Check(ui.TextCursor is { } uc && uc.X > rTx.X && uc.X < rTx.X + rTx.W && uc.H > 0, "ui Textcursor im Feld");
                     Frame(idle with { Keys = UiKeys.Enter });
                     Check(!ui.WantKeyboard, "ui Enter beendet");
+                    Check(ui.TextCursor is null, "ui ohne Fokus kein Textcursor");
                     var (utx, uty) = (win.X + 60, win.Y + 6);
                     Frame(At(utx, uty, UiMouse.Left)); Frame(At(utx - 15, uty + 10, UiMouse.Left)); Frame(At(utx - 15, uty + 10));
                     Check(MathF.Abs(win.X - 5) < 1e-3f && MathF.Abs(win.Y - 30) < 1e-3f, $"ui Fenster gezogen: {win}");
@@ -1093,6 +1095,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             if (ctx.Windows is { } swins)
             {
                 using var swin = swins.Create("NHAL – Oberfläche", 32, 16, WindowFlags.Hidden);
+                swin.SetTextInputRect(4, 2, 1, 12); /* Kandidatenfenster der Eingabemethode */
                 GpuSurface? surf = null;
                 try { surf = gpu.CreateSurface(swin); }
                 catch (NhalException e) { Console.WriteLine($"csharp_test: Oberfläche übersprungen – {e.Reason}"); }

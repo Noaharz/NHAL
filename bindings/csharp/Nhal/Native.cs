@@ -538,6 +538,7 @@ public unsafe struct WindowBasicV1
     public delegate* unmanaged[Cdecl]<uint, byte> Fullscreen;
     public delegate* unmanaged[Cdecl]<uint, Status> Raise;
     public delegate* unmanaged[Cdecl]<uint, int, int, Status> SetPosition;
+    public delegate* unmanaged[Cdecl]<uint, int, int, uint, uint, Status> SetTextInputRect;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -907,6 +908,7 @@ public unsafe struct UiBasicV1
     public delegate* unmanaged[Cdecl]<nint, byte**, void> TableHeader;
     public delegate* unmanaged[Cdecl]<nint, void> TableNextColumn, TableEnd;
     public delegate* unmanaged[Cdecl]<nint, nint, float, void> SetFont;
+    public delegate* unmanaged[Cdecl]<nint, Nhal.Rect2d*, byte> TextCursor;
 }
 
 [StructLayout(LayoutKind.Sequential)]

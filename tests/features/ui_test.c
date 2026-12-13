@@ -181,6 +181,8 @@ static void logic(void) {
     run(-1, -1, 0, 0, NULL); /* Layout ermitteln */
     run(-1, -1, 0, 0, NULL);
     CHECK(!U->want_mouse(g_ui) && !U->want_keyboard(g_ui));
+    nhal_gfx2d_rect caret;
+    CHECK(nhal_ui_has_text_cursor(U) && !U->text_cursor(g_ui, &caret));
 
     /* Button: erst beim Loslassen auf dem Button. */
     run(cx(r_button), cy(r_button), NHAL_UI_MOUSE_LEFT, 0, NULL);
@@ -214,10 +216,16 @@ static void logic(void) {
     CHECK(strcmp(g_name, "Ali ü") == 0);
     run(-1, -1, 0, NHAL_UI_KEY_BACKSPACE, NULL); /* löscht ü (2 Bytes) */
     CHECK(strcmp(g_name, "Ali ") == 0);
+    /* Textcursor für die Eingabemethode: im Feld, rückt beim Tippen weiter. */
+    CHECK(U->text_cursor(g_ui, &caret));
+    CHECK(caret.x > r_text.x && caret.x < r_text.x + r_text.w && caret.y >= r_text.y && caret.h > 0.0f);
+    const float before = caret.x;
     run(-1, -1, 0, NHAL_UI_KEY_HOME, "X");
     CHECK(strcmp(g_name, "XAli ") == 0);
+    CHECK(U->text_cursor(g_ui, &caret) && caret.x < before); /* nach Pos1 + X steht er weiter links */
     run(-1, -1, 0, NHAL_UI_KEY_END | NHAL_UI_KEY_ENTER, NULL);
     CHECK(!U->want_keyboard(g_ui));
+    CHECK(!U->text_cursor(g_ui, &caret));
     run(-1, -1, 0, 0, "zz"); /* ohne Fokus kein Text */
     CHECK(strcmp(g_name, "XAli ") == 0);
     /* Klick daneben beendet die Eingabe ebenfalls. */

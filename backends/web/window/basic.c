@@ -32,7 +32,7 @@ static uint32_t g_next_id;
 static nhal_evq g_q;
 
 /* clang-format off */
-EM_JS_DEPS(nhal_window_web, "$stringToUTF8,$UTF8ToString")
+EM_JS_DEPS(nhal_window_web, "$stringToUTF8,$UTF8ToString,$lengthBytesUTF8")
 
 EM_JS(int, win_js_init, (void), {
     const codes = [""];
@@ -103,7 +103,41 @@ EM_JS(void, win_js_text_input, (int id, int on), {
 })
 
 EM_JS(void, win_js_cursor, (int id, int visible), {
-    globalThis.nhalWin.wins[id].canvas.style.cursor = visible ? "" : "none";
+    const w = globalThis.nhalWin.wins[id];
+    w.hidden = visible === 0;
+    w.canvas.style.cursor = w.hidden ? "none" : (w.shape || "");
+})
+
+/* set_cursor: CSS-Namen in der Reihenfolge von nhal_window_cursor. */
+EM_JS(void, win_js_set_cursor, (int id, int c), {
+    const names = ["", "text", "pointer", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "move", "not-allowed"];
+    const w = globalThis.nhalWin.wins[id];
+    w.shape = names[c] || "";
+    if (!w.hidden) w.canvas.style.cursor = w.shape;
+})
+
+/* Zwischenablage: Lesen geht im Browser nur asynchron und mit Erlaubnis. NHAL hält deshalb den Text,
+ * der zuletzt kopiert (set_clipboard_text) oder eingefügt wurde (paste-Ereignis an Canvas oder Textfeld),
+ * und schreibt beim Kopieren zusätzlich in die Ablage des Systems, wenn der Browser es erlaubt. */
+EM_JS(void, win_js_set_clip, (const char* t), {
+    const g = globalThis.nhalWin;
+    g.clip = t ? UTF8ToString(t) : "";
+    try {
+        if (globalThis.navigator && navigator.clipboard && navigator.clipboard.writeText) {
+            const r = navigator.clipboard.writeText(g.clip);
+            if (r && r.catch) r.catch(() => {});
+        }
+    } catch (x) {}
+})
+
+EM_JS(int, win_js_clip_len, (void), {
+    const g = globalThis.nhalWin;
+    return g && g.clip ? lengthBytesUTF8(g.clip) : 0;
+})
+
+EM_JS(void, win_js_clip_copy, (char* out, int cap), {
+    const g = globalThis.nhalWin;
+    stringToUTF8(g && g.clip ? g.clip : "", out, cap);
 })
 
 EM_JS(void, win_js_relative, (int id, int on), {
@@ -111,6 +145,17 @@ EM_JS(void, win_js_relative, (int id, int on), {
     w.relative = on !== 0;
     if (on) w.lock();
     else if (document.pointerLockElement === w.canvas) document.exitPointerLock();
+})
+
+/* Unsichtbares Textfeld über die Stelle legen: dort zeigt der Browser die Kandidaten. */
+EM_JS(void, win_js_text_rect, (int id, int x, int y, int w, int h), {
+    const win = globalThis.nhalWin.wins[id];
+    const r = win.canvas.getBoundingClientRect();
+    const s = win.text.style;
+    s.left = (r.left + x) + "px";
+    s.top = (r.top + y) + "px";
+    s.width = Math.max(1, w) + "px";
+    s.height = Math.max(1, h) + "px";
 })
 
 EM_JS(void, win_js_fullscreen, (int id, int on), {
@@ -355,6 +400,28 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
+    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+    if (!find(id)) return no_window();
+    win_js_set_cursor((int)id, (int)cursor);
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_clipboard(const char* utf8) {
+    win_js_set_clip(utf8);
+    return nhal_status_ok();
+}
+
+static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
+    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+    *out_len = (size_t)win_js_clip_len();
+    if (out && capacity) {
+        /* stringToUTF8 schreibt höchstens capacity-1 Bytes plus Null und schneidet an Zeichengrenzen. */
+        win_js_clip_copy(out, (int)(capacity > 0x7FFFFFFFu ? 0x7FFFFFFFu : capacity));
+    }
+    return nhal_status_ok();
+}
+
 /* Browser erlauben Pointer Lock und Vollbild nur nach einer Nutzeraktion;
  * NHAL fordert sofort an und holt es beim nächsten Klick nach. */
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
@@ -374,6 +441,12 @@ static bool win_is_fullscreen(uint32_t id) { return find(id) && win_js_is_fullsc
 static nhal_status win_raise(uint32_t id) {
     if (!find(id)) return no_window();
     return nhal_status_ok(); /* eine Seite kann sich nicht nach vorn holen */
+}
+
+static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t w, uint32_t h) {
+    if (!find(id)) return no_window();
+    win_js_text_rect((int)id, (int)x, (int)y, (int)(w > 0x7FFFFFFFu ? 0x7FFFFFFFu : w), (int)(h > 0x7FFFFFFFu ? 0x7FFFFFFFu : h));
+    return nhal_status_ok();
 }
 
 static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
@@ -449,7 +522,8 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     win_run,
-    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
+    win_set_cursor, win_set_clipboard, win_clipboard,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

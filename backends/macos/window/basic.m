@@ -38,6 +38,9 @@ typedef struct mac_window {
     bool fullscreen;      /* randlos über den ganzen Bildschirm */
     NSRect before_fs;     /* Rahmen vor dem Vollbild */
     NSWindowStyleMask style_before_fs;
+    bool has_text_rect;   /* set_text_input_rect gerufen */
+    NSRect text_rect;     /* Punkte im (gespiegelten) View, Ursprung oben links */
+    nhal_window_cursor cursor; /* set_cursor; gilt über die Cursor-Rects des Views */
 } mac_window;
 
 static mac_window g_win[MAX_WINDOWS];
@@ -153,6 +156,7 @@ static void reset(mac_window* w) {
     w->text_input = false;
     w->high_dpi = false;
     w->cursor_hidden = false;
+    w->cursor = NHAL_CURSOR_ARROW;
     w->buttons = 0;
 }
 
@@ -217,6 +221,41 @@ static void push_resize(const mac_window* w) {
 
 /* ── View ──────────────────────────────────────────────────────────────── */
 
+/* ── Mauszeiger ────────────────────────────────────────────────────────── */
+
+/* Schräge Pfeile gibt es öffentlich erst ab macOS 15; davor die Zeiger, die das
+ * System selbst an Fensterecken zeigt (nicht öffentlich, daher über
+ * respondsToSelector), sonst das Fadenkreuz. */
+static NSCursor* diagonal_cursor(bool nesw) {
+    if (@available(macOS 15.0, *)) {
+        return [NSCursor frameResizeCursorFromPosition:nesw ? NSCursorFrameResizePositionTopRight
+                                                            : NSCursorFrameResizePositionTopLeft
+                                          inDirections:NSCursorFrameResizeDirectionsAll];
+    }
+    SEL sel = NSSelectorFromString(nesw ? @"_windowResizeNorthEastSouthWestCursor"
+                                        : @"_windowResizeNorthWestSouthEastCursor");
+    if ([NSCursor respondsToSelector:sel]) {
+        NSCursor* (*get)(id, SEL) = (NSCursor * (*)(id, SEL))[NSCursor methodForSelector:sel];
+        NSCursor* c = get([NSCursor class], sel);
+        if (c) return c;
+    }
+    return NSCursor.crosshairCursor;
+}
+
+static NSCursor* ns_cursor(nhal_window_cursor c) {
+    switch (c) {
+    case NHAL_CURSOR_TEXT: return NSCursor.IBeamCursor;
+    case NHAL_CURSOR_HAND: return NSCursor.pointingHandCursor;
+    case NHAL_CURSOR_RESIZE_EW: return NSCursor.resizeLeftRightCursor;
+    case NHAL_CURSOR_RESIZE_NS: return NSCursor.resizeUpDownCursor;
+    case NHAL_CURSOR_RESIZE_NESW: return diagonal_cursor(true);
+    case NHAL_CURSOR_RESIZE_NWSE: return diagonal_cursor(false);
+    case NHAL_CURSOR_RESIZE_ALL: return NSCursor.openHandCursor;
+    case NHAL_CURSOR_NOT_ALLOWED: return NSCursor.operationNotAllowedCursor;
+    default: return NSCursor.arrowCursor;
+    }
+}
+
 @interface NHALView : NSView <NSTextInputClient, NSDraggingDestination>
 @property(nonatomic) uint32_t wid;
 @property(nonatomic, strong) NSString* marked;
@@ -240,6 +279,12 @@ static void push_resize(const mac_window* w) {
 }
 
 - (mac_window*)win { return find(self.wid); }
+
+/* set_cursor: macOS setzt den Zeiger über die Cursor-Rects bei jeder Bewegung neu. */
+- (void)resetCursorRects {
+    mac_window* w = [self win];
+    [self addCursorRect:self.bounds cursor:ns_cursor(w ? w->cursor : NHAL_CURSOR_ARROW)];
+}
 
 - (NSPoint)pos:(NSEvent*)ev { return [self convertPoint:ev.locationInWindow fromView:nil]; }
 
@@ -427,10 +472,13 @@ static NSString* plain(id s) { return [s isKindOfClass:[NSAttributedString class
     return nil;
 }
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return NSNotFound; }
+/* Dorthin legt macOS das Kandidatenfenster: set_text_input_rect, sonst die linke obere Ecke. */
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
     (void)r;
     (void)a;
-    const NSRect inWindow = [self convertRect:self.bounds toView:nil];
+    const mac_window* w = find(self.wid);
+    const NSRect local = w && w->has_text_rect ? w->text_rect : NSMakeRect(0, 0, 0, 0);
+    const NSRect inWindow = [self convertRect:local toView:nil];
     return [self.window convertRectToScreen:inWindow];
 }
 - (void)doCommandBySelector:(SEL)sel { (void)sel; } /* kein Piepton bei Pfeilen, Enter, … */
@@ -765,6 +813,50 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
+    if (!NSThread.isMainThread) return not_main();
+    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    if (w->cursor == cursor) return nhal_status_ok();
+    w->cursor = cursor;
+    [w->window invalidateCursorRectsForView:w->view];
+    /* Steht der Zeiger schon über dem Fenster, sofort umstellen (die Rects greifen erst bei der nächsten Bewegung). */
+    const NSPoint p = [w->view convertPoint:w->window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (w->window.isKeyWindow && NSPointInRect(p, w->view.bounds)) [ns_cursor(cursor) set];
+    return nhal_status_ok();
+}
+
+static nhal_status win_set_clipboard(const char* utf8) {
+    if (!NSThread.isMainThread) return not_main();
+    NSPasteboard* pb = NSPasteboard.generalPasteboard;
+    [pb clearContents];
+    if (!utf8 || !*utf8) return nhal_status_ok();
+    NSString* text = [NSString stringWithUTF8String:utf8];
+    if (!text) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Text ist kein gültiges UTF-8");
+    if (![pb setString:text forType:NSPasteboardTypeString])
+        return nhal_status_error(NHAL_ERR_IO, "Zwischenablage nimmt den Text nicht an");
+    return nhal_status_ok();
+}
+
+static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
+    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+    *out_len = 0;
+    if (out && capacity) out[0] = '\0';
+    if (!NSThread.isMainThread) return not_main();
+    NSString* text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    const char* u = text ? text.UTF8String : NULL;
+    if (!u) return nhal_status_ok();
+    const size_t n = strlen(u);
+    *out_len = n;
+    if (out && capacity) {
+        const size_t k = n < capacity - 1 ? n : capacity - 1;
+        memcpy(out, u, k);
+        out[k] = '\0';
+    }
+    return nhal_status_ok();
+}
+
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
     if (!NSThread.isMainThread) return not_main();
     mac_window* w = find(id);
@@ -817,6 +909,16 @@ static nhal_status win_raise(uint32_t id) {
     if (!w) return no_window();
     if (w->window.isMiniaturized) [w->window deminiaturize:nil];
     bring_front(w);
+    return nhal_status_ok();
+}
+
+static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t w_, uint32_t h) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    w->has_text_rect = true;
+    w->text_rect = NSMakeRect(x, y, w_, h); /* View ist gespiegelt: y wächst nach unten */
+    [w->view.inputContext invalidateCharacterCoordinates];
     return nhal_status_ok();
 }
 
@@ -904,7 +1006,8 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
-    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
+    win_set_cursor, win_set_clipboard, win_clipboard,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

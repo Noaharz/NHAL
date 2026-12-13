@@ -343,8 +343,11 @@ fn ui(ctx: &Context, gpu: &nhal::Gpu<'_>) {
     assert_eq!(st.name, "Ali ü");
     ui_frame(&mut ui, &mut st, &UiInput { keys: KEY_BACKSPACE, ..none.clone() });
     assert_eq!(st.name, "Ali ");
+    let caret = ui.text_cursor().expect("Textcursor im fokussierten Feld");
+    assert!(caret.x > st.r_text.x && caret.x < st.r_text.x + st.r_text.w && caret.h > 0.0);
     ui_frame(&mut ui, &mut st, &UiInput { keys: KEY_ENTER, ..none.clone() });
     assert!(!ui.want_keyboard());
+    assert!(ui.text_cursor().is_none());
 
     let (tx, ty) = (st.win.x + 60., st.win.y + 6.);
     ui_frame(&mut ui, &mut st, &at(tx, ty, MOUSE_LEFT));
@@ -383,6 +386,7 @@ fn surface(ctx: &Context, gpu: &nhal::Gpu<'_>) {
             return;
         }
     };
+    win.set_text_input_rect(4, 2, 1, 12).unwrap(); /* Kandidatenfenster der Eingabemethode */
     let mut surf = match gpu.surface(&win) {
         Ok(s) => s,
         Err(e) => {

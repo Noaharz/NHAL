@@ -15,6 +15,7 @@
 #include "nhal/features/window/basic.h"
 #include "check.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __EMSCRIPTEN__
@@ -31,7 +32,11 @@
 #endif
 #endif
 #ifdef _WIN32
+#include <imm.h>
 #include <shellapi.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "imm32.lib")
+#endif
 #endif
 #if defined(__linux__)
 #include <X11/Xatom.h>
@@ -363,6 +368,95 @@ static void step_xdnd(void) {
 /* ── Schritte ──────────────────────────────────────────────────────────── */
 
 /* Zeiger fangen, Vollbild, Lage: ohne Fokus (verstecktes Fenster) fängt nichts wirklich. */
+/* Kandidatenfenster der Eingabemethode: Lage setzen; auf macOS und Windows auch zurücklesen. */
+#if defined(__APPLE__)
+typedef struct { double x, y, w, h; } t_rect;
+typedef struct { unsigned long location, length; } t_range;
+static t_rect first_rect(void) {
+    nhal_window_native n;
+    W->native(g_win, &n);
+    return ((t_rect(*)(id, SEL, t_range, void*))objc_msgSend)((id)n.handle, sel_registerName("firstRectForCharacterRange:actualRange:"),
+                                                                (t_range){ 0, 0 }, NULL);
+}
+#endif
+
+static void test_text_rect(void) {
+    CHECK(nhal_window_has_text_rect(W));
+    if (!nhal_window_has_text_rect(W)) return;
+    CHECK(W->set_text_input_rect(9999, 0, 0, 1, 1).code == NHAL_ERR_NOT_FOUND);
+    CHECK_OK(W->set_text_input_rect(g_win, 10, 20, 2, 16));
+#if defined(__APPLE__)
+    const t_rect a = first_rect();
+    CHECK_OK(W->set_text_input_rect(g_win, 40, 70, 2, 16));
+    const t_rect b = first_rect();
+    /* Bildschirm: y wächst nach oben, also 50 Punkte tiefer = y kleiner. */
+    CHECK(b.x - a.x == 30.0 && a.y - b.y == 50.0 && b.w == 2.0 && b.h == 16.0);
+    printf("window_test: Kandidatenfenster folgt dem Textcursor (macOS, um 30/50 Punkte verschoben)\n");
+#elif defined(_WIN32)
+    CHECK_OK(W->set_text_input_rect(g_win, 40, 70, 2, 16));
+    nhal_window_native n;
+    W->native(g_win, &n);
+    nhal_window_size sz;
+    W->size(g_win, &sz);
+    const HIMC imc = ImmGetContext((HWND)n.handle);
+    if (imc) {
+        CANDIDATEFORM c;
+        memset(&c, 0, sizeof c);
+        CHECK(ImmGetCandidateWindow(imc, 0, &c));
+        const LONG x = (LONG)(40.0f * sz.scale + 0.5f), y = (LONG)(70.0f * sz.scale + 0.5f);
+        CHECK(c.dwStyle == CFS_EXCLUDE && c.rcArea.left == x && c.rcArea.top == y);
+        ImmReleaseContext((HWND)n.handle, imc);
+        printf("window_test: Kandidatenfenster bei %ld/%ld Pixeln gesetzt (Windows)\n", (long)x, (long)y);
+    } else {
+        printf("window_test: keine Eingabemethode – Kandidatenfenster nur gesetzt\n");
+    }
+#else
+    CHECK_OK(W->set_text_input_rect(g_win, 40, 70, 0, 0));
+    printf("window_test: Kandidatenfenster gesetzt\n");
+#endif
+}
+
+/* Zeigerformen und Zwischenablage. Der Text, der vorher in der Ablage stand, kommt danach zurück. */
+static void test_clipboard_cursor(void) {
+    CHECK(nhal_window_has_clipboard(W));
+    if (!nhal_window_has_clipboard(W)) return;
+    CHECK(W->set_cursor(9999, NHAL_CURSOR_HAND).code == NHAL_ERR_NOT_FOUND);
+    CHECK(W->set_cursor(g_win, NHAL_CURSOR_COUNT).code == NHAL_ERR_INVALID_ARGUMENT);
+    for (int c = 0; c < (int)NHAL_CURSOR_COUNT; ++c) CHECK_OK(W->set_cursor(g_win, (nhal_window_cursor)c));
+    CHECK_OK(W->set_cursor(g_win, NHAL_CURSOR_ARROW));
+
+    size_t n = 0;
+    CHECK(W->clipboard_text(NULL, 0, NULL).code == NHAL_ERR_INVALID_ARGUMENT);
+    char* old = NULL;
+    size_t old_n = 0;
+    if (W->clipboard_text(NULL, 0, &old_n).code == NHAL_OK && old_n) {
+        old = (char*)malloc(old_n + 1);
+        if (old) W->clipboard_text(old, old_n + 1, &old_n);
+    }
+    const char* t = "Zwischenablage: \xc3\xa4\xc3\xb6\xc3\xbc \xe2\x82\xac";   /* äöü € */
+    const nhal_status st = W->set_clipboard_text(t);
+    if (st.code == NHAL_ERR_UNSUPPORTED || st.code == NHAL_ERR_UNAVAILABLE) {
+        printf("window_test: Zwischenablage hier nicht da (%s)\n", st.reason);
+        free(old);
+        return;
+    }
+    CHECK_OK(st);
+    CHECK_OK(W->clipboard_text(NULL, 0, &n));
+    CHECK(n == strlen(t));
+    char buf[64];
+    CHECK_OK(W->clipboard_text(buf, sizeof buf, &n));
+    CHECK(strcmp(buf, t) == 0);
+    char small[8];
+    CHECK_OK(W->clipboard_text(small, sizeof small, &n));
+    CHECK(n == strlen(t) && strlen(small) == 7 && memcmp(small, t, 7) == 0);
+    CHECK_OK(W->set_clipboard_text(""));
+    CHECK_OK(W->clipboard_text(buf, sizeof buf, &n));
+    CHECK(n == 0 && buf[0] == '\0');
+    W->set_clipboard_text(old);
+    free(old);
+    printf("window_test: Zwischenablage hin und zurück (UTF-8, gekürzt, leer), %d Zeigerformen\n", (int)NHAL_CURSOR_COUNT);
+}
+
 static void test_control(void) {
     CHECK(nhal_window_has_control(W));
     if (!nhal_window_has_control(W)) return;
@@ -441,6 +535,8 @@ static void step_setup(void) {
     CHECK_OK(W->set_title(g_win, "NHAL – Titel"));
     CHECK(W->size(9999, &sz).code == NHAL_ERR_NOT_FOUND);
     test_control();
+    test_text_rect();
+    test_clipboard_cursor();
 
     /* Tasten über den Weg der Plattform, mit Text. */
     CHECK_OK(W->inject_key(g_win, NHAL_KEY_W, true, 0));

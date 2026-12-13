@@ -58,6 +58,8 @@ struct nhal_ui {
 
     uint32_t active, focus;
     size_t caret;
+    bool caret_valid;          /* Textcursor in diesem Frame gezeichnet */
+    nhal_gfx2d_rect caret_rect;
     bool focus_seen, focus_clicked;
     float drag_dx, drag_dy;
 
@@ -274,6 +276,7 @@ static void root_area(nhal_ui* ui) {
 static void ui_begin_frame(nhal_ui* ui, const nhal_ui_input* in) {
     if (!ui || !in) return;
     ui->in = *in;
+    ui->caret_valid = false;
     ui->mouse_in = in->mouse_x >= 0 && in->mouse_y >= 0 && in->mouse_x < in->width && in->mouse_y < in->height;
     ui->down = (in->mouse_buttons & NHAL_UI_MOUSE_LEFT) != 0;
     ui->pressed = ui->down && !ui->was_down;
@@ -303,6 +306,12 @@ static void ui_end_frame(nhal_ui* ui) {
 
 static bool ui_want_mouse(const nhal_ui* ui) { return ui && (ui->want_mouse || ui->active != 0); }
 static bool ui_want_keyboard(const nhal_ui* ui) { return ui && ui->focus != 0; }
+
+static bool ui_text_cursor(const nhal_ui* ui, nhal_gfx2d_rect* out) {
+    if (!ui || !out || !ui->caret_valid || !ui->focus) return false;
+    *out = ui->caret_rect;
+    return true;
+}
 
 /* ── Fenster ───────────────────────────────────────────────────────────── */
 
@@ -556,6 +565,8 @@ static bool ui_text_input(nhal_ui* ui, const char* label, char* buf, size_t cap)
         prefix[n] = '\0';
         const float cx = tx + text_w(ui, prefix);
         fill(ui, (nhal_gfx2d_rect){ cx, ty, (float)ui->st.scale, ui->glyph_h }, ui->st.accent);
+        ui->caret_rect = (nhal_gfx2d_rect){ cx, ty, (float)ui->st.scale, ui->glyph_h };
+        ui->caret_valid = true;
     }
     ui->g->set_clip(ui->b, &ui->clip);
     text_at(ui, r.x + fw + ui->st.spacing, ty, ui->st.text, shown);
@@ -805,6 +816,7 @@ static const nhal_ui_basic_v1 table = {
     ui_tree_node, ui_tree_pop, ui_selectable,
     ui_table_begin, ui_table_header, ui_table_next_column, ui_table_end,
     ui_set_font,
+    ui_text_cursor,
 };
 
 const nhal_feature_impl nhal_impl_ui_basic = { 1u, feature_init, feature_shutdown, &table };

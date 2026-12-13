@@ -775,6 +775,7 @@ pub struct nhal_window_basic_v1 {
     pub fullscreen: unsafe extern "C" fn(u32) -> bool,
     pub raise: unsafe extern "C" fn(u32) -> nhal_status,
     pub set_position: unsafe extern "C" fn(u32, i32, i32) -> nhal_status,
+    pub set_text_input_rect: unsafe extern "C" fn(u32, i32, i32, u32, u32) -> nhal_status,
 }
 
 const _: () = assert!(std::mem::size_of::<nhal_input_event>() == 64);
@@ -1470,8 +1471,9 @@ pub struct nhal_ui_basic_v1 {
     pub table_next_column: unsafe extern "C" fn(Ui),
     pub table_end: unsafe extern "C" fn(Ui),
     pub set_font: unsafe extern "C" fn(Ui, *const nhal_gfx2d_font, f32),
+    pub text_cursor: unsafe extern "C" fn(UiC, *mut nhal_gfx2d_rect) -> bool,
 }
-const _: () = assert!(std::mem::size_of::<nhal_ui_basic_v1>() == 240);
+const _: () = assert!(std::mem::size_of::<nhal_ui_basic_v1>() == 248);
 const _: () = assert!(std::mem::size_of::<nhal_ui_input>() == 40);
 const _: () = assert!(std::mem::size_of::<nhal_ui_style>() == 52);
 

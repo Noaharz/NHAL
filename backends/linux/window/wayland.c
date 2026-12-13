@@ -439,7 +439,10 @@ typedef struct w_window {
     uint32_t outputs; /* Bit i: liegt auf L.out[i] */
     bool high_dpi, resizable, borderless, configured, visible;
     bool focused, text_input, cursor_hidden;
+    nhal_window_cursor cursor; /* set_cursor: Name im Zeiger-Thema */
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / gerade gefangen; Vollbild gewünscht */
+    bool has_text_rect;                /* set_text_input_rect gerufen */
+    int32_t text_rect[4];              /* x, y, w, h in Punkten (Oberflächen-Koordinaten) */
     char title[256];
     float mx, my;
     uint32_t buttons, last_button, clicks;
@@ -849,14 +852,33 @@ static void drop_role(w_window* w) {
 
 /* ── Zeiger ────────────────────────────────────────────────────────────── */
 
+/* set_cursor: Namen nach der CSS-/freedesktop-Konvention (neuere Themen), dahinter die alten X-Namen;
+ * fehlt beides im Thema, der normale Pfeil. */
+static struct wl_cursor* theme_cursor(nhal_window_cursor c) {
+    static const char* const names[NHAL_CURSOR_COUNT][2] = {
+        { "default", "left_ptr" },        { "text", "xterm" },
+        { "pointer", "hand2" },           { "ew-resize", "sb_h_double_arrow" },
+        { "ns-resize", "sb_v_double_arrow" }, { "nesw-resize", "top_right_corner" },
+        { "nwse-resize", "top_left_corner" }, { "move", "fleur" },
+        { "not-allowed", "crossed_circle" },
+    };
+    if (!L.theme) return NULL;
+    if ((unsigned)c >= NHAL_CURSOR_COUNT) c = NHAL_CURSOR_ARROW;
+    for (int k = 0; k < 2; ++k) {
+        struct wl_cursor* r = wl_cursor_theme_get_cursor(L.theme, names[c][k]);
+        if (r) return r;
+    }
+    struct wl_cursor* r = wl_cursor_theme_get_cursor(L.theme, "left_ptr");
+    return r ? r : wl_cursor_theme_get_cursor(L.theme, "default");
+}
+
 static void apply_cursor(void) {
     if (!L.pointer || !L.pointer_win) return;
     if (L.pointer_win->cursor_hidden || L.pointer_win->locked || !L.theme || !L.cursor_surface) {
         wl_pointer_set_cursor(L.pointer, L.pointer_serial, NULL, 0, 0);
         return;
     }
-    struct wl_cursor* c = wl_cursor_theme_get_cursor(L.theme, "left_ptr");
-    if (!c) c = wl_cursor_theme_get_cursor(L.theme, "default");
+    struct wl_cursor* c = theme_cursor(L.pointer_win->cursor);
     if (!c || !c->image_count) return;
     struct wl_cursor_image* img = c->images[0];
     struct wl_buffer* buf = wl_cursor_image_get_buffer(img);
@@ -1312,7 +1334,7 @@ static void tool_proximity_in(void* d, struct zwp_tablet_tool_v2* t, uint32_t se
     L.tools[i].window = w->id;
     L.tools[i].serial = serial;
     /* Zeiger wie bei der Maus (ohne set_cursor zeigt der Compositor keinen) */
-    struct wl_cursor* c = L.theme ? wl_cursor_theme_get_cursor(L.theme, "left_ptr") : NULL;
+    struct wl_cursor* c = theme_cursor(w->cursor);
     if (c && c->image_count && L.cursor_surface && !w->cursor_hidden) {
         struct wl_cursor_image* img = c->images[0];
         struct wl_buffer* buf = wl_cursor_image_get_buffer(img);
@@ -1459,6 +1481,9 @@ static void ti_update(void) {
     L.ti_enabled = want;
     ti_request(want ? 1u : 2u); /* enable / disable */
     if (want) wl_proxy_marshal_flags((struct wl_proxy*)L.ti, 5, NULL, 1, 0, 0u, 0u); /* set_content_type: normal */
+    if (want && w->has_text_rect) /* set_cursor_rectangle */
+        wl_proxy_marshal_flags((struct wl_proxy*)L.ti, 6, NULL, 1, 0, w->text_rect[0], w->text_rect[1], w->text_rect[2],
+                               w->text_rect[3]);
     ti_request(7u);                                                                  /* commit */
     wl_display_flush(L.dpy);
 }
@@ -1810,6 +1835,30 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     return nhal_status_ok();
 }
 
+static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
+    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->cursor = cursor;
+    if (L.pointer_win == w) apply_cursor();
+    wl_display_flush(L.dpy);
+    return nhal_status_ok();
+}
+
+/* Zwischenablage unter Wayland läuft über wl_data_source (Senden an andere Clients) und das
+ * Auswahl-Angebot (dd_selection, Lesen über eine Pipe). Das ist noch nicht gebaut — ehrlich gemeldet. */
+static nhal_status win_set_clipboard(const char* utf8) {
+    (void)utf8;
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter Wayland noch nicht gebaut");
+}
+
+static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
+    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+    *out_len = 0;
+    if (out && capacity) out[0] = '\0';
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter Wayland noch nicht gebaut");
+}
+
 /* Zeiger fangen über pointer-constraints (Sperre „persistent“: der Compositor
  * fängt neu, sobald das Fenster wieder den Zeiger hat) und relative-pointer. */
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
@@ -1869,6 +1918,23 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
 static nhal_status win_raise(uint32_t id) {
     if (!find(id)) return no_window();
     return nhal_status_ok(); /* unter Wayland entscheidet der Compositor über Lage und Fokus */
+}
+
+static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t cw, uint32_t ch) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->has_text_rect = true;
+    w->text_rect[0] = x;
+    w->text_rect[1] = y;
+    w->text_rect[2] = (int32_t)(cw > 0x7FFFFFFFu ? 0x7FFFFFFFu : cw);
+    w->text_rect[3] = (int32_t)(ch > 0x7FFFFFFFu ? 0x7FFFFFFFu : ch);
+    if (L.ti && L.ti_enabled && L.ti_window == id) {
+        wl_proxy_marshal_flags((struct wl_proxy*)L.ti, 6, NULL, 1, 0, w->text_rect[0], w->text_rect[1], w->text_rect[2],
+                               w->text_rect[3]);
+        ti_request(7u); /* commit */
+        wl_display_flush(L.dpy);
+    }
+    return nhal_status_ok();
 }
 
 static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
@@ -1991,7 +2057,8 @@ const nhal_window_basic_v1 nhal_linux_wayland_window = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
-    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
+    win_set_cursor, win_set_clipboard, win_clipboard,
 };
 
 nhal_status nhal_linux_wayland_init(const nhal_allocator* allocator) { return feature_init(allocator); }

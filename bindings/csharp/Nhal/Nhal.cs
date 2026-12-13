@@ -2104,6 +2104,14 @@ public sealed unsafe class Window : IDisposable
     }
     /// <summary>Zentriert auf dem Bildschirm des Fensters.</summary>
     public void Center() => SetPosition(int.MaxValue, int.MaxValue);
+    /// <summary>Lage des Textcursors in Punkten (relativ zum Fensterinhalt): Dort zeigt das System
+    /// die Kandidaten der Eingabemethode (Japanisch, Chinesisch, Koreanisch).</summary>
+    public void SetTextInputRect(int x, int y, uint width, uint height)
+    {
+        if (_t->StructSize < (uint)Marshal.OffsetOf<N.WindowBasicV1>(nameof(N.WindowBasicV1.SetTextInputRect)) + (uint)IntPtr.Size)
+            throw new NhalException(Code.Unsupported, "window.basic", "set_text_input_rect fehlt in diesem Backend");
+        NhalException.Check(_t->SetTextInputRect(Id, x, y, width, height));
+    }
     /// <summary>Tastendruck durch den Weg der Plattform schicken.</summary>
     public void InjectKey(Key key, bool down, Mods mods = Mods.None) =>
         NhalException.Check(_t->InjectKey(Id, (int)key, down ? (byte)1 : (byte)0, (uint)mods));
@@ -3699,6 +3707,17 @@ public sealed unsafe class Ui : IDisposable
     public void TableEnd() => T->TableEnd(Raw);
     /// <summary>Schrift des Batches für allen Text; null = eingebaute 5×8-Schrift.</summary>
     public void SetFont(FontId? font, float scale = 1) => T->SetFont(Raw, font is null ? 0 : Batch.Font(font), scale);
+    /// <summary>Textcursor des fokussierten Textfelds aus diesem Frame (Pixel); null = kein Fokus.
+    /// Durch den Scale des Fensters geteilt an Window.SetTextInputRect geben.</summary>
+    public Rect2d? TextCursor
+    {
+        get
+        {
+            if (T->StructSize < (uint)Marshal.OffsetOf<N.UiBasicV1>(nameof(N.UiBasicV1.TextCursor)) + (uint)IntPtr.Size) return null;
+            Rect2d r;
+            return T->TextCursor(Raw, &r) != 0 ? r : null;
+        }
+    }
 
     public void Dispose()
     {

@@ -36,6 +36,12 @@ static nhal_status f_fullscreen(uint32_t w, bool e) { return B->set_fullscreen(w
 static bool f_is_fullscreen(uint32_t w) { return B->fullscreen(w); }
 static nhal_status f_raise(uint32_t w) { return B->raise(w); }
 static nhal_status f_position(uint32_t w, int32_t x, int32_t y) { return B->set_position(w, x, y); }
+static nhal_status f_text_rect(uint32_t w, int32_t x, int32_t y, uint32_t cw, uint32_t ch) {
+    return B->set_text_input_rect(w, x, y, cw, ch);
+}
+static nhal_status f_set_cursor(uint32_t w, nhal_window_cursor c) { return B->set_cursor(w, c); }
+static nhal_status f_set_clipboard(const char* t) { return B->set_clipboard_text(t); }
+static nhal_status f_clipboard(char* o, size_t cap, size_t* n) { return B->clipboard_text(o, cap, n); }
 
 static bool want_wayland(void) {
     const char* force = getenv("NHAL_WINDOW_BACKEND");
@@ -67,7 +73,8 @@ static const nhal_window_basic_v1 table = {
     f_text, f_cursor,
     f_push, f_inject,
     nhal_window_run_loop,
-    f_relative, f_fullscreen, f_is_fullscreen, f_raise, f_position,
+    f_relative, f_fullscreen, f_is_fullscreen, f_raise, f_position, f_text_rect,
+    f_set_cursor, f_set_clipboard, f_clipboard,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

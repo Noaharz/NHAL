@@ -2588,6 +2588,15 @@ impl Window<'_> {
         let (x, y) = at.unwrap_or((i32::MAX, i32::MAX)); /* NHAL_WINDOW_CENTERED */
         check(unsafe { (self.table.set_position)(self.id, x, y) })
     }
+    /// Lage des Textcursors in Punkten (relativ zum Fensterinhalt): Dort zeigt das System
+    /// die Kandidaten der Eingabemethode (Japanisch, Chinesisch, Koreanisch).
+    pub fn set_text_input_rect(&self, x: i32, y: i32, w: u32, h: u32) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_window_basic_v1, set_text_input_rect) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing("window.basic", "set_text_input_rect"));
+        }
+        check(unsafe { (self.table.set_text_input_rect)(self.id, x, y, w, h) })
+    }
     /// Tastendruck durch den Weg der Plattform schicken (prüft auch die Übersetzung).
     pub fn inject_key(&self, key: Key, down: bool, mods: u32) -> Result<(), Error> {
         check(unsafe { (self.table.inject_key)(self.id, key.0 as c_int, down, mods) })
@@ -4703,6 +4712,16 @@ impl<'a, 't> Ui<'a, 't> {
             None => std::ptr::null(),
         };
         unsafe { (self.table.set_font)(self.raw, f, scale) }
+    }
+    /// Textcursor des fokussierten Textfelds aus diesem Frame (Pixel); None = kein Fokus.
+    /// Durch den scale des Fensters geteilt an `Window::set_text_input_rect` geben.
+    pub fn text_cursor(&self) -> Option<Rect2d> {
+        let end = std::mem::offset_of!(sys::nhal_ui_basic_v1, text_cursor) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return None;
+        }
+        let mut r = Rect2d { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        unsafe { (self.table.text_cursor)(self.raw, &mut r) }.then_some(r)
     }
 }
 

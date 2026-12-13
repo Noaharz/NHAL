@@ -211,6 +211,14 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   native Objekt holt `gfx.device` selbst über `window.basic`. Rust
   (`Gpu::surface`) und C# (`CreateSurface`) nutzen nur noch diesen Weg;
   `gfx_window_test` malt und liest zurück.
+- **Eingabemethoden, Kandidatenfenster (2026-12):** ✅ `window.basic`
+  `set_text_input_rect` (hinten angehängt, `nhal_window_has_text_rect`):
+  Kandidaten für Japanisch, Chinesisch, Koreanisch am Textcursor – macOS über
+  `firstRectForCharacterRange` (im Test zurückgelesen), Windows über
+  `ImmSetCandidateWindow` (im Test zurückgelesen), X11 `XNSpotLocation`,
+  Wayland `set_cursor_rectangle`, Web über das unsichtbare Textfeld.
+  ✅ `ui.basic` `text_cursor` liefert dafür den Cursor des fokussierten
+  Textfelds. Rust und C# angebunden.
 
 ## Offene Designfragen
 

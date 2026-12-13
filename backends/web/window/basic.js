@@ -23,7 +23,7 @@ addToLibrary({
       text.setAttribute("autocomplete", "off");
       text.setAttribute("autocapitalize", "off");
       text.setAttribute("spellcheck", "false");
-      text.style.cssText = "position:fixed;left:-1000px;top:0;width:1px;height:1px;opacity:0;";
+      text.style.cssText = "position:fixed;left:-1000px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
       document.body.appendChild(text);
       canvas.tabIndex = 0;
       if (created || !canvas.style.width) {
@@ -133,6 +133,13 @@ addToLibrary({
       canvas.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { const p = pos(e); put(14, e.timeStamp / 1000, [], [p[0], p[1]]); } }, opt);
       canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") { const p = pos(e); put(15, e.timeStamp / 1000, [], [p[0], p[1]]); } }, opt);
       canvas.addEventListener("contextmenu", (e) => e.preventDefault(), opt);
+      // Eingefügter Text wird die Zwischenablage, die clipboard_text liefert (siehe basic.c).
+      const onPaste = (e) => {
+          const t = e.clipboardData && e.clipboardData.getData("text/plain");
+          if (typeof t === "string") g.clip = t;
+      };
+      canvas.addEventListener("paste", onPaste, opt);
+      text.addEventListener("paste", onPaste, opt);
       canvas.style.touchAction = "none";
       canvas.addEventListener("wheel", (e) => {
           e.preventDefault();

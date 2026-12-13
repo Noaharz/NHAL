@@ -34,6 +34,8 @@
 
 #include "nhal/features/gfx2d/batch.h"
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -144,7 +146,20 @@ typedef struct nhal_ui_basic_v1 {
      * scale wie in gfx2d text() (0 = 1). font NULL = wieder die eingebaute
      * 5×8-Schrift mit style.scale. Die Schrift muss leben, solange sie gilt. */
     void (*set_font)(nhal_ui* ui, const nhal_gfx2d_font* font, float scale);
+
+    /* ── Eingabemethode (hinten angefügt, nhal_ui_has_text_cursor) ─────── */
+    /* Textcursor des fokussierten Textfelds aus diesem Frame, in Pixeln wie
+     * alle Lagen der UI. false = kein Textfeld hat den Fokus. Nach dem
+     * text_input-Aufruf bzw. nach end_frame() abfragen und – durch den scale
+     * des Fensters geteilt – an window.basic set_text_input_rect() geben;
+     * dann erscheinen die Kandidaten für Japanisch, Chinesisch, Koreanisch
+     * am Cursor. */
+    bool (*text_cursor)(const nhal_ui* ui, nhal_gfx2d_rect* out);
 } nhal_ui_basic_v1;
+
+static inline bool nhal_ui_has_text_cursor(const nhal_ui_basic_v1* u) {
+    return u && u->struct_size >= offsetof(nhal_ui_basic_v1, text_cursor) + sizeof u->text_cursor && u->text_cursor;
+}
 
 static inline const nhal_ui_basic_v1* nhal_get_ui_basic_v1(const nhal_context* ctx) {
     return (const nhal_ui_basic_v1*)nhal_get(ctx, NHAL_FEATURE_UI_BASIC, 1u);

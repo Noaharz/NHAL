@@ -32,6 +32,7 @@
 #include "common/window/queue.h"
 #include "common/window/run.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #define MAX_WINDOWS 16u
@@ -51,6 +52,10 @@ typedef struct w_window {
     bool relative, locked;     /* Zeiger fangen: gewünscht, gerade aktiv */
     bool fullscreen;
     bool no_activate; /* NHAL_WINDOW_NO_ACTIVATE */
+    bool has_text_rect;          /* set_text_input_rect gerufen */
+    nhal_window_cursor cursor;   /* set_cursor; WM_SETCURSOR setzt ihn im Inhalt */
+    int32_t text_x, text_y;      /* Punkte */
+    uint32_t text_w, text_h;
     WINDOWPLACEMENT before_fs; /* Lage vor dem Vollbild */
     LONG_PTR style_before_fs;
     float mx, my;
@@ -184,6 +189,23 @@ static w_window* find_hwnd(HWND h) {
 
 static nhal_status no_window(void) { return nhal_status_error(NHAL_ERR_NOT_FOUND, "Unbekanntes Fenster"); }
 
+/* set_cursor: Systemzeiger je Form (IDC_* gibt es für alle Formen). */
+static HCURSOR form_cursor(nhal_window_cursor c) {
+    LPCWSTR id = (LPCWSTR)IDC_ARROW;
+    switch (c) {
+    case NHAL_CURSOR_TEXT: id = (LPCWSTR)IDC_IBEAM; break;
+    case NHAL_CURSOR_HAND: id = (LPCWSTR)IDC_HAND; break;
+    case NHAL_CURSOR_RESIZE_EW: id = (LPCWSTR)IDC_SIZEWE; break;
+    case NHAL_CURSOR_RESIZE_NS: id = (LPCWSTR)IDC_SIZENS; break;
+    case NHAL_CURSOR_RESIZE_NESW: id = (LPCWSTR)IDC_SIZENESW; break;
+    case NHAL_CURSOR_RESIZE_NWSE: id = (LPCWSTR)IDC_SIZENWSE; break;
+    case NHAL_CURSOR_RESIZE_ALL: id = (LPCWSTR)IDC_SIZEALL; break;
+    case NHAL_CURSOR_NOT_ALLOWED: id = (LPCWSTR)IDC_NO; break;
+    default: break;
+    }
+    return LoadCursorW(NULL, id);
+}
+
 static float dpi_scale(HWND h) {
     const UINT dpi = X.dpi_for_window && h ? X.dpi_for_window(h) : 96u;
     return dpi ? (float)dpi / 96.0f : 1.0f;
@@ -299,7 +321,7 @@ static void lock_pointer(w_window* w, bool on) {
         SetCursor(NULL);
     } else {
         ClipCursor(NULL);
-        if (!w->cursor_hidden) SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+        if (!w->cursor_hidden) SetCursor(form_cursor(w->cursor));
     }
     w->locked = on;
 }
@@ -477,6 +499,33 @@ static bool on_pointer(w_window* w, UINT msg, WPARAM wp) {
 
 static unsigned scan_of(LPARAM lp) { return (unsigned)((lp >> 16) & 0xFF) | ((lp & (1 << 24)) ? 0x100u : 0u); }
 
+/* Kandidaten- und Kompositionsfenster der Eingabemethode an den Textcursor (Pixel im Fenster). */
+static void apply_text_rect(w_window* w) {
+    if (!w || !w->has_text_rect) return;
+    const HIMC imc = ImmGetContext(w->hwnd);
+    if (!imc) return;
+    const LONG x = (LONG)((float)w->text_x * w->scale + 0.5f), y = (LONG)((float)w->text_y * w->scale + 0.5f);
+    const LONG r = x + (LONG)((float)w->text_w * w->scale + 0.5f), b = y + (LONG)((float)w->text_h * w->scale + 0.5f);
+    COMPOSITIONFORM cf;
+    memset(&cf, 0, sizeof cf);
+    cf.dwStyle = CFS_POINT;
+    cf.ptCurrentPos.x = x;
+    cf.ptCurrentPos.y = y;
+    ImmSetCompositionWindow(imc, &cf);
+    CANDIDATEFORM cand;
+    memset(&cand, 0, sizeof cand);
+    cand.dwIndex = 0;
+    cand.dwStyle = CFS_EXCLUDE; /* Kandidaten neben, nicht über dem Rechteck */
+    cand.ptCurrentPos.x = x;
+    cand.ptCurrentPos.y = b;
+    cand.rcArea.left = x;
+    cand.rcArea.top = y;
+    cand.rcArea.right = r;
+    cand.rcArea.bottom = b;
+    ImmSetCandidateWindow(imc, &cand);
+    ImmReleaseContext(w->hwnd, imc);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     w_window* w = find_hwnd(h);
     if (!w) return DefWindowProcW(h, msg, wp, lp);
@@ -579,8 +628,8 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SETCURSOR:
-        if ((w->cursor_hidden || w->locked) && LOWORD(lp) == HTCLIENT) {
-            SetCursor(NULL);
+        if (LOWORD(lp) == HTCLIENT) {   /* im Inhalt: versteckt/gefangen oder die gesetzte Form */
+            SetCursor(w->cursor_hidden || w->locked ? NULL : form_cursor(w->cursor));
             return TRUE;
         }
         break;
@@ -589,7 +638,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_IME_SETCONTEXT:
         lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW; /* die App zeichnet die Vorschau */
         break;
-    case WM_IME_STARTCOMPOSITION: return 0;
+    case WM_IME_STARTCOMPOSITION:
+        apply_text_rect(w); /* manche Eingabemethoden setzen die Lage beim Start zurück */
+        return 0;
     case WM_IME_COMPOSITION:
         if (w->text_input && (lp & GCS_COMPSTR)) {
             const HIMC imc = ImmGetContext(h);
@@ -767,8 +818,95 @@ static nhal_status win_cursor(uint32_t id, bool visible) {
     if (!w) return no_window();
     w->cursor_hidden = !visible;
     POINT p;
-    if (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd) SetCursor(visible ? LoadCursorW(NULL, (LPCWSTR)IDC_ARROW) : NULL);
+    if (GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd) SetCursor(visible ? form_cursor(w->cursor) : NULL);
     return nhal_status_ok();
+}
+
+static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
+    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->cursor = cursor;
+    POINT p;
+    if (!w->cursor_hidden && !w->locked && GetCursorPos(&p) && WindowFromPoint(p) == w->hwnd) SetCursor(form_cursor(cursor));
+    return nhal_status_ok();
+}
+
+/* Zwischenablage: OpenClipboard braucht ein eigenes Fenster als Besitzer (mit NULL
+ * schlägt SetClipboardData fehl). Hält eine andere App sie gerade offen, kurz warten. */
+static HWND clipboard_owner(void) {
+    for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+        if (X.win[i].id && X.win[i].hwnd) return X.win[i].hwnd;
+    }
+    return NULL;
+}
+
+static bool open_clipboard(HWND owner) {
+    for (int k = 0; k < 10; ++k) {
+        if (OpenClipboard(owner)) return true;
+        Sleep(2);
+    }
+    return false;
+}
+
+static nhal_status win_set_clipboard(const char* utf8) {
+    const HWND owner = clipboard_owner();
+    if (!owner) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Zwischenablage braucht unter Windows ein offenes Fenster");
+    if (!open_clipboard(owner)) return nhal_status_error(NHAL_ERR_BUSY, "Zwischenablage ist von einer anderen App belegt");
+    EmptyClipboard();
+    nhal_status st = nhal_status_ok();
+    if (utf8 && *utf8) {
+        const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+        HGLOBAL mem = n > 0 ? GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)n * sizeof(wchar_t)) : NULL;
+        wchar_t* dst = mem ? (wchar_t*)GlobalLock(mem) : NULL;
+        if (n <= 0) {
+            st = nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Text ist kein gültiges UTF-8");
+        } else if (!dst) {
+            if (mem) GlobalFree(mem);
+            st = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Zwischenablage");
+        } else {
+            MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, n);
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) {   /* bei Erfolg gehört mem dem System */
+                GlobalFree(mem);
+                st = nhal_status_error(NHAL_ERR_IO, "Zwischenablage nimmt den Text nicht an");
+            }
+        }
+    }
+    CloseClipboard();
+    return st;
+}
+
+static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
+    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+    *out_len = 0;
+    if (out && capacity) out[0] = '\0';
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return nhal_status_ok();
+    if (!open_clipboard(clipboard_owner())) return nhal_status_error(NHAL_ERR_BUSY, "Zwischenablage ist von einer anderen App belegt");
+    nhal_status st = nhal_status_ok();
+    const HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t* src = h ? (const wchar_t*)GlobalLock(h) : NULL;
+    if (src) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, NULL, 0, NULL, NULL);   /* mit Null */
+        if (n > 1) {
+            *out_len = (size_t)(n - 1);
+            if (out && capacity) {
+                char* tmp = (char*)malloc((size_t)n);
+                if (!tmp) {
+                    st = nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Zwischenablage");
+                } else {
+                    WideCharToMultiByte(CP_UTF8, 0, src, -1, tmp, n, NULL, NULL);
+                    const size_t k = *out_len < capacity - 1 ? *out_len : capacity - 1;
+                    memcpy(out, tmp, k);
+                    out[k] = '\0';
+                    free(tmp);
+                }
+            }
+        }
+        GlobalUnlock(h);
+    }
+    CloseClipboard();
+    return st;
 }
 
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
@@ -825,6 +963,18 @@ static nhal_status win_raise(uint32_t id) {
     else if (!IsWindowVisible(w->hwnd)) ShowWindow(w->hwnd, SW_SHOW);
     BringWindowToTop(w->hwnd);
     SetForegroundWindow(w->hwnd); /* Windows darf das verweigern; dann blinkt die Taskleiste */
+    return nhal_status_ok();
+}
+
+static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t cw, uint32_t ch) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    w->has_text_rect = true;
+    w->text_x = x;
+    w->text_y = y;
+    w->text_w = cw;
+    w->text_h = ch;
+    apply_text_rect(w);
     return nhal_status_ok();
 }
 
@@ -917,7 +1067,8 @@ static const nhal_window_basic_v1 table = {
     win_text_input, win_cursor,
     win_push, win_inject_key,
     nhal_window_run_loop,
-    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position,
+    win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
+    win_set_cursor, win_set_clipboard, win_clipboard,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };
