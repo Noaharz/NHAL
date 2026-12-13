@@ -444,6 +444,7 @@ typedef struct w_window {
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / gerade gefangen; Vollbild gewünscht */
     bool has_text_rect;                /* set_text_input_rect gerufen */
     bool maximized;                    /* laut Compositor (configure) */
+    uint32_t normal_w, normal_h;       /* Größe vor dem Maximieren (für configure mit 0×0) */
     bool minimized;                    /* angefordert; xdg-shell meldet es nicht zurück */
     bool has_pending;                  /* set_state bei verstecktem Fenster: gilt mit show(true) */
     nhal_window_state pending;
@@ -639,7 +640,8 @@ static void xs_configure(void* d, struct xdg_surface* xs, uint32_t serial) {
     w_window* w = find((uint32_t)(uintptr_t)d);
     wl_proxy_marshal_flags((struct wl_proxy*)xs, 4, NULL, wl_proxy_get_version((struct wl_proxy*)xs), 0, serial);
     if (!w) return;
-    if (!w->configured) wl_surface_commit(w->surface);
+    /* Nach jedem ack ein commit: erst dann gilt der neue Zustand (z. B. maximiert) beim Compositor. */
+    wl_surface_commit(w->surface);
     w->configured = true;
 }
 static const struct xdg_surface_listener xs_listener = { xs_configure };
@@ -651,7 +653,19 @@ static void top_configure(void* d, struct xdg_toplevel* t, int32_t width, int32_
     bool max = false;
     const uint32_t* st = (const uint32_t*)states->data;
     for (size_t i = 0; st && i < states->size / sizeof *st; ++i) max = max || st[i] == 1u; /* XDG_TOPLEVEL_STATE_MAXIMIZED */
+    if (max && !w->maximized) {
+        w->normal_w = w->width;
+        w->normal_h = w->height;
+    }
+    const bool restored = !max && w->maximized;
     w->maximized = max;
+    if ((width <= 0 || height <= 0) && restored && w->resizable && w->normal_w && w->normal_h &&
+        (w->normal_w != w->width || w->normal_h != w->height)) {
+        w->width = w->normal_w; /* 0 = Größe wählt der Client: die von vor dem Maximieren */
+        w->height = w->normal_h;
+        push_resize(w);
+        return;
+    }
     if (width <= 0 || height <= 0) return; /* 0 = Größe wählt der Client */
     if ((uint32_t)width == w->width && (uint32_t)height == w->height) return;
     if (!w->resizable) return;
@@ -775,9 +789,23 @@ static void decor_configure(struct libdecor_frame* f, struct libdecor_configurat
     w_window* w = find((uint32_t)(uintptr_t)d);
     if (!w) return;
     int ws = 0;
-    if (D.window_state && D.window_state(c, &ws)) w->maximized = (ws & (1 << 1)) != 0; /* LIBDECOR_WINDOW_STATE_MAXIMIZED */
+    bool restored = false;
+    if (D.window_state && D.window_state(c, &ws)) {
+        const bool max = (ws & (1 << 1)) != 0; /* LIBDECOR_WINDOW_STATE_MAXIMIZED */
+        if (max && !w->maximized) {
+            w->normal_w = w->width;
+            w->normal_h = w->height;
+        }
+        restored = !max && w->maximized;
+        w->maximized = max;
+    }
     int cw = 0, ch = 0;
-    if (w->resizable && D.content_size(c, w->frame, &cw, &ch) && cw > 0 && ch > 0 &&
+    if (restored && w->resizable && w->normal_w && w->normal_h && !D.content_size(c, w->frame, &cw, &ch) &&
+        (w->normal_w != w->width || w->normal_h != w->height)) {
+        w->width = w->normal_w; /* keine Größe vorgegeben: die von vor dem Maximieren */
+        w->height = w->normal_h;
+        push_resize(w);
+    } else if (w->resizable && D.content_size(c, w->frame, &cw, &ch) && cw > 0 && ch > 0 &&
         ((uint32_t)cw != w->width || (uint32_t)ch != w->height)) {
         w->width = (uint32_t)cw;
         w->height = (uint32_t)ch;
