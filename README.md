@@ -15,7 +15,7 @@ Auswahl auf die jeweilige Plattform.
 > Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 35 Features:
 > System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
 > `fs.async_read`, `fs.async_write`, `fs.nworld`, `thread.scheduler`, `thread.basic`,
-> `net.socket_udp`, `net.socket_tcp`, `net.resolve`, `net.websocket`, `net.tls`, `ipc.local_socket`, `sys.shell`, `sys.info`,
+> `net.socket_udp`, `net.socket_tcp`, `net.resolve`, `net.websocket`, `net.tls`, `ipc.local_socket`, `proc.spawn`, `sys.shell`, `sys.info`,
 > `sys.process`, `sys.crash_report`), Fenster und Eingabe (`window.basic`, `input.state`,
 > `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan,
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,

@@ -393,6 +393,37 @@ public unsafe struct IpcLocalSocketV1
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct ProcDesc
+{
+    public uint StructSize;
+    public byte* Program;
+    public byte** Args;
+    public byte* Cwd;
+    public byte** Env;
+    public uint Flags;
+    public byte* StdoutFile;
+    public byte* StderrFile;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ProcExit { public int ExitCode, Signal; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct ProcSpawnV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<ProcDesc*, nint*, Status> Spawn;
+    public delegate* unmanaged[Cdecl]<nint, ulong> Pid;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Write;
+    public delegate* unmanaged[Cdecl]<nint, Status> CloseStdin;
+    public delegate* unmanaged[Cdecl]<nint, int, void*, nuint, nuint*, Status> Read;
+    public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, ProcExit*, Status> GetStatus;
+    public delegate* unmanaged[Cdecl]<nint, byte, Status> Terminate; // C bool
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct WsMessage
 {
     public nuint Size;

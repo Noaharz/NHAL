@@ -1,0 +1,31 @@
+id = "proc.spawn"
+version = 1
+status = "experimental"
+summary = "Andere Programme starten und beaufsichtigen (Argumente ohne Shell, Leitungen, Warten, Beenden der ganzen Gruppe)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/proc/spawn.c"]
+note = "posix_spawn in eigener Prozessgruppe, SIGTERM/SIGKILL an die Gruppe"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/proc/spawn.c"]
+note = "CreateProcessW im Job-Objekt (endet auch beim Absturz der App), Leitungen über Lese-Threads"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/proc/spawn.c"]
+note = "posix_spawn in eigener Prozessgruppe, SIGTERM/SIGKILL an die Gruppe"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht Prozessstart in xlibc (posix_spawn, waitpid)"
+
+[platforms.web]
+policy = "reject"
+note = "Ein Browser startet keine Programme"
+
+[platforms.console]
+policy = "external"

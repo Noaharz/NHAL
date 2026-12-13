@@ -1,6 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket, sys.crash_report, thread.scheduler, window.basic,
+// ipc.local_socket, proc.spawn, sys.crash_report, thread.scheduler, window.basic,
 // input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
 // compute.tensor_gpu, gfx2d.batch, ui.basic, gfx.allocator
 // und text.truetype.
@@ -269,6 +269,16 @@ public sealed unsafe class Context : IDisposable
         {
             var t = Table("ipc.local_socket", 1);
             return t == 0 ? null : new Ipc(this, (N.IpcLocalSocketV1*)t);
+        }
+    }
+
+    /// <summary>Programme starten und beaufsichtigen aus proc.spawn; null, wenn nicht aktiv.</summary>
+    public Processes? Processes
+    {
+        get
+        {
+            var t = Table("proc.spawn", 1);
+            return t == 0 ? null : new Processes(this, (N.ProcSpawnV1*)t);
         }
     }
 
@@ -1532,6 +1542,173 @@ public sealed unsafe class IpcSocket : IDisposable
     {
         if (_s != 0) _t->Close(_s);
         _s = 0;
+    }
+}
+
+/* ── proc.spawn ───────────────────────────────────────────────────────── */
+
+/// <summary>Optionen für Processes.Spawn (Bits wie NHAL_PROC_*).</summary>
+[Flags]
+public enum ProcFlags : uint
+{
+    None = 0,
+    /// <summary>Process.Write und CloseStdin; sonst ist die Eingabe leer.</summary>
+    PipeStdin = 1,
+    /// <summary>Process.Read(ProcStream.Stdout); sonst erbt das Programm die Ausgabe.</summary>
+    PipeStdout = 2,
+    PipeStderr = 4,
+    /// <summary>stderr dorthin, wohin stdout geht.</summary>
+    MergeStderr = 8,
+    /// <summary>Programm ohne Pfad im PATH suchen.</summary>
+    SearchPath = 16,
+    /// <summary>Läuft nach Dispose und dem Ende der App weiter.</summary>
+    KeepRunning = 32,
+}
+
+public enum ProcStream { Stdout = 0, Stderr = 1 }
+
+/// <summary>Ende eines Programms: Exit-Code oder (macOS/Linux) das Signal, an dem es starb.</summary>
+public readonly record struct ProcExit(int ExitCode, int Signal);
+
+/// <summary>Was Processes.Spawn außer Programm und Argumenten braucht.</summary>
+public sealed record SpawnOptions
+{
+    /// <summary>Arbeitsordner; null = der der App.</summary>
+    public string? Cwd { get; init; }
+    /// <summary>"NAME=WERT" setzt, "NAME" entfernt; null = Umgebung der App erben.</summary>
+    public IReadOnlyList<string>? Env { get; init; }
+    public ProcFlags Flags { get; init; }
+    /// <summary>Ausgabe an diese Datei anhängen.</summary>
+    public string? StdoutFile { get; init; }
+    public string? StderrFile { get; init; }
+}
+
+/// <summary>Andere Programme starten und beaufsichtigen (proc.spawn).</summary>
+public sealed unsafe class Processes
+{
+    readonly Context _ctx;
+    readonly N.ProcSpawnV1* _t;
+    internal Processes(Context ctx, N.ProcSpawnV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Startet program mit args (ohne Shell). NotFound = Programm oder Arbeitsordner fehlt.</summary>
+    public Process Spawn(string program, IReadOnlyList<string> args, SpawnOptions? options = null)
+    {
+        _ctx.EnsureAlive();
+        options ??= new SpawnOptions();
+        var mem = new List<nint>();
+        nint Str(string? v)
+        {
+            if (v is null) return 0;
+            var p = Marshal.StringToCoTaskMemUTF8(v);
+            mem.Add(p);
+            return p;
+        }
+        nint List(IReadOnlyList<string> items)
+        {
+            var p = Marshal.AllocCoTaskMem((items.Count + 1) * sizeof(nint));
+            mem.Add(p);
+            for (int i = 0; i < items.Count; ++i) Marshal.WriteIntPtr(p, i * sizeof(nint), Str(items[i]));
+            Marshal.WriteIntPtr(p, items.Count * sizeof(nint), 0);
+            return p;
+        }
+        try
+        {
+            var d = new N.ProcDesc
+            {
+                StructSize = (uint)sizeof(N.ProcDesc),
+                Program = (byte*)Str(program),
+                Args = (byte**)List(args),
+                Cwd = (byte*)Str(options.Cwd),
+                Env = options.Env is null ? null : (byte**)List(options.Env),
+                Flags = (uint)options.Flags,
+                StdoutFile = (byte*)Str(options.StdoutFile),
+                StderrFile = (byte*)Str(options.StderrFile),
+            };
+            nint h = 0;
+            NhalException.Check(_t->Spawn(&d, &h));
+            return new Process(_t, h);
+        }
+        finally
+        {
+            foreach (var p in mem) Marshal.FreeCoTaskMem(p);
+        }
+    }
+}
+
+/// <summary>Ein gestartetes Programm. Dispose beendet es hart, außer mit ProcFlags.KeepRunning.</summary>
+public sealed unsafe class Process : IDisposable
+{
+    readonly N.ProcSpawnV1* _t;
+    nint _p;
+    internal Process(N.ProcSpawnV1* t, nint p) { _t = t; _p = p; }
+
+    nint Handle => _p != 0 ? _p : throw new ObjectDisposedException(nameof(Process));
+
+    public ulong Pid => _t->Pid(Handle);
+
+    /// <summary>Nicht blockierend; Busy = Leitung voll, Unavailable = liest nicht mehr.</summary>
+    public int Write(ReadOnlySpan<byte> data)
+    {
+        nuint n = 0;
+        fixed (byte* p = data) NhalException.Check(_t->Write(Handle, p, (nuint)data.Length, &n));
+        return (int)n;
+    }
+    public void CloseStdin() => NhalException.Check(_t->CloseStdin(Handle));
+
+    /// <summary>Nicht blockierend; Busy = gerade nichts da, Unavailable = zu und leer.</summary>
+    public int Read(ProcStream stream, Span<byte> buffer)
+    {
+        nuint n = 0;
+        fixed (byte* p = buffer) NhalException.Check(_t->Read(Handle, (int)stream, p, (nuint)buffer.Length, &n));
+        return (int)n;
+    }
+
+    /// <summary>Wartet bis zu timeoutNs; Busy = Zeit um.</summary>
+    public (bool Stdout, bool Stderr, bool Exited) Wait(bool stdout, bool stderr, bool exited, ulong timeoutNs)
+    {
+        uint r = 0;
+        uint ev = (stdout ? 1u : 0u) | (stderr ? 2u : 0u) | (exited ? 4u : 0u);
+        NhalException.Check(_t->Wait(Handle, ev, timeoutNs, &r));
+        return ((r & 1u) != 0, (r & 2u) != 0, (r & 4u) != 0);
+    }
+
+    /// <summary>null = läuft noch.</summary>
+    public ProcExit? Status()
+    {
+        N.ProcExit e;
+        var s = _t->GetStatus(Handle, &e);
+        if (s.Code == (int)Code.Busy) return null;
+        NhalException.Check(s);
+        return new ProcExit(e.ExitCode, e.Signal);
+    }
+
+    /// <summary>Ganze Gruppe beenden; force = hart. Windows ohne Fenster: höflich gibt Unsupported.</summary>
+    public void Terminate(bool force) => NhalException.Check(_t->Terminate(Handle, force ? (byte)1 : (byte)0));
+
+    /// <summary>Liest eine Leitung bis zum Ende (blockiert dafür, höchstens timeoutNs).</summary>
+    public byte[] ReadToEnd(ProcStream stream, ulong timeoutNs)
+    {
+        var all = new List<byte>();
+        var buf = new byte[4096];
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (;;)
+        {
+            try { int n = Read(stream, buf); all.AddRange(buf.AsSpan(0, n).ToArray()); }
+            catch (NhalException e) when (e.Code == Code.Unavailable) { return all.ToArray(); }
+            catch (NhalException e) when (e.Code == Code.Busy)
+            {
+                ulong spent = (ulong)watch.Elapsed.Ticks * 100;
+                if (spent >= timeoutNs) throw;
+                try { Wait(stream == ProcStream.Stdout, stream == ProcStream.Stderr, false, Math.Min(timeoutNs - spent, 100_000_000)); }
+                catch (NhalException) { }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_p != 0) _t->Close(_p);
+        _p = 0;
     }
 }
 

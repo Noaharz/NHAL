@@ -519,6 +519,48 @@ pub struct nhal_ipc_local_socket_v1 {
     pub close: unsafe extern "C" fn(*mut nhal_ipc_socket),
 }
 
+/* proc.spawn v1 */
+pub enum nhal_proc {}
+
+#[repr(C)]
+pub struct nhal_proc_desc {
+    pub struct_size: u32,
+    pub program: *const c_char,
+    pub args: *const *const c_char,
+    pub cwd: *const c_char,
+    pub env: *const *const c_char,
+    pub flags: u32,
+    pub stdout_file: *const c_char,
+    pub stderr_file: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct nhal_proc_exit {
+    pub exit_code: i32,
+    pub signal: i32,
+}
+
+pub const NHAL_PROC_STDOUT: c_int = 0;
+pub const NHAL_PROC_STDERR: c_int = 1;
+pub const NHAL_PROC_READABLE_STDOUT: u32 = 1 << 0;
+pub const NHAL_PROC_READABLE_STDERR: u32 = 1 << 1;
+pub const NHAL_PROC_EXITED: u32 = 1 << 2;
+
+#[repr(C)]
+pub struct nhal_proc_spawn_v1 {
+    pub struct_size: u32,
+    pub spawn: unsafe extern "C" fn(*const nhal_proc_desc, *mut *mut nhal_proc) -> nhal_status,
+    pub pid: unsafe extern "C" fn(*const nhal_proc) -> u64,
+    pub write: unsafe extern "C" fn(*mut nhal_proc, *const c_void, usize, *mut usize) -> nhal_status,
+    pub close_stdin: unsafe extern "C" fn(*mut nhal_proc) -> nhal_status,
+    pub read: unsafe extern "C" fn(*mut nhal_proc, c_int, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_proc, u32, u64, *mut u32) -> nhal_status,
+    pub status: unsafe extern "C" fn(*mut nhal_proc, *mut nhal_proc_exit) -> nhal_status,
+    pub terminate: unsafe extern "C" fn(*mut nhal_proc, bool) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_proc),
+}
+
 /* net.websocket v1 */
 pub enum nhal_ws {}
 pub const NHAL_WS_CONNECTING: c_int = 0;

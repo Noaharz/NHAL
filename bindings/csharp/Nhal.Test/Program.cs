@@ -25,7 +25,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("fs.async_read", 2), Request.Want("fs.nworld", 1), Request.Want("text.truetype", 1),
                              Request.Want("net.resolve", 1), Request.Want("net.socket_tcp", 1), Request.Want("sys.shell", 1),
                              Request.Want("net.socket_udp", 1), Request.Want("fs.async_write", 1), Request.Want("audio.decode", 1),
-                             Request.Want("ipc.local_socket", 1), Request.Want("net.websocket", 1),
+                             Request.Want("ipc.local_socket", 1), Request.Want("proc.spawn", 1), Request.Want("net.websocket", 1),
                              Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
@@ -331,6 +331,30 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         }
         Check(got.SequenceEqual("hallo"u8.ToArray()), "IPC empfangen");
         Console.WriteLine("csharp_test: ipc.local_socket – Name frei, belegt, verbinden, senden, Ende");
+    }
+    if (ctx.Processes is { } procs)
+    {
+        bool win = OperatingSystem.IsWindows();
+        var (shell, flag) = win ? ("cmd", "/c") : ("sh", "-c");
+        var script = win ? "echo %NHAL_CS_X%& exit 5" : "echo \"$NHAL_CS_X\"; exit 5";
+        using (var p = procs.Spawn(shell, new[] { flag, script },
+                   new SpawnOptions { Env = new[] { "NHAL_CS_X=a b" }, Flags = ProcFlags.SearchPath | ProcFlags.PipeStdout }))
+        {
+            Check(p.Pid != 0, "Prozess-ID");
+            var text = System.Text.Encoding.UTF8.GetString(p.ReadToEnd(ProcStream.Stdout, 10_000_000_000)).TrimEnd();
+            Check(text == "a b", $"Ausgabe mit Umgebung ({text})");
+            Check(p.Wait(false, false, true, 10_000_000_000).Exited, "Ende gemeldet");
+            Check(p.Status()?.ExitCode == 5, "Exit-Code 5");
+        }
+        try { procs.Spawn("nhal-gibt-es-nicht", Array.Empty<string>(), new SpawnOptions { Flags = ProcFlags.SearchPath }).Dispose(); Check(false, "fehlendes Programm"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlendes Programm liefert NotFound"); }
+        using (var p = procs.Spawn(shell, new[] { flag, win ? "ping -n 30 127.0.0.1 >NUL" : "sleep 30" }, new SpawnOptions { Flags = ProcFlags.SearchPath }))
+        {
+            Check(p.Status() is null, "läuft noch");
+            p.Terminate(true);
+            Check(p.Wait(false, false, true, 10_000_000_000).Exited && p.Status() is not null, "hart beendet");
+        }
+        Console.WriteLine("csharp_test: proc.spawn – Shell mit Umgebung und Exit-Code, fehlendes Programm, hart beendet");
     }
     if (ctx.WebSockets is { } wsf && ctx.Resolver is { } r3 && ctx.Tcp is { } tcp3)
     {

@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, AudioDecode, Container, IpcLocal, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioMixer, AudioOutput, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, proc_flags, AudioDecode, Container, IpcLocal, ProcSpawn, SpawnOptions, Stream, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioMixer, AudioOutput, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysProcess, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -37,6 +37,7 @@ fn context_features_and_errors() {
         Request::optional::<FsAsyncWrite>(),
         Request::optional::<AudioDecode>(),
         Request::optional::<IpcLocal>(),
+        Request::optional::<ProcSpawn>(),
         Request::optional::<NetWebSocket>(),
         Request::optional::<SysCrashReport>(),
         Request::optional::<ThreadScheduler>(),
@@ -315,6 +316,33 @@ fn context_features_and_errors() {
         assert_eq!(st.read(8).unwrap(), pcm[8..].to_vec());
         assert!(st.read(8).unwrap().is_empty()); /* Ende */
         println!("audio.decode: probe, decode, Strom mit read, tell und seek (WAV)");
+    }
+    if let Some(procs) = ctx.processes() {
+        /* Die Shell des Systems: Argumente ohne Shell-Deutung, Exit-Code, Umgebung, Eingabe. */
+        let (sh, flag) = if cfg!(windows) { ("cmd", "/c") } else { ("sh", "-c") };
+        let script = if cfg!(windows) { "echo %NHAL_RUST_X%& exit 5" } else { "echo \"$NHAL_RUST_X\"; exit 5" };
+        let opts = SpawnOptions {
+            env: Some(&["NHAL_RUST_X=a b"]),
+            flags: proc_flags::SEARCH_PATH | proc_flags::PIPE_STDOUT,
+            ..Default::default()
+        };
+        let mut p = procs.spawn(sh, &[flag, script], &opts).unwrap();
+        assert!(p.pid() != 0);
+        let out = p.read_to_end(Stream::Stdout, 10_000_000_000).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out).trim_end(), "a b");
+        assert!(p.wait(false, false, true, 10_000_000_000).unwrap().exited);
+        assert_eq!(p.status().unwrap().unwrap().exit_code, 5);
+        drop(p);
+        let missing = procs.spawn("nhal-gibt-es-nicht", &[], &SpawnOptions { flags: proc_flags::SEARCH_PATH, ..Default::default() });
+        assert_eq!(missing.err().unwrap().code, Code::NotFound);
+        /* Läuft, bis es beendet wird. */
+        let long = if cfg!(windows) { "ping -n 30 127.0.0.1 >NUL" } else { "sleep 30" };
+        let mut p = procs.spawn(sh, &[flag, long], &SpawnOptions { flags: proc_flags::SEARCH_PATH, ..Default::default() }).unwrap();
+        assert_eq!(p.status().unwrap(), None);
+        p.terminate(true).unwrap();
+        assert!(p.wait(false, false, true, 10_000_000_000).unwrap().exited);
+        assert!(p.status().unwrap().is_some());
+        println!("proc.spawn: Shell mit Umgebung und Exit-Code, fehlendes Programm, hart beendet");
     }
     if let Some(ipc) = ctx.ipc() {
         let name = format!("nhal-rust-{}", std::process::id());

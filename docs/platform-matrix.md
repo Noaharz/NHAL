@@ -36,6 +36,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | `net.socket_udp` – UDP-Sockets, nicht blockierend | 1 | experimental | nativ | nativ | nativ | nativ | abgelehnt | extern |
 | `net.tls` – TLS-Client und -Server über TCP (TLS 1.2/1.3), nicht blockierend, beim Client Kette und Rechnername immer geprüft | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `net.websocket` – WebSocket-Client (RFC 6455), nicht blockierend, ganze Nachrichten | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
+| `proc.spawn` – Andere Programme starten und beaufsichtigen (Argumente ohne Shell, Leitungen, Warten, Beenden der ganzen Gruppe) | 1 | experimental | nativ | nativ | nativ | geplant | abgelehnt | extern |
 | `sys.crash_report` – Absturzberichte (Grund, Adresse, Stack) schreiben und beim nächsten Start finden | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.info` – Betriebssystem, Architektur, CPU, Kerne, Arbeitsspeicher, Seiten- und Cache-Größe | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
 | `sys.process` – Kennzahlen des eigenen Prozesses (belegter Arbeitsspeicher) | 1 | experimental | nativ | nativ | nativ | abgelehnt | abgelehnt | extern |
@@ -150,6 +151,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 - `net.websocket` auf Linux: eigener Client über TCP; wss:// über OpenSSL 3, zur Laufzeit geladen
 - `net.websocket` auf Xernel: braucht nicht blockierendes recv oder poll auf Sockets in Xernel
 - `net.websocket` auf Web (WebAssembly): WebSocket des Browsers (ws:// und wss://); wait blockiert nicht
+- `proc.spawn` auf macOS (Apple Silicon): posix_spawn in eigener Prozessgruppe, SIGTERM/SIGKILL an die Gruppe
+- `proc.spawn` auf Windows: CreateProcessW im Job-Objekt (endet auch beim Absturz der App), Leitungen über Lese-Threads
+- `proc.spawn` auf Linux: posix_spawn in eigener Prozessgruppe, SIGTERM/SIGKILL an die Gruppe
+- `proc.spawn` auf Xernel: braucht Prozessstart in xlibc (posix_spawn, waitpid)
+- `proc.spawn` auf Web (WebAssembly): Ein Browser startet keine Programme
 - `sys.crash_report` auf macOS (Apple Silicon): Signal-Handler auf eigenem Stack, backtrace(); Core-Dumps über RLIMIT_CORE, Ort aus kern.corefile
 - `sys.crash_report` auf Windows: SetUnhandledExceptionFilter mit Kette zum früheren Filter; Stack als Modul + Versatz, dazu ein Minidump (dbghelp.dll), abschaltbar mit set_core_dump
 - `sys.crash_report` auf Linux: Signal-Handler auf eigenem Stack; Stack nur mit glibc (backtrace); Core-Dumps über RLIMIT_CORE und PR_SET_DUMPABLE, Ort aus core_pattern

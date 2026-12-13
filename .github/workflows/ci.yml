@@ -30,7 +30,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --timeout 900
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info)$"
+        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info|proc)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build

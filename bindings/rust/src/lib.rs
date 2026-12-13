@@ -1678,6 +1678,181 @@ impl Drop for IpcSocket<'_> {
     }
 }
 
+/* ── proc.spawn ─────────────────────────────────────────────────────────── */
+
+pub struct ProcSpawn;
+impl Feature for ProcSpawn {
+    const NAME: &'static str = "proc.spawn";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_proc_spawn_v1;
+}
+
+/// Optionen für `Processes::spawn` (Bits wie NHAL_PROC_*).
+pub mod proc_flags {
+    /// `Process::write`, `Process::close_stdin`; sonst ist die Eingabe leer.
+    pub const PIPE_STDIN: u32 = 1 << 0;
+    /// `Process::read(Stream::Stdout)`; sonst erbt das Programm die Ausgabe.
+    pub const PIPE_STDOUT: u32 = 1 << 1;
+    /// `Process::read(Stream::Stderr)`.
+    pub const PIPE_STDERR: u32 = 1 << 2;
+    /// stderr dorthin, wohin stdout geht.
+    pub const MERGE_STDERR: u32 = 1 << 3;
+    /// Programm ohne Pfad im PATH suchen.
+    pub const SEARCH_PATH: u32 = 1 << 4;
+    /// Läuft nach `drop` und dem Ende der App weiter.
+    pub const KEEP_RUNNING: u32 = 1 << 5;
+}
+
+/// Was `Processes::spawn` außer Programm und Argumenten braucht.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpawnOptions<'s> {
+    /// Arbeitsordner; `None` = der der App.
+    pub cwd: Option<&'s str>,
+    /// "NAME=WERT" setzt, "NAME" entfernt; `None` = Umgebung der App erben.
+    pub env: Option<&'s [&'s str]>,
+    /// `proc_flags::*`
+    pub flags: u32,
+    /// Ausgabe an diese Datei anhängen.
+    pub stdout_file: Option<&'s str>,
+    pub stderr_file: Option<&'s str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Was `Process::wait` meldet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcReady {
+    pub stdout: bool,
+    pub stderr: bool,
+    pub exited: bool,
+}
+
+/// Ende eines Programms: Exit-Code oder (macOS/Linux) das Signal, an dem es starb.
+pub type ExitStatus = sys::nhal_proc_exit;
+
+/// Andere Programme starten und beaufsichtigen (proc.spawn); gültig, solange der Kontext lebt.
+#[derive(Clone, Copy)]
+pub struct Processes<'a> {
+    table: &'a sys::nhal_proc_spawn_v1,
+}
+
+fn c_list(items: &[&str]) -> Result<(Vec<std::ffi::CString>, Vec<*const c_char>), Error> {
+    let owned = items.iter().map(|a| c_path(a)).collect::<Result<Vec<_>, _>>()?;
+    let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    Ok((owned, ptrs))
+}
+
+impl<'a> Processes<'a> {
+    /// Startet `program` mit `args` (ohne Shell). `Code::NotFound` = Programm oder Arbeitsordner fehlt.
+    pub fn spawn(&self, program: &str, args: &[&str], options: &SpawnOptions<'_>) -> Result<Process<'a>, Error> {
+        let prog = c_path(program)?;
+        let (_args, arg_ptrs) = c_list(args)?;
+        let cwd = options.cwd.map(c_path).transpose()?;
+        let env = options.env.map(c_list).transpose()?;
+        let out_file = options.stdout_file.map(c_path).transpose()?;
+        let err_file = options.stderr_file.map(c_path).transpose()?;
+        let opt = |c: &Option<std::ffi::CString>| c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+        let desc = sys::nhal_proc_desc {
+            struct_size: std::mem::size_of::<sys::nhal_proc_desc>() as u32,
+            program: prog.as_ptr(),
+            args: arg_ptrs.as_ptr(),
+            cwd: opt(&cwd),
+            env: env.as_ref().map_or(std::ptr::null(), |(_, p)| p.as_ptr()),
+            flags: options.flags,
+            stdout_file: opt(&out_file),
+            stderr_file: opt(&err_file),
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.spawn)(&desc, &mut raw) })?;
+        Ok(Process { table: self.table, raw })
+    }
+}
+
+/// Ein gestartetes Programm. `drop` beendet es hart, außer mit `proc_flags::KEEP_RUNNING`.
+pub struct Process<'a> {
+    table: &'a sys::nhal_proc_spawn_v1,
+    raw: *mut sys::nhal_proc,
+}
+
+impl Process<'_> {
+    pub fn pid(&self) -> u64 {
+        unsafe { (self.table.pid)(self.raw) }
+    }
+    /// Nicht blockierend; `Code::Busy` = Leitung voll, `Code::Unavailable` = liest nicht mehr.
+    pub fn write(&mut self, data: &[u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.write)(self.raw, data.as_ptr().cast(), data.len(), &mut n) })?;
+        Ok(n)
+    }
+    pub fn close_stdin(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.close_stdin)(self.raw) })
+    }
+    /// Nicht blockierend; `Code::Busy` = gerade nichts da, `Code::Unavailable` = zu und leer.
+    pub fn read(&mut self, stream: Stream, buffer: &mut [u8]) -> Result<usize, Error> {
+        let s = if stream == Stream::Stdout { sys::NHAL_PROC_STDOUT } else { sys::NHAL_PROC_STDERR };
+        let mut n = 0usize;
+        check(unsafe { (self.table.read)(self.raw, s, buffer.as_mut_ptr().cast(), buffer.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// Wartet bis zu `timeout_ns` auf das Gewählte; `Code::Busy` = Zeit um.
+    pub fn wait(&mut self, stdout: bool, stderr: bool, exited: bool, timeout_ns: u64) -> Result<ProcReady, Error> {
+        let ev = (if stdout { sys::NHAL_PROC_READABLE_STDOUT } else { 0 })
+            | (if stderr { sys::NHAL_PROC_READABLE_STDERR } else { 0 })
+            | (if exited { sys::NHAL_PROC_EXITED } else { 0 });
+        let mut r = 0u32;
+        check(unsafe { (self.table.wait)(self.raw, ev, timeout_ns, &mut r) })?;
+        Ok(ProcReady {
+            stdout: r & sys::NHAL_PROC_READABLE_STDOUT != 0,
+            stderr: r & sys::NHAL_PROC_READABLE_STDERR != 0,
+            exited: r & sys::NHAL_PROC_EXITED != 0,
+        })
+    }
+    /// `None` = läuft noch.
+    pub fn status(&mut self) -> Result<Option<ExitStatus>, Error> {
+        let mut e = ExitStatus::default();
+        match check(unsafe { (self.table.status)(self.raw, &mut e) }) {
+            Ok(()) => Ok(Some(e)),
+            Err(err) if err.code == Code::Busy => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+    /// Ganze Gruppe beenden; `force` = hart. Windows ohne Fenster: höflich gibt `Code::Unsupported`.
+    pub fn terminate(&mut self, force: bool) -> Result<(), Error> {
+        check(unsafe { (self.table.terminate)(self.raw, force) })
+    }
+    /// Liest eine Leitung bis zum Ende (blockiert dafür, höchstens `timeout_ns`).
+    pub fn read_to_end(&mut self, stream: Stream, timeout_ns: u64) -> Result<Vec<u8>, Error> {
+        let (mut out, mut buf) = (Vec::new(), [0u8; 4096]);
+        let start = std::time::Instant::now();
+        loop {
+            match self.read(stream, &mut buf) {
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.code == Code::Unavailable => return Ok(out),
+                Err(e) if e.code == Code::Busy => {
+                    let spent = start.elapsed().as_nanos() as u64;
+                    if spent >= timeout_ns {
+                        return Err(e);
+                    }
+                    let left = (timeout_ns - spent).min(100_000_000);
+                    let _ = self.wait(stream == Stream::Stdout, stream == Stream::Stderr, false, left);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for Process<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
 /* ── net.websocket ──────────────────────────────────────────────────────── */
 
 pub struct NetWebSocket;
@@ -1788,6 +1963,10 @@ impl Context {
     /// Lokale Prozess-Verbindungen aus ipc.local_socket, falls aktiv.
     pub fn ipc(&self) -> Option<Ipc<'_>> {
         self.table::<IpcLocal>().map(|t| Ipc { table: t })
+    }
+    /// Programme starten und beaufsichtigen aus proc.spawn, falls aktiv.
+    pub fn processes(&self) -> Option<Processes<'_>> {
+        self.table::<ProcSpawn>().map(|t| Processes { table: t })
     }
     /// WebSocket-Client aus net.websocket, falls aktiv.
     pub fn websockets(&self) -> Option<WebSockets<'_>> {
