@@ -13,6 +13,7 @@
  * dann selbst, damit inject_key überall dasselbe liefert wie unter macOS.
  */
 #include "nhal/features/window/basic.h"
+#include "common/window/key_name.h"
 #include "common/window/queue.h"
 #include "nhal/nhal_backend.h"
 
@@ -50,7 +51,14 @@ EM_JS(int, win_js_init, (void), {
                "NumpadEqual");
     const index = {};
     codes.forEach((c, i) => { if (c) index[c] = i; });
-    globalThis.nhalWin = { codes: codes, index: index, wins: {}, q: [] };
+    globalThis.nhalWin = { codes: codes, index: index, wins: {}, q: [], layout: null };
+    /* Tastaturlayout für key_name: nur Chromium, asynchron; bis dahin die US-Beschriftung. */
+    const kb = typeof navigator !== "undefined" ? navigator.keyboard : null;
+    if (kb && kb.getLayoutMap) {
+        const load = () => kb.getLayoutMap().then(m => { if (globalThis.nhalWin) globalThis.nhalWin.layout = m; }, () => {});
+        load();
+        if (kb.addEventListener) kb.addEventListener("layoutchange", load);
+    }
     return codes.length;
 })
 
@@ -58,6 +66,12 @@ EM_JS(void, win_js_shutdown, (void), {
     const g = globalThis.nhalWin;
     if (g) for (const id in g.wins) g.wins[id].destroy();
     globalThis.nhalWin = null;
+})
+
+EM_JS(int, win_js_layout_char, (int key), {
+    const g = globalThis.nhalWin;
+    const s = g && g.layout ? g.layout.get(g.codes[key]) : null;
+    return s ? s.codePointAt(0) : 0;
 })
 
 EM_JS(int, win_js_has_dom, (void), { return typeof document !== "undefined" ? 1 : 0; })
@@ -455,6 +469,26 @@ static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
     return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Im Browser liegt die Canvas, wo die Seite sie hinlegt");
 }
 
+/* Fensterzustand: eine Canvas lässt sich nicht maximieren oder minimieren. */
+static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
+    if (!find(id)) return no_window();
+    if (s != NHAL_WINDOW_STATE_NORMAL && s != NHAL_WINDOW_STATE_MAXIMIZED && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Zustand");
+    if (s == NHAL_WINDOW_STATE_NORMAL) return nhal_status_ok();
+    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Im Browser gibt es nur den normalen Zustand und das Vollbild");
+}
+
+static nhal_window_state win_state(uint32_t id) {
+    (void)id;
+    return NHAL_WINDOW_STATE_NORMAL;
+}
+
+static uint32_t web_layout_char(nhal_key key) { return (uint32_t)win_js_layout_char((int)key); }
+
+static nhal_status win_key_name(nhal_key key, char* out, size_t capacity, size_t* out_len) {
+    return nhal_key_name_common(key, web_layout_char, out, capacity, out_len);
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -524,6 +558,8 @@ static const nhal_window_basic_v1 table = {
     win_run,
     win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
     win_set_cursor, win_set_clipboard, win_clipboard,
+    win_set_state, win_state,
+    win_key_name,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

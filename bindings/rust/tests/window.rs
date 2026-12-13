@@ -3,7 +3,7 @@
 
 use nhal::{
     mods, window_flags, Code, Context, Event, EventKind, Key, KeyEvent, MouseButton, MouseEvent, PenEvent, PointerPhase,
-    Request, WindowBasic, InputState, InputGamepad, InputActions, Binding, WheelEvent,
+    Request, WindowBasic, WindowState, InputState, InputGamepad, InputActions, Binding, WheelEvent,
 };
 
 fn main() {
@@ -69,6 +69,19 @@ fn main() {
     let size = win.size().unwrap();
     assert!(size.width == 320 && size.height == 200 && size.scale >= 1.0, "{size:?}");
     win.set_title("NHAL – Titel").unwrap();
+
+    /* Zustand: versteckt gilt der Wunsch bis show(true). */
+    win.set_state(WindowState::Maximized).unwrap();
+    assert_eq!(win.state(), WindowState::Maximized);
+    win.set_state(WindowState::Normal).unwrap();
+    assert_eq!(win.state(), WindowState::Normal);
+    /* Tastennamen: feste Namen und ein Zeichen aus dem Layout. */
+    assert_eq!(w.key_name(Key::F5).unwrap(), "F5");
+    assert_eq!(w.key_name(Key::ENTER).unwrap(), "Enter");
+    let a = w.key_name(Key::A).unwrap();
+    assert!(!a.is_empty() && a.chars().count() == 1, "{a:?}");
+    assert_eq!(w.key_name(Key::UNKNOWN).err().unwrap().code, Code::InvalidArgument);
+    println!("window: Zustand (versteckt gemerkt), Tastennamen (A = {a}, Y = {})", w.key_name(Key::Y).unwrap());
 
     /* Taste über den Weg der Plattform. */
     win.inject_key(Key::W, true, 0).unwrap();

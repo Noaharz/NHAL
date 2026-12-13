@@ -62,6 +62,37 @@
  *   set_clipboard_text  Text in die Zwischenablage des Systems (UTF-8).
  *   clipboard_text      Text aus der Zwischenablage, siehe unten bei der Tabelle.
  *
+ * Fensterzustand (neu, hinten angehängt; siehe nhal_window_has_state):
+ *   set_state           NHAL_WINDOW_STATE_NORMAL stellt ein maximiertes oder
+ *                       minimiertes Fenster wieder her, MAXIMIZED füllt den
+ *                       Arbeitsbereich des Bildschirms (ohne Dock bzw.
+ *                       Taskleiste, mit Rahmen), MINIMIZED legt es ins Dock
+ *                       bzw. die Taskleiste. RESIZE folgt, wenn sich die
+ *                       Größe ändert. Aus dem Vollbild heraus beendet
+ *                       set_state zuerst das Vollbild. Bei einem versteckten
+ *                       Fenster merkt NHAL sich den Zustand und setzt ihn mit
+ *                       show(true) – so startet ein Fenster ohne Flackern
+ *                       maximiert. MAXIMIZED braucht NHAL_WINDOW_RESIZABLE
+ *                       (sonst NHAL_ERR_UNSUPPORTED). Die Systeme setzen den
+ *                       Zustand teils mit Animation; state() kann dann kurz
+ *                       noch den alten melden.
+ *   state               aktueller Zustand (Vollbild zählt nicht dazu, siehe
+ *                       fullscreen). Der Nutzer kann ihn jederzeit ändern.
+ *
+ * Tastennamen (neu, hinten angehängt; siehe nhal_window_has_key_name):
+ *   key_name            Beschriftung einer Taste für Menüs zum Belegen von
+ *                       Tasten. Zeichentasten (A–Z, 0–9, Satzzeichen,
+ *                       NHAL_KEY_INTL_BACKSLASH) liefern das Zeichen, das die
+ *                       Taste im aktuellen Tastaturlayout ohne Umschalt
+ *                       tippt, als Großbuchstabe – NHAL_KEY_Y heißt auf
+ *                       einer deutschen Tastatur "Z", NHAL_KEY_SEMICOLON
+ *                       "Ö". Tottasten liefern ihr Zeichen ("^", "´").
+ *                       Alle anderen Tasten haben feste englische Namen
+ *                       ("Enter", "Left Shift", "F5", "Keypad 7"), die die
+ *                       App übersetzen kann. Ausgabe wie bei
+ *                       clipboard_text: höchstens capacity-1 Bytes plus
+ *                       Null, *out_len = volle Länge ohne Null.
+ *
  * Zum Testen und für Replays:
  *   push_event   reiht ein fertiges Ereignis ein (synthetic = true), am
  *                System vorbei.
@@ -118,6 +149,16 @@
  *     Canvas bzw. Textfeld eingefügten Text; Kopieren schreibt zusätzlich in
  *     die Ablage des Systems, wenn der Browser es erlaubt. X11 und Wayland:
  *     noch nicht gebaut, beide Funktionen liefern NHAL_ERR_UNSUPPORTED.
+ *   - Fensterzustand: macOS zoom/miniaturize, Windows ShowWindow, X11 über
+ *     EWMH (_NET_WM_STATE_MAXIMIZED_*, XIconifyWindow; ohne Fenstermanager
+ *     ohne Wirkung), Wayland über xdg_toplevel bzw. libdecor – xdg-shell
+ *     meldet Minimieren nicht zurück, state() sagt MINIMIZED, bis das Fenster
+ *     wieder den Fokus hat. Web: set_state liefert NHAL_ERR_UNSUPPORTED,
+ *     state() immer NORMAL.
+ *   - Tastennamen: macOS UCKeyTranslate (nur im Hauptthread), Windows
+ *     ToUnicodeEx, X11 und Wayland über xkbcommon mit der aktiven Belegung,
+ *     Web über navigator.keyboard.getLayoutMap (nur Chromium; sonst und bis
+ *     der Browser geantwortet hat die US-Beschriftung).
  */
 #ifndef NHAL_FEATURES_WINDOW_BASIC_H
 #define NHAL_FEATURES_WINDOW_BASIC_H
@@ -197,6 +238,12 @@ typedef enum nhal_window_cursor {
     NHAL_CURSOR_COUNT
 } nhal_window_cursor;
 
+typedef enum nhal_window_state {
+    NHAL_WINDOW_STATE_NORMAL = 0,
+    NHAL_WINDOW_STATE_MAXIMIZED = 1,
+    NHAL_WINDOW_STATE_MINIMIZED = 2
+} nhal_window_state;
+
 typedef struct nhal_window_basic_v1 {
     uint32_t struct_size;
 
@@ -251,6 +298,11 @@ typedef struct nhal_window_basic_v1 {
      * passenden Puffer. Kein Text in der Ablage: *out_len = 0, NHAL_OK. */
     nhal_status (*set_clipboard_text)(const char* utf8);
     nhal_status (*clipboard_text)(char* out, size_t capacity, size_t* out_len);
+    /* ── neu, hinten angehängt (nhal_window_has_state) ── */
+    nhal_status (*set_state)(uint32_t window, nhal_window_state state);
+    nhal_window_state (*state)(uint32_t window);
+    /* ── neu, hinten angehängt (nhal_window_has_key_name) ── */
+    nhal_status (*key_name)(nhal_key key, char* out, size_t capacity, size_t* out_len);
 } nhal_window_basic_v1;
 
 static inline bool nhal_window_has_control(const nhal_window_basic_v1* w) {
@@ -265,6 +317,14 @@ static inline bool nhal_window_has_text_rect(const nhal_window_basic_v1* w) {
 static inline bool nhal_window_has_clipboard(const nhal_window_basic_v1* w) {
     return w && w->struct_size >= offsetof(nhal_window_basic_v1, clipboard_text) + sizeof w->clipboard_text &&
            w->clipboard_text;
+}
+
+static inline bool nhal_window_has_state(const nhal_window_basic_v1* w) {
+    return w && w->struct_size >= offsetof(nhal_window_basic_v1, state) + sizeof w->state && w->state;
+}
+
+static inline bool nhal_window_has_key_name(const nhal_window_basic_v1* w) {
+    return w && w->struct_size >= offsetof(nhal_window_basic_v1, key_name) + sizeof w->key_name && w->key_name;
 }
 
 static inline const nhal_window_basic_v1* nhal_get_window_basic_v1(const nhal_context* ctx) {

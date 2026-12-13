@@ -570,6 +570,12 @@ public unsafe struct WindowBasicV1
     public delegate* unmanaged[Cdecl]<uint, Status> Raise;
     public delegate* unmanaged[Cdecl]<uint, int, int, Status> SetPosition;
     public delegate* unmanaged[Cdecl]<uint, int, int, uint, uint, Status> SetTextInputRect;
+    public delegate* unmanaged[Cdecl]<uint, int, Status> SetCursor;
+    public delegate* unmanaged[Cdecl]<byte*, Status> SetClipboardText;
+    public delegate* unmanaged[Cdecl]<byte*, nuint, nuint*, Status> ClipboardText;
+    public delegate* unmanaged[Cdecl]<uint, int, Status> SetState;
+    public delegate* unmanaged[Cdecl]<uint, int> State;
+    public delegate* unmanaged[Cdecl]<int, byte*, nuint, nuint*, Status> KeyName;
 }
 
 [StructLayout(LayoutKind.Sequential)]

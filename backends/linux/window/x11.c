@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 
 #include "linux/window/backends.h"
+#include "common/window/key_name.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
 #include "common/window/uri_list.h"
@@ -35,6 +36,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <xkbcommon/xkbcommon.h>
 
 #define MAX_WINDOWS 16u
 
@@ -48,6 +50,9 @@ typedef struct x_window {
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / aktiv; Vollbild gewünscht */
     bool no_activate;                  /* NHAL_WINDOW_NO_ACTIVATE */
     bool has_text_rect;                /* set_text_input_rect gerufen */
+    bool resizable, shown;             /* NHAL_WINDOW_RESIZABLE; show(true) bzw. ohne HIDDEN angelegt */
+    bool has_pending;                  /* set_state bei verstecktem Fenster: gilt mit show(true) */
+    nhal_window_state pending;
     int32_t text_x, text_y;            /* Punkte = Pixel (scale 1) */
     uint32_t text_h;
     float mx, my;
@@ -129,6 +134,27 @@ nhal_key nhal_linux_key_from_evdev(unsigned code) {
     case KEY_KPMINUS: return NHAL_KEY_KP_SUBTRACT; case KEY_KPPLUS: return NHAL_KEY_KP_ADD;
     case KEY_KPENTER: return NHAL_KEY_KP_ENTER; case KEY_KPEQUAL: return NHAL_KEY_KP_EQUAL;
     default: return NHAL_KEY_UNKNOWN;
+    }
+}
+
+uint32_t nhal_linux_keysym_char(uint32_t sym) {
+    const uint32_t c = xkb_keysym_to_utf32((xkb_keysym_t)sym);
+    if (c) return c;
+    switch (sym) { /* Tottasten */
+    case XKB_KEY_dead_grave: return 0x60u;
+    case XKB_KEY_dead_acute: return 0xB4u;
+    case XKB_KEY_dead_circumflex: return 0x5Eu;
+    case XKB_KEY_dead_tilde: return 0x7Eu;
+    case XKB_KEY_dead_macron: return 0xAFu;
+    case XKB_KEY_dead_breve: return 0x2D8u;
+    case XKB_KEY_dead_abovedot: return 0x2D9u;
+    case XKB_KEY_dead_diaeresis: return 0xA8u;
+    case XKB_KEY_dead_abovering: return 0xB0u;
+    case XKB_KEY_dead_doubleacute: return 0x2DDu;
+    case XKB_KEY_dead_caron: return 0x2C7u;
+    case XKB_KEY_dead_cedilla: return 0xB8u;
+    case XKB_KEY_dead_ogonek: return 0x2DBu;
+    default: return 0;
     }
 }
 
@@ -280,7 +306,9 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
         XChangeProperty(X.dpy, w->xid, XInternAtom(X.dpy, "_NET_WM_USER_TIME", False), XA_CARDINAL, 32,
                         PropModeReplace, (const unsigned char*)&zero, 1);
     }
-    if (!(flags & NHAL_WINDOW_HIDDEN)) XMapWindow(X.dpy, w->xid);
+    w->resizable = (flags & NHAL_WINDOW_RESIZABLE) != 0;
+    w->shown = !(flags & NHAL_WINDOW_HIDDEN);
+    if (w->shown) XMapWindow(X.dpy, w->xid);
     XFlush(X.dpy);
     uint32_t id = ++X.next_id;
     if (!id) id = X.next_id = 1;
@@ -302,12 +330,20 @@ static void win_destroy(uint32_t id) {
     memset(w, 0, sizeof *w);
 }
 
+static void prepare_state(x_window* w, nhal_window_state s);
+
 static nhal_status win_show(uint32_t id, bool visible) {
     x_window* w = find(id);
     if (!w) return no_window();
     if (visible) {
+        if (w->has_pending) { /* gewünschten Zustand vor dem Mappen eintragen: kein Flackern */
+            w->has_pending = false;
+            prepare_state(w, w->pending);
+        }
+        w->shown = true;
         XMapWindow(X.dpy, w->xid);
     } else {
+        w->shown = false;
         XUnmapWindow(X.dpy, w->xid);
     }
     XFlush(X.dpy);
@@ -792,6 +828,125 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
     return nhal_status_ok();
 }
 
+/* ── Fensterzustand ─────────────────────────────────────────────────────── */
+
+static Atom atom(const char* name) { return XInternAtom(X.dpy, name, False); }
+
+/* Vor dem Mappen: Wünsche als Eigenschaften, die der Fenstermanager beim Mappen liest. */
+static void prepare_state(x_window* w, nhal_window_state s) {
+    XWMHints* hints = XGetWMHints(X.dpy, w->xid);
+    XWMHints fresh;
+    memset(&fresh, 0, sizeof fresh);
+    XWMHints* h = hints ? hints : &fresh;
+    h->flags |= StateHint;
+    h->initial_state = s == NHAL_WINDOW_STATE_MINIMIZED ? IconicState : NormalState;
+    XSetWMHints(X.dpy, w->xid, h);
+    if (hints) XFree(hints);
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED) {
+        const Atom max[2] = { atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ") };
+        XChangeProperty(X.dpy, w->xid, atom("_NET_WM_STATE"), XA_ATOM, 32, PropModeReplace, (const unsigned char*)max, 2);
+    } else {
+        XDeleteProperty(X.dpy, w->xid, atom("_NET_WM_STATE"));
+    }
+}
+
+static bool iconic(const x_window* w) {
+    Atom type = None;
+    int format = 0;
+    unsigned long n = 0, rest = 0;
+    unsigned char* data = NULL;
+    const Atom wm_state = atom("WM_STATE");
+    bool r = false;
+    if (XGetWindowProperty(X.dpy, w->xid, wm_state, 0, 2, False, wm_state, &type, &format, &n, &rest, &data) == Success &&
+        data && format == 32 && n >= 1)
+        r = ((const long*)(const void*)data)[0] == IconicState;
+    if (data) XFree(data);
+    return r;
+}
+
+static bool maximized(const x_window* w) {
+    Atom type = None;
+    int format = 0;
+    unsigned long n = 0, rest = 0;
+    unsigned char* data = NULL;
+    bool vert = false, horz = false;
+    if (XGetWindowProperty(X.dpy, w->xid, atom("_NET_WM_STATE"), 0, 64, False, XA_ATOM, &type, &format, &n, &rest, &data) ==
+            Success && data && format == 32) {
+        const Atom v = atom("_NET_WM_STATE_MAXIMIZED_VERT"), hz = atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+        for (unsigned long i = 0; i < n; ++i) {
+            const Atom a = (Atom)((const long*)(const void*)data)[i];
+            vert = vert || a == v;
+            horz = horz || a == hz;
+        }
+    }
+    if (data) XFree(data);
+    return vert && horz;
+}
+
+static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
+    x_window* w = find(id);
+    if (!w) return no_window();
+    if (s != NHAL_WINDOW_STATE_NORMAL && s != NHAL_WINDOW_STATE_MAXIMIZED && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Zustand");
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED && !w->resizable)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Maximieren braucht NHAL_WINDOW_RESIZABLE");
+    if (w->fullscreen) win_fullscreen(id, false);
+    if (!w->shown) { /* versteckt: mit show(true) */
+        w->has_pending = true;
+        w->pending = s;
+        return nhal_status_ok();
+    }
+    w->has_pending = false;
+    if (s == NHAL_WINDOW_STATE_MINIMIZED) {
+        XIconifyWindow(X.dpy, w->xid, DefaultScreen(X.dpy));
+        XFlush(X.dpy);
+        return nhal_status_ok();
+    }
+    if (iconic(w)) { /* zurückholen */
+        XMapWindow(X.dpy, w->xid);
+        if (!w->no_activate) wm_message(w, "_NET_ACTIVE_WINDOW", 1, CurrentTime, 0);
+    }
+    /* _NET_WM_STATE: 1 = hinzufügen, 0 = entfernen; zwei Eigenschaften in einer Nachricht */
+    XEvent e;
+    memset(&e, 0, sizeof e);
+    e.xclient.type = ClientMessage;
+    e.xclient.window = w->xid;
+    e.xclient.message_type = atom("_NET_WM_STATE");
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = s == NHAL_WINDOW_STATE_MAXIMIZED ? 1 : 0;
+    e.xclient.data.l[1] = (long)atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    e.xclient.data.l[2] = (long)atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+    e.xclient.data.l[3] = 1; /* Quelle: normale Anwendung */
+    XSendEvent(X.dpy, DefaultRootWindow(X.dpy), False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+    XFlush(X.dpy);
+    return nhal_status_ok();
+}
+
+static nhal_window_state win_state(uint32_t id) {
+    const x_window* w = find(id);
+    if (!w) return NHAL_WINDOW_STATE_NORMAL;
+    if (w->has_pending) return w->pending;
+    if (iconic(w)) return NHAL_WINDOW_STATE_MINIMIZED;
+    if (!w->fullscreen && maximized(w)) return NHAL_WINDOW_STATE_MAXIMIZED;
+    return NHAL_WINDOW_STATE_NORMAL;
+}
+
+/* ── Tastennamen ────────────────────────────────────────────────────────── */
+
+static uint32_t x_layout_char(nhal_key key) {
+    const unsigned code = nhal_linux_evdev_from_key(key);
+    if (!code || code + 8u > 255u || ensure_display().code) return 0;
+    XkbStateRec st;
+    memset(&st, 0, sizeof st);
+    XkbGetState(X.dpy, XkbUseCoreKbd, &st);
+    const KeySym sym = XkbKeycodeToKeysym(X.dpy, (KeyCode)(code + 8u), st.group, 0);
+    return sym == NoSymbol ? 0u : nhal_linux_keysym_char((uint32_t)sym);
+}
+
+static nhal_status win_key_name(nhal_key key, char* out, size_t capacity, size_t* out_len) {
+    return nhal_key_name_common(key, x_layout_char, out, capacity, out_len);
+}
+
 static nhal_status win_raise(uint32_t id) {
     x_window* w = find(id);
     if (!w) return no_window();
@@ -906,6 +1061,8 @@ const nhal_window_basic_v1 nhal_linux_x11_window = {
     nhal_window_run_loop,
     win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
     win_set_cursor, win_set_clipboard, win_clipboard,
+    win_set_state, win_state,
+    win_key_name,
 };
 
 nhal_status nhal_linux_x11_init(const nhal_allocator* allocator) { return feature_init(allocator); }

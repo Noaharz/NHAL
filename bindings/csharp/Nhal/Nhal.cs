@@ -2051,6 +2051,9 @@ public enum Key
     KpEqual = 114,}
 
 [Flags] public enum Mods : uint { None = 0, Shift = 1, Ctrl = 2, Alt = 4, Super = 8, CapsLock = 16 }
+/// <summary>Zustand eines Fensters (Window.SetState).</summary>
+public enum WindowState { Normal = 0, Maximized = 1, Minimized = 2 }
+
 [Flags] public enum WindowFlags : uint { None = 0, Resizable = 1, Hidden = 2, Borderless = 4, HighDpi = 8, NoActivate = 16 }
 public enum MouseButton { Left = 0, Right, Middle, X1, X2 }
 public enum PointerPhase { Down = 0, Move, Up, Cancel }
@@ -2144,6 +2147,45 @@ public sealed unsafe class Windows
             NhalException.Check(_t->Create(&d, &id));
         }
         return new Window(_t, id);
+    }
+
+    internal static bool Has(N.WindowBasicV1* t, string field) =>
+        t->StructSize >= (uint)Marshal.OffsetOf<N.WindowBasicV1>(field) + (uint)IntPtr.Size;
+
+    /// <summary>Beschriftung einer Taste im aktuellen Tastaturlayout (Zeichentasten, z. B. Key.Y → "Z"
+    /// auf deutscher Tastatur) bzw. fester englischer Name ("Enter", "F5", "Keypad 7").</summary>
+    public string KeyName(Key key)
+    {
+        _ctx.EnsureAlive();
+        if (!Has(_t, nameof(N.WindowBasicV1.KeyName)))
+            throw new NhalException(Code.Unsupported, "window.basic", "key_name fehlt in diesem Backend");
+        nuint n = 0;
+        NhalException.Check(_t->KeyName((int)key, null, 0, &n));
+        var buf = new byte[(int)n + 1];
+        fixed (byte* p = buf) NhalException.Check(_t->KeyName((int)key, p, (nuint)buf.Length, &n));
+        return Encoding.UTF8.GetString(buf, 0, (int)Math.Min(n, (nuint)(buf.Length - 1)));
+    }
+
+    /// <summary>Text in die Zwischenablage des Systems ("" leert sie).</summary>
+    public void SetClipboardText(string text)
+    {
+        _ctx.EnsureAlive();
+        if (!Has(_t, nameof(N.WindowBasicV1.ClipboardText)))
+            throw new NhalException(Code.Unsupported, "window.basic", "set_clipboard_text fehlt in diesem Backend");
+        fixed (byte* t = Encoding.UTF8.GetBytes(text + "\0")) NhalException.Check(_t->SetClipboardText(t));
+    }
+
+    /// <summary>Text aus der Zwischenablage ("" = keiner).</summary>
+    public string ClipboardText()
+    {
+        _ctx.EnsureAlive();
+        if (!Has(_t, nameof(N.WindowBasicV1.ClipboardText)))
+            throw new NhalException(Code.Unsupported, "window.basic", "clipboard_text fehlt in diesem Backend");
+        nuint n = 0;
+        NhalException.Check(_t->ClipboardText(null, 0, &n));
+        var buf = new byte[(int)n + 1];
+        fixed (byte* p = buf) NhalException.Check(_t->ClipboardText(p, (nuint)buf.Length, &n));
+        return Encoding.UTF8.GetString(buf, 0, (int)Math.Min(n, (nuint)(buf.Length - 1)));
     }
 
     /// <summary>Ereignisse vom System holen (nicht blockierend).</summary>
@@ -2289,6 +2331,16 @@ public sealed unsafe class Window : IDisposable
             throw new NhalException(Code.Unsupported, "window.basic", "set_text_input_rect fehlt in diesem Backend");
         NhalException.Check(_t->SetTextInputRect(Id, x, y, width, height));
     }
+    /// <summary>Normal, maximiert oder minimiert; versteckt gilt der Wunsch ab Show(true).
+    /// Maximieren braucht WindowFlags.Resizable.</summary>
+    public void SetState(WindowState state)
+    {
+        if (!Windows.Has(_t, nameof(N.WindowBasicV1.State)))
+            throw new NhalException(Code.Unsupported, "window.basic", "set_state fehlt in diesem Backend");
+        NhalException.Check(_t->SetState(Id, (int)state));
+    }
+    /// <summary>Aktueller Zustand (Vollbild zählt nicht dazu).</summary>
+    public WindowState State => Windows.Has(_t, nameof(N.WindowBasicV1.State)) ? (WindowState)_t->State(Id) : WindowState.Normal;
     /// <summary>Tastendruck durch den Weg der Plattform schicken.</summary>
     public void InjectKey(Key key, bool down, Mods mods = Mods.None) =>
         NhalException.Check(_t->InjectKey(Id, (int)key, down ? (byte)1 : (byte)0, (uint)mods));

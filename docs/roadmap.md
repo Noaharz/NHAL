@@ -230,6 +230,18 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Web abgelehnt, Xernel geplant (braucht Prozessstart in xlibc). `proc_test`
   prüft mit einem eigenen Hilfsprogramm Argumente, Umgebung, Leitungen,
   Exit-Codes, Enkel und Fehlerwege. Rust und C# angebunden.
+- **Fensterzustand und Tastennamen (2026-12):** ✅ `window.basic`
+  `set_state`/`state` (hinten angehängt, `nhal_window_has_state`): normal,
+  maximiert, minimiert – auch aus dem maximierten Zustand zurück; bei einem
+  versteckten Fenster gilt der Wunsch ab `show(true)` (Start maximiert ohne
+  Flackern). macOS zoom/miniaturize, Windows ShowWindow bzw.
+  SetWindowPlacement, X11 über EWMH, Wayland über xdg_toplevel bzw. libdecor,
+  Web nur normal. ✅ `key_name` (`nhal_window_has_key_name`): Beschriftung
+  einer Taste im aktuellen Layout für Menüs zum Belegen von Tasten (deutsch:
+  `NHAL_KEY_Y` → "Z"), sonst feste englische Namen – macOS UCKeyTranslate,
+  Windows ToUnicodeEx, X11/Wayland xkbcommon, Web
+  `navigator.keyboard.getLayoutMap`. Rust und C# angebunden (dazu die
+  Zwischenablage).
 
 ## Offene Designfragen
 

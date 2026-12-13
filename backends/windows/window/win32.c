@@ -28,6 +28,8 @@
 #include <imm.h>
 #include <shellapi.h>
 
+#include "common/window/key_name.h"
+
 #include "nhal/features/window/basic.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
@@ -52,6 +54,8 @@ typedef struct w_window {
     bool relative, locked;     /* Zeiger fangen: gewünscht, gerade aktiv */
     bool fullscreen;
     bool no_activate; /* NHAL_WINDOW_NO_ACTIVATE */
+    bool has_pending;             /* set_state bei verstecktem Fenster: gilt mit show(true) */
+    nhal_window_state pending;
     bool has_text_rect;          /* set_text_input_rect gerufen */
     nhal_window_cursor cursor;   /* set_cursor; WM_SETCURSOR setzt ihn im Inhalt */
     int32_t text_x, text_y;      /* Punkte */
@@ -737,9 +741,16 @@ static void win_destroy(uint32_t id) {
     DestroyWindow(h);
 }
 
+static void apply_state(w_window* w, nhal_window_state s);
+
 static nhal_status win_show(uint32_t id, bool visible) {
     w_window* w = find(id);
     if (!w) return no_window();
+    if (visible && w->has_pending) {
+        w->has_pending = false;
+        apply_state(w, w->pending); /* zeigt das Fenster gleich im gewünschten Zustand */
+        return nhal_status_ok();
+    }
     ShowWindow(w->hwnd, !visible ? SW_HIDE : w->no_activate ? SW_SHOWNOACTIVATE : SW_SHOW);
     return nhal_status_ok();
 }
@@ -948,6 +959,54 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
     return nhal_status_ok();
 }
 
+/* ── Fensterzustand ─────────────────────────────────────────────────────── */
+
+static void apply_state(w_window* w, nhal_window_state s) {
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED) {
+        ShowWindow(w->hwnd, SW_MAXIMIZE);
+    } else if (s == NHAL_WINDOW_STATE_MINIMIZED) {
+        ShowWindow(w->hwnd, w->no_activate ? SW_SHOWMINNOACTIVE : SW_MINIMIZE);
+    } else {
+        /* Normal heißt normal: auch ein aus dem maximierten Zustand minimiertes
+         * Fenster kommt in seiner normalen Größe zurück (SW_RESTORE täte das nicht). */
+        WINDOWPLACEMENT wp = { sizeof wp };
+        if (GetWindowPlacement(w->hwnd, &wp)) {
+            wp.flags &= ~(UINT)WPF_RESTORETOMAXIMIZED;
+            wp.showCmd = w->no_activate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL;
+            SetWindowPlacement(w->hwnd, &wp);
+        } else {
+            ShowWindow(w->hwnd, SW_SHOWNORMAL);
+        }
+    }
+}
+
+static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (s != NHAL_WINDOW_STATE_NORMAL && s != NHAL_WINDOW_STATE_MAXIMIZED && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Zustand");
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED && !w->resizable)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Maximieren braucht NHAL_WINDOW_RESIZABLE");
+    if (w->fullscreen) win_fullscreen(id, false);
+    if (!IsWindowVisible(w->hwnd)) { /* versteckt: mit show(true) */
+        w->has_pending = true;
+        w->pending = s;
+        return nhal_status_ok();
+    }
+    w->has_pending = false;
+    apply_state(w, s);
+    return nhal_status_ok();
+}
+
+static nhal_window_state win_state(uint32_t id) {
+    const w_window* w = find(id);
+    if (!w) return NHAL_WINDOW_STATE_NORMAL;
+    if (w->has_pending) return w->pending;
+    if (IsIconic(w->hwnd)) return NHAL_WINDOW_STATE_MINIMIZED;
+    if (IsZoomed(w->hwnd) && !w->fullscreen) return NHAL_WINDOW_STATE_MAXIMIZED;
+    return NHAL_WINDOW_STATE_NORMAL;
+}
+
 /* raise() für NHAL_WINDOW_NO_ACTIVATE: nach vorn, ohne Fokus. */
 static nhal_status raise_quiet(w_window* w) {
     if (IsIconic(w->hwnd) || !IsWindowVisible(w->hwnd)) ShowWindow(w->hwnd, SW_SHOWNOACTIVATE);
@@ -1033,6 +1092,30 @@ static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t
     return nhal_status_ok();
 }
 
+/* ── Tastennamen ────────────────────────────────────────────────────────── */
+
+/* Zeichen der Taste im aktuellen Layout ohne Modifikatoren (Tottasten: ihr Zeichen). */
+static uint32_t w_layout_char(nhal_key key) {
+    const unsigned scan = scan_from_key(key);
+    if (!scan) return 0;
+    const HKL layout = GetKeyboardLayout(0);
+    const UINT vk = MapVirtualKeyExW(scan | ((scan & 0x100u) ? 0xE000u : 0u), MAPVK_VSC_TO_VK_EX, layout);
+    if (!vk) return 0;
+    BYTE state[256];
+    memset(state, 0, sizeof state);
+    wchar_t buf[8];
+    int n = ToUnicodeEx(vk, scan & 0xFFu, state, buf, 8, 0x4 /* Zustand nicht ändern */, layout);
+    if (n == 0) return 0;
+    if (n < 0) n = 1; /* Tottaste: buf[0] ist ihr Zeichen */
+    uint32_t c = buf[0];
+    if (c >= 0xD800u && c <= 0xDBFFu && n >= 2) c = 0x10000u + ((c - 0xD800u) << 10) + ((uint32_t)buf[1] - 0xDC00u);
+    return c;
+}
+
+static nhal_status win_key_name(nhal_key key, char* out, size_t capacity, size_t* out_len) {
+    return nhal_key_name_common(key, w_layout_char, out, capacity, out_len);
+}
+
 typedef BOOL(WINAPI* set_dpi_ctx_fn)(HANDLE);
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
@@ -1069,6 +1152,8 @@ static const nhal_window_basic_v1 table = {
     nhal_window_run_loop,
     win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
     win_set_cursor, win_set_clipboard, win_clipboard,
+    win_set_state, win_state,
+    win_key_name,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

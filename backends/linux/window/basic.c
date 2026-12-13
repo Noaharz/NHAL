@@ -42,6 +42,9 @@ static nhal_status f_text_rect(uint32_t w, int32_t x, int32_t y, uint32_t cw, ui
 static nhal_status f_set_cursor(uint32_t w, nhal_window_cursor c) { return B->set_cursor(w, c); }
 static nhal_status f_set_clipboard(const char* t) { return B->set_clipboard_text(t); }
 static nhal_status f_clipboard(char* o, size_t cap, size_t* n) { return B->clipboard_text(o, cap, n); }
+static nhal_status f_set_state(uint32_t w, nhal_window_state s) { return B->set_state(w, s); }
+static nhal_window_state f_state(uint32_t w) { return B->state(w); }
+static nhal_status f_key_name(nhal_key k, char* o, size_t cap, size_t* n) { return B->key_name(k, o, cap, n); }
 
 static bool want_wayland(void) {
     const char* force = getenv("NHAL_WINDOW_BACKEND");
@@ -75,6 +78,8 @@ static const nhal_window_basic_v1 table = {
     nhal_window_run_loop,
     f_relative, f_fullscreen, f_is_fullscreen, f_raise, f_position, f_text_rect,
     f_set_cursor, f_set_clipboard, f_clipboard,
+    f_set_state, f_state,
+    f_key_name,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

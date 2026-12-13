@@ -7,7 +7,7 @@ requires = []
 [platforms.macos]
 policy = "native"
 sources = ["backends/macos/window/basic.m"]
-link = ["-Wl,-framework,AppKit", "-Wl,-framework,Foundation"]
+link = ["-Wl,-framework,AppKit", "-Wl,-framework,Foundation", "-Wl,-framework,Carbon"]
 note = "Cocoa (NSWindow/NSView, NSTextInputClient); nur im Hauptthread; kein Touch (Trackpad = Maus)"
 
 [platforms.windows]

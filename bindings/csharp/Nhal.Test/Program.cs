@@ -445,6 +445,14 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                 var sz = win.Size;
                 Check(sz.Width == 320 && sz.Height == 200 && sz.Scale >= 1, "Fenstergröße");
                 win.SetTitle("NHAL – Titel");
+                win.SetState(WindowState.Maximized);
+                Check(win.State == WindowState.Maximized, "versteckt: Zustand gemerkt");
+                win.SetState(WindowState.Normal);
+                Check(win.State == WindowState.Normal, "Zustand zurück");
+                Check(wins.KeyName(Key.F5) == "F5" && wins.KeyName(Key.Enter) == "Enter", "feste Tastennamen");
+                var keyA = wins.KeyName(Key.A);
+                Check(keyA.Length == 1, $"Tastenname A ({keyA})");
+                Console.WriteLine($"csharp_test: window.basic – Zustand (versteckt gemerkt), Tastennamen (A = {keyA}, Y = {wins.KeyName(Key.Y)})");
                 win.InjectKey(Key.W, true);
                 win.InjectKey(Key.W, false);
                 bool down = false;

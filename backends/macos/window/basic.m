@@ -12,11 +12,13 @@
  * zu. poll_events reicht diese Ereignisse deshalb selbst ans Fenster.
  */
 #include "nhal/features/window/basic.h"
+#include "common/window/key_name.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
 #include "nhal/nhal_backend.h"
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h> /* UCKeyTranslate, TIS (Tastaturlayout) */
 #import <Foundation/Foundation.h>
 #include <string.h>
 
@@ -41,6 +43,9 @@ typedef struct mac_window {
     bool has_text_rect;   /* set_text_input_rect gerufen */
     NSRect text_rect;     /* Punkte im (gespiegelten) View, Ursprung oben links */
     nhal_window_cursor cursor; /* set_cursor; gilt über die Cursor-Rects des Views */
+    bool resizable;            /* NHAL_WINDOW_RESIZABLE */
+    bool has_pending;          /* set_state bei verstecktem Fenster: gilt mit show(true) */
+    nhal_window_state pending;
 } mac_window;
 
 static mac_window g_win[MAX_WINDOWS];
@@ -158,6 +163,8 @@ static void reset(mac_window* w) {
     w->cursor_hidden = false;
     w->cursor = NHAL_CURSOR_ARROW;
     w->buttons = 0;
+    w->resizable = false;
+    w->has_pending = false;
 }
 
 static mac_window* find(uint32_t id) {
@@ -680,6 +687,8 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
         w->cursor_hidden = false;
         w->no_activate = (flags & NHAL_WINDOW_NO_ACTIVATE) != 0;
         w->fullscreen = false;
+        w->resizable = (flags & NHAL_WINDOW_RESIZABLE) != 0;
+        w->has_pending = false;
         if (!(flags & NHAL_WINDOW_HIDDEN)) bring_front(w);
     }
     *out = w->id;
@@ -703,12 +712,18 @@ static void win_destroy(uint32_t id) {
     reset(w);
 }
 
+static void apply_state(mac_window* w, nhal_window_state s);
+
 static nhal_status win_show(uint32_t id, bool visible) {
     if (!NSThread.isMainThread) return not_main();
     mac_window* w = find(id);
     if (!w) return no_window();
     if (visible) {
         bring_front(w);
+        if (w->has_pending) {
+            w->has_pending = false;
+            apply_state(w, w->pending);
+        }
     } else {
         [w->window orderOut:nil];
     }
@@ -941,6 +956,88 @@ static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
     return nhal_status_ok();
 }
 
+/* ── Fensterzustand ─────────────────────────────────────────────────────── */
+
+static void apply_state(mac_window* w, nhal_window_state s) {
+    NSWindow* win = w->window;
+    if (s == NHAL_WINDOW_STATE_MINIMIZED) {
+        /* Randlose Fenster haben keinen Knopf dafür; das Bit erlaubt es trotzdem. */
+        if (!(win.styleMask & NSWindowStyleMaskMiniaturizable)) win.styleMask |= NSWindowStyleMaskMiniaturizable;
+        if (!win.isMiniaturized) [win miniaturize:nil];
+        return;
+    }
+    if (win.isMiniaturized) [win deminiaturize:nil];
+    if ((s == NHAL_WINDOW_STATE_MAXIMIZED) != (bool)win.isZoomed) [win zoom:nil];
+}
+
+static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
+    if (!NSThread.isMainThread) return not_main();
+    mac_window* w = find(id);
+    if (!w) return no_window();
+    if (s != NHAL_WINDOW_STATE_NORMAL && s != NHAL_WINDOW_STATE_MAXIMIZED && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Zustand");
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED && !w->resizable)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Maximieren braucht NHAL_WINDOW_RESIZABLE");
+    @autoreleasepool {
+        if (w->fullscreen) win_fullscreen(id, false);
+        if (!w->window.isVisible && !w->window.isMiniaturized) { /* versteckt: mit show(true) */
+            w->has_pending = true;
+            w->pending = s;
+            return nhal_status_ok();
+        }
+        w->has_pending = false;
+        apply_state(w, s);
+    }
+    return nhal_status_ok();
+}
+
+static nhal_window_state win_state(uint32_t id) {
+    if (!NSThread.isMainThread) return NHAL_WINDOW_STATE_NORMAL;
+    mac_window* w = find(id);
+    if (!w) return NHAL_WINDOW_STATE_NORMAL;
+    if (w->has_pending) return w->pending;
+    if (w->window.isMiniaturized) return NHAL_WINDOW_STATE_MINIMIZED;
+    if (w->resizable && !w->fullscreen && w->window.isZoomed) return NHAL_WINDOW_STATE_MAXIMIZED;
+    return NHAL_WINDOW_STATE_NORMAL;
+}
+
+/* ── Tastennamen ────────────────────────────────────────────────────────── */
+
+/* Zeichen der Taste im aktuellen Layout ohne Modifikatoren (Tottasten: ihr Zeichen). */
+static uint32_t mac_layout_char(nhal_key key) {
+    const int code = keycode_for(key);
+    if (code < 0) return 0;
+    uint32_t c = 0;
+    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+    CFDataRef data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    if (!data) { /* z. B. Kana-Eingabe: die zugehörige lateinische Belegung */
+        if (src) CFRelease(src);
+        src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    }
+    if (data) {
+        const UCKeyboardLayout* layout = (const UCKeyboardLayout*)CFDataGetBytePtr(data);
+        UInt32 dead = 0;
+        UniChar chars[4];
+        UniCharCount n = 0;
+        const OSStatus st = UCKeyTranslate(layout, (UInt16)code, kUCKeyActionDown, 0, LMGetKbdType(),
+                                           kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, chars);
+        if (st == noErr && n >= 1) {
+            c = chars[0];
+            if (c >= 0xD800u && c <= 0xDBFFu && n >= 2) c = 0x10000u + ((c - 0xD800u) << 10) + (chars[1] - 0xDC00u);
+        }
+    }
+    if (src) CFRelease(src);
+    return c;
+}
+
+static nhal_status win_key_name(nhal_key key, char* out, size_t capacity, size_t* out_len) {
+    if (!NSThread.isMainThread) return not_main();
+    @autoreleasepool {
+        return nhal_key_name_common(key, mac_layout_char, out, capacity, out_len);
+    }
+}
+
 static nhal_status win_push(const nhal_input_event* ev) {
     nhal_status s = nhal_evq_check_synthetic(ev);
     if (s.code) return s;
@@ -1008,6 +1105,8 @@ static const nhal_window_basic_v1 table = {
     nhal_window_run_loop,
     win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
     win_set_cursor, win_set_clipboard, win_clipboard,
+    win_set_state, win_state,
+    win_key_name,
 };
 
 const nhal_feature_impl nhal_impl_window_basic = { 1u, feature_init, feature_shutdown, &table };

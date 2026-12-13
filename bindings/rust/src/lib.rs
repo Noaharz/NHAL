@@ -2687,6 +2687,29 @@ impl<'a> Windows<'a> {
         let raw = event.to_raw(&mut keep)?;
         check(unsafe { (self.table.push_event)(&raw) }) /* NHAL kopiert den Text beim Einreihen */
     }
+    /// Beschriftung einer Taste im aktuellen Tastaturlayout (Zeichentasten, z. B. `Key::Y` → "Z"
+    /// auf deutscher Tastatur) bzw. fester englischer Name ("Enter", "F5", "Keypad 7").
+    pub fn key_name(&self, key: Key) -> Result<String, Error> {
+        if !has_window_fn(self.table, std::mem::offset_of!(sys::nhal_window_basic_v1, key_name)) {
+            return Err(missing("window.basic", "key_name"));
+        }
+        read_text(|p, cap, n| unsafe { (self.table.key_name)(key.0 as c_int, p, cap, n) })
+    }
+    /// Text in die Zwischenablage des Systems ("" leert sie).
+    pub fn set_clipboard_text(&self, text: &str) -> Result<(), Error> {
+        if !has_window_fn(self.table, std::mem::offset_of!(sys::nhal_window_basic_v1, clipboard_text)) {
+            return Err(missing("window.basic", "set_clipboard_text"));
+        }
+        let t = c_path(text)?;
+        check(unsafe { (self.table.set_clipboard_text)(t.as_ptr()) })
+    }
+    /// Text aus der Zwischenablage ("" = keiner).
+    pub fn clipboard_text(&self) -> Result<String, Error> {
+        if !has_window_fn(self.table, std::mem::offset_of!(sys::nhal_window_basic_v1, clipboard_text)) {
+            return Err(missing("window.basic", "clipboard_text"));
+        }
+        read_text(|p, cap, n| unsafe { (self.table.clipboard_text)(p, cap, n) })
+    }
     /// Ruft `frame` pro Bild auf, bis es false liefert (nativ kehrt run danach zurück).
     /// Im Web kehrt run sofort zurück; dort ist diese Hülle nicht nutzbar.
     pub fn run<F: FnMut() -> bool>(&self, frame: F) -> Result<(), Error> {
@@ -2698,6 +2721,28 @@ impl<'a> Windows<'a> {
         let mut frame = frame;
         check(unsafe { (self.table.run)(Some(tramp::<F>), None, (&mut frame as *mut F).cast()) })
     }
+}
+
+/// Zustand eines Fensters (`Window::set_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    Normal = 0,
+    Maximized = 1,
+    Minimized = 2,
+}
+
+/// Deckt `struct_size` die Funktion am Offset `offset` ab?
+fn has_window_fn(t: &sys::nhal_window_basic_v1, offset: usize) -> bool {
+    t.struct_size as usize >= offset + std::mem::size_of::<usize>()
+}
+
+fn read_text(f: impl Fn(*mut c_char, usize, *mut usize) -> sys::nhal_status) -> Result<String, Error> {
+    let mut n = 0usize;
+    check(f(std::ptr::null_mut(), 0, &mut n))?;
+    let mut buf = vec![0u8; n + 1];
+    check(f(buf.as_mut_ptr().cast(), buf.len(), &mut n))?;
+    buf.truncate(n.min(buf.len() - 1));
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Offenes Fenster; `Drop` zerstört es.
@@ -2775,6 +2820,25 @@ impl Window<'_> {
             return Err(missing("window.basic", "set_text_input_rect"));
         }
         check(unsafe { (self.table.set_text_input_rect)(self.id, x, y, w, h) })
+    }
+    /// Normal, maximiert oder minimiert; versteckt gilt der Wunsch ab `show(true)`.
+    /// Maximieren braucht `window_flags::RESIZABLE`.
+    pub fn set_state(&self, state: WindowState) -> Result<(), Error> {
+        if !has_window_fn(self.table, std::mem::offset_of!(sys::nhal_window_basic_v1, state)) {
+            return Err(missing("window.basic", "set_state"));
+        }
+        check(unsafe { (self.table.set_state)(self.id, state as c_int) })
+    }
+    /// Aktueller Zustand (Vollbild zählt nicht dazu).
+    pub fn state(&self) -> WindowState {
+        if !has_window_fn(self.table, std::mem::offset_of!(sys::nhal_window_basic_v1, state)) {
+            return WindowState::Normal;
+        }
+        match unsafe { (self.table.state)(self.id) } {
+            1 => WindowState::Maximized,
+            2 => WindowState::Minimized,
+            _ => WindowState::Normal,
+        }
     }
     /// Tastendruck durch den Weg der Plattform schicken (prüft auch die Übersetzung).
     pub fn inject_key(&self, key: Key, down: bool, mods: u32) -> Result<(), Error> {

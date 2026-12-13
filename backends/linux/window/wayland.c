@@ -45,6 +45,7 @@
 #define _GNU_SOURCE
 
 #include "linux/window/backends.h"
+#include "common/window/key_name.h"
 #include "common/window/queue.h"
 #include "common/window/run.h"
 #include "common/window/uri_list.h"
@@ -442,6 +443,10 @@ typedef struct w_window {
     nhal_window_cursor cursor; /* set_cursor: Name im Zeiger-Thema */
     bool relative, locked, fullscreen; /* Zeiger fangen gewünscht / gerade gefangen; Vollbild gewünscht */
     bool has_text_rect;                /* set_text_input_rect gerufen */
+    bool maximized;                    /* laut Compositor (configure) */
+    bool minimized;                    /* angefordert; xdg-shell meldet es nicht zurück */
+    bool has_pending;                  /* set_state bei verstecktem Fenster: gilt mit show(true) */
+    nhal_window_state pending;
     int32_t text_rect[4];              /* x, y, w, h in Punkten (Oberflächen-Koordinaten) */
     char title[256];
     float mx, my;
@@ -640,9 +645,14 @@ static void xs_configure(void* d, struct xdg_surface* xs, uint32_t serial) {
 static const struct xdg_surface_listener xs_listener = { xs_configure };
 
 static void top_configure(void* d, struct xdg_toplevel* t, int32_t width, int32_t height, struct wl_array* states) {
-    (void)t, (void)states;
+    (void)t;
     w_window* w = find((uint32_t)(uintptr_t)d);
-    if (!w || width <= 0 || height <= 0) return; /* 0 = Größe wählt der Client */
+    if (!w) return;
+    bool max = false;
+    const uint32_t* st = (const uint32_t*)states->data;
+    for (size_t i = 0; st && i < states->size / sizeof *st; ++i) max = max || st[i] == 1u; /* XDG_TOPLEVEL_STATE_MAXIMIZED */
+    w->maximized = max;
+    if (width <= 0 || height <= 0) return; /* 0 = Größe wählt der Client */
     if ((uint32_t)width == w->width && (uint32_t)height == w->height) return;
     if (!w->resizable) return;
     w->width = (uint32_t)width;
@@ -699,6 +709,10 @@ static struct {
     void (*commit)(struct libdecor_frame*, struct libdecor_state*, struct libdecor_configuration*);
     void (*set_fullscreen)(struct libdecor_frame*, struct wl_output*); /* optional */
     void (*unset_fullscreen)(struct libdecor_frame*);
+    void (*set_maximized)(struct libdecor_frame*); /* optional */
+    void (*unset_maximized)(struct libdecor_frame*);
+    void (*set_minimized)(struct libdecor_frame*);
+    bool (*window_state)(struct libdecor_configuration*, int*); /* enum libdecor_window_state */
 } D;
 
 static void decor_error(struct libdecor* c, int code, const char* msg) {
@@ -739,6 +753,10 @@ static void load_libdecor(void) {
 #undef DECOR_SYM
     *(void**)(&D.set_fullscreen) = dlsym(D.lib, "libdecor_frame_set_fullscreen");
     *(void**)(&D.unset_fullscreen) = dlsym(D.lib, "libdecor_frame_unset_fullscreen");
+    *(void**)(&D.set_maximized) = dlsym(D.lib, "libdecor_frame_set_maximized");
+    *(void**)(&D.unset_maximized) = dlsym(D.lib, "libdecor_frame_unset_maximized");
+    *(void**)(&D.set_minimized) = dlsym(D.lib, "libdecor_frame_set_minimized");
+    *(void**)(&D.window_state) = dlsym(D.lib, "libdecor_configuration_get_window_state");
     if (ok) D.ctx = D.new_(L.dpy, &decor_iface);
     if (!D.ctx) {
         dlclose(D.lib);
@@ -756,6 +774,8 @@ static void decor_configure(struct libdecor_frame* f, struct libdecor_configurat
     (void)f;
     w_window* w = find((uint32_t)(uintptr_t)d);
     if (!w) return;
+    int ws = 0;
+    if (D.window_state && D.window_state(c, &ws)) w->maximized = (ws & (1 << 1)) != 0; /* LIBDECOR_WINDOW_STATE_MAXIMIZED */
     int cw = 0, ch = 0;
     if (w->resizable && D.content_size(c, w->frame, &cw, &ch) && cw > 0 && ch > 0 &&
         ((uint32_t)cw != w->width || (uint32_t)ch != w->height)) {
@@ -1085,6 +1105,7 @@ static void kbd_enter(void* d, struct wl_keyboard* k, uint32_t serial, struct wl
     (void)d, (void)k, (void)serial, (void)keys;
     w_window* w = find_surface(s);
     L.kbd_win = w;
+    if (w) w->minimized = false; /* wer den Fokus hat, ist nicht (mehr) minimiert */
     if (!w || w->focused) return;
     w->focused = true;
     push_simple(w, NHAL_EVENT_WINDOW_FOCUS);
@@ -1722,11 +1743,20 @@ static void win_destroy(uint32_t id) {
     memset(w, 0, sizeof *w);
 }
 
+static void apply_state(w_window* w, nhal_window_state s);
+
 static nhal_status win_show(uint32_t id, bool visible) {
     w_window* w = find(id);
     if (!w) return no_window();
-    if (visible) give_role(w);
-    else if (w->top || w->frame) drop_role(w);
+    if (visible) {
+        give_role(w);
+        if (w->has_pending && (w->top || w->frame)) {
+            w->has_pending = false;
+            apply_state(w, w->pending);
+        }
+    } else if (w->top || w->frame) {
+        drop_role(w);
+    }
     wl_display_flush(L.dpy);
     return nhal_status_ok();
 }
@@ -1915,6 +1945,74 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
     return nhal_status_ok(); /* die neue Größe meldet der Compositor über configure → RESIZE */
 }
 
+/* ── Fensterzustand ─────────────────────────────────────────────────────── */
+
+static void apply_state(w_window* w, nhal_window_state s) {
+    if (s == NHAL_WINDOW_STATE_MINIMIZED) {
+        if (w->frame && D.set_minimized) D.set_minimized(w->frame);
+        else if (w->top) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 13, NULL, 1, 0); /* set_minimized */
+        w->minimized = true;
+    } else if (s == NHAL_WINDOW_STATE_MAXIMIZED) {
+        if (w->frame && D.set_maximized) D.set_maximized(w->frame);
+        else if (w->top) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 9, NULL, 1, 0); /* set_maximized */
+    } else {
+        if (w->frame && D.unset_maximized) D.unset_maximized(w->frame);
+        else if (w->top) wl_proxy_marshal_flags((struct wl_proxy*)w->top, 10, NULL, 1, 0); /* unset_maximized */
+    }
+    wl_display_flush(L.dpy);
+}
+
+static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
+    w_window* w = find(id);
+    if (!w) return no_window();
+    if (s != NHAL_WINDOW_STATE_NORMAL && s != NHAL_WINDOW_STATE_MAXIMIZED && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannter Zustand");
+    if (s == NHAL_WINDOW_STATE_MAXIMIZED && !w->resizable)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Maximieren braucht NHAL_WINDOW_RESIZABLE");
+    if (w->frame && ((s == NHAL_WINDOW_STATE_MINIMIZED && !D.set_minimized) ||
+                     (s != NHAL_WINDOW_STATE_MINIMIZED && (!D.set_maximized || !D.unset_maximized))))
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "libdecor ohne Funktionen für den Fensterzustand");
+    if (w->fullscreen) win_fullscreen(id, false);
+    if (!w->top && !w->frame) { /* versteckt: mit show(true) */
+        w->has_pending = true;
+        w->pending = s;
+        return nhal_status_ok();
+    }
+    w->has_pending = false;
+    if (w->minimized && s != NHAL_WINDOW_STATE_MINIMIZED)
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Wayland: ein minimiertes Fenster holt nur der Nutzer zurück");
+    apply_state(w, s);
+    return nhal_status_ok(); /* die neue Größe meldet der Compositor über configure → RESIZE */
+}
+
+static nhal_window_state win_state(uint32_t id) {
+    const w_window* w = find(id);
+    if (!w) return NHAL_WINDOW_STATE_NORMAL;
+    if (w->has_pending) return w->pending;
+    if (w->minimized) return NHAL_WINDOW_STATE_MINIMIZED;
+    if (w->maximized && !w->fullscreen) return NHAL_WINDOW_STATE_MAXIMIZED;
+    return NHAL_WINDOW_STATE_NORMAL;
+}
+
+/* ── Tastennamen ────────────────────────────────────────────────────────── */
+
+/* Zeichen der Taste in der aktiven Belegung ohne Modifikatoren. */
+static uint32_t wl_layout_char(nhal_key key) {
+    const unsigned code = nhal_linux_evdev_from_key(key);
+    if (!code || !L.keymap) return 0;
+    struct xkb_state* st = xkb_state_new(L.keymap);
+    if (!st) return 0;
+    const xkb_layout_index_t layout = L.state ? xkb_state_serialize_layout(L.state, XKB_STATE_LAYOUT_EFFECTIVE) : 0;
+    xkb_state_update_mask(st, 0, 0, 0, 0, 0, layout);
+    const xkb_keysym_t sym = xkb_state_key_get_one_sym(st, code + 8u);
+    xkb_state_unref(st);
+    return sym == XKB_KEY_NoSymbol ? 0u : nhal_linux_keysym_char(sym);
+}
+
+static nhal_status win_key_name(nhal_key key, char* out, size_t capacity, size_t* out_len) {
+    return nhal_key_name_common(key, wl_layout_char, out, capacity, out_len);
+}
+
 static nhal_status win_raise(uint32_t id) {
     if (!find(id)) return no_window();
     return nhal_status_ok(); /* unter Wayland entscheidet der Compositor über Lage und Fokus */
@@ -2059,6 +2157,8 @@ const nhal_window_basic_v1 nhal_linux_wayland_window = {
     nhal_window_run_loop,
     win_relative_mouse, win_fullscreen, win_is_fullscreen, win_raise, win_set_position, win_text_rect,
     win_set_cursor, win_set_clipboard, win_clipboard,
+    win_set_state, win_state,
+    win_key_name,
 };
 
 nhal_status nhal_linux_wayland_init(const nhal_allocator* allocator) { return feature_init(allocator); }

@@ -502,6 +502,123 @@ static void test_control(void) {
     }
 }
 
+/* Kurz warten und dabei Ereignisse holen, bis das Fenster den Zustand meldet (Animationen). */
+static bool reach_state(uint32_t win, nhal_window_state want) {
+    for (int i = 0; i < 500; ++i) {
+        W->poll_events();
+        if (W->state(win) == want) return true;
+#if defined(_WIN32)
+        Sleep(10);
+#elif !defined(__EMSCRIPTEN__)
+        usleep(10000);
+#endif
+    }
+    return W->state(win) == want;
+}
+
+static const char* state_name(nhal_window_state s) {
+    return s == NHAL_WINDOW_STATE_MAXIMIZED ? "maximiert" : s == NHAL_WINDOW_STATE_MINIMIZED ? "minimiert" : "normal";
+}
+
+static void test_state(void) {
+    CHECK(nhal_window_has_state(W));
+    if (!nhal_window_has_state(W)) return;
+    CHECK(W->set_state(9999, NHAL_WINDOW_STATE_NORMAL).code == NHAL_ERR_NOT_FOUND);
+    CHECK(W->set_state(g_win, (nhal_window_state)7).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(W->state(g_win) == NHAL_WINDOW_STATE_NORMAL);
+#ifdef __EMSCRIPTEN__
+    CHECK(W->set_state(g_win, NHAL_WINDOW_STATE_MAXIMIZED).code == NHAL_ERR_UNSUPPORTED);
+    CHECK_OK(W->set_state(g_win, NHAL_WINDOW_STATE_NORMAL));
+    printf("window_test: Fensterzustand im Browser nur normal\n");
+#else
+    /* Verstecktes Fenster: der Wunsch gilt bis show(true). */
+    CHECK_OK(W->set_state(g_win, NHAL_WINDOW_STATE_MAXIMIZED));
+    CHECK(W->state(g_win) == NHAL_WINDOW_STATE_MAXIMIZED);
+    CHECK_OK(W->set_state(g_win, NHAL_WINDOW_STATE_NORMAL));
+    CHECK(W->state(g_win) == NHAL_WINDOW_STATE_NORMAL);
+
+    /* Ohne RESIZABLE kein Maximieren. */
+    uint32_t fixed = 0;
+    const nhal_window_desc fd = { "NHAL-fest", 160, 100, NHAL_WINDOW_HIDDEN, NULL };
+    CHECK_OK(W->create(&fd, &fixed));
+    if (fixed) {
+        CHECK(W->set_state(fixed, NHAL_WINDOW_STATE_MAXIMIZED).code == NHAL_ERR_UNSUPPORTED);
+        W->destroy(fixed);
+    }
+
+    /* Sichtbares Fenster ohne Fokus: maximieren, zurück, minimieren, zurück. */
+    uint32_t sw = 0;
+    const nhal_window_desc sd = { "NHAL-Zustand", 240, 160, NHAL_WINDOW_RESIZABLE | NHAL_WINDOW_NO_ACTIVATE, NULL };
+    CHECK_OK(W->create(&sd, &sw));
+    if (!sw) return;
+    reach_state(sw, NHAL_WINDOW_STATE_NORMAL);
+    nhal_window_size sz;
+    CHECK_OK(W->set_state(sw, NHAL_WINDOW_STATE_MAXIMIZED));
+    const bool got_max = reach_state(sw, NHAL_WINDOW_STATE_MAXIMIZED);
+    W->size(sw, &sz);
+    const uint32_t mw = sz.width, mh = sz.height;
+    CHECK_OK(W->set_state(sw, NHAL_WINDOW_STATE_NORMAL));
+    const bool got_normal = reach_state(sw, NHAL_WINDOW_STATE_NORMAL);
+    W->size(sw, &sz);
+    const uint32_t nw = sz.width, nh = sz.height;
+    CHECK_OK(W->set_state(sw, NHAL_WINDOW_STATE_MINIMIZED));
+    const bool got_min = reach_state(sw, NHAL_WINDOW_STATE_MINIMIZED);
+    const nhal_status back = W->set_state(sw, NHAL_WINDOW_STATE_NORMAL);
+    const bool got_back = back.code == NHAL_OK && reach_state(sw, NHAL_WINDOW_STATE_NORMAL);
+#if defined(__APPLE__) || defined(_WIN32)
+    CHECK(got_max && mw > 240 && mh > 160);
+    CHECK(got_normal && nw == 240 && nh == 160);
+    CHECK(got_min);
+    CHECK_OK(back);
+    CHECK(got_back);
+    printf("window_test: maximiert %u×%u, wiederhergestellt %u×%u, minimiert und zurück\n", mw, mh, nw, nh);
+#else
+    /* X11 ohne Fenstermanager bzw. Wayland: das System entscheidet; gemeldet wird, was ankam. */
+    CHECK(back.code == NHAL_OK || back.code == NHAL_ERR_UNSUPPORTED);
+    printf("window_test: Zustand angefordert – maximiert %s (%u×%u), normal %s (%u×%u), minimiert %s, zurück %s\n",
+           got_max ? "ja" : "nein", mw, mh, got_normal ? "ja" : "nein", nw, nh, got_min ? "ja" : "nein",
+           got_back ? "ja" : back.code ? "nur durch den Nutzer" : "nein");
+#endif
+    (void)got_max, (void)got_normal, (void)got_min, (void)got_back, (void)mw, (void)mh, (void)nw, (void)nh;
+    printf("window_test: Zustand am Ende %s\n", state_name(W->state(sw)));
+    W->destroy(sw);
+#endif
+}
+
+static void test_key_name(void) {
+    CHECK(nhal_window_has_key_name(W));
+    if (!nhal_window_has_key_name(W)) return;
+    char buf[32];
+    size_t n = 0;
+    CHECK(W->key_name(NHAL_KEY_UNKNOWN, buf, sizeof buf, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(W->key_name(NHAL_KEY_COUNT, buf, sizeof buf, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(W->key_name(NHAL_KEY_A, buf, 0, &n).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(W->key_name(NHAL_KEY_F5, buf, sizeof buf, &n));
+    CHECK(strcmp(buf, "F5") == 0 && n == 2);
+    CHECK_OK(W->key_name(NHAL_KEY_KP_7, buf, sizeof buf, &n));
+    CHECK(strcmp(buf, "Keypad 7") == 0);
+    CHECK_OK(W->key_name(NHAL_KEY_ENTER, buf, sizeof buf, NULL));
+    CHECK(strcmp(buf, "Enter") == 0);
+    CHECK_OK(W->key_name(NHAL_KEY_F12, NULL, 0, &n));
+    CHECK(n == 3);
+    char small[5];
+    CHECK_OK(W->key_name(NHAL_KEY_PAGE_DOWN, small, sizeof small, &n));
+    CHECK(strcmp(small, "Page") == 0 && n == 9);
+    /* Zeichentasten: ein Zeichen aus dem aktuellen Layout, nie leer. */
+    for (int k = NHAL_KEY_A; k <= NHAL_KEY_9; ++k) {
+        CHECK_OK(W->key_name((nhal_key)k, buf, sizeof buf, &n));
+        CHECK(n >= 1 && n <= 4);
+    }
+    char y[8], z[8], semi[8], minus[8], grave[8];
+    W->key_name(NHAL_KEY_Y, y, sizeof y, NULL);
+    W->key_name(NHAL_KEY_Z, z, sizeof z, NULL);
+    W->key_name(NHAL_KEY_SEMICOLON, semi, sizeof semi, NULL);
+    W->key_name(NHAL_KEY_MINUS, minus, sizeof minus, NULL);
+    W->key_name(NHAL_KEY_GRAVE, grave, sizeof grave, NULL);
+    CHECK(y[0] && z[0] && semi[0] && minus[0] && grave[0]);
+    printf("window_test: Tastennamen – feste Namen, Kürzung; Layout: Y=%s Z=%s ;=%s -=%s `=%s\n", y, z, semi, minus, grave);
+}
+
 static void step_setup(void) {
     const nhal_window_desc d = { "NHAL-Fenstertest", 320, 200, NHAL_WINDOW_RESIZABLE | NHAL_WINDOW_HIDDEN, NULL };
     const nhal_status s = W->create(&d, &g_win);
@@ -537,6 +654,8 @@ static void step_setup(void) {
     test_control();
     test_text_rect();
     test_clipboard_cursor();
+    test_state();
+    test_key_name();
 
     /* Tasten über den Weg der Plattform, mit Text. */
     CHECK_OK(W->inject_key(g_win, NHAL_KEY_W, true, 0));

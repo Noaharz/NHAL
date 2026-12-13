@@ -818,6 +818,12 @@ pub struct nhal_window_basic_v1 {
     pub raise: unsafe extern "C" fn(u32) -> nhal_status,
     pub set_position: unsafe extern "C" fn(u32, i32, i32) -> nhal_status,
     pub set_text_input_rect: unsafe extern "C" fn(u32, i32, i32, u32, u32) -> nhal_status,
+    pub set_cursor: unsafe extern "C" fn(u32, c_int) -> nhal_status,
+    pub set_clipboard_text: unsafe extern "C" fn(*const c_char) -> nhal_status,
+    pub clipboard_text: unsafe extern "C" fn(*mut c_char, usize, *mut usize) -> nhal_status,
+    pub set_state: unsafe extern "C" fn(u32, c_int) -> nhal_status,
+    pub state: unsafe extern "C" fn(u32) -> c_int,
+    pub key_name: unsafe extern "C" fn(c_int, *mut c_char, usize, *mut usize) -> nhal_status,
 }
 
 const _: () = assert!(std::mem::size_of::<nhal_input_event>() == 64);
