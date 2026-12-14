@@ -2662,6 +2662,11 @@ static float surface_headroom(nhal_gfx_surface* sf) {
     return 0.0f; /* DXGI nennt Leuchtdichten, aber keinen verlässlichen SDR-Weißpunkt */
 }
 
+static float surface_potential_headroom(nhal_gfx_surface* sf) {
+    (void)sf;
+    return 0.0f; /* unbekannt, wie surface_headroom */
+}
+
 static nhal_gfx_texture* surface_depth(nhal_gfx_surface* sf) { return sf ? sf->depth : NULL; }
 
 static nhal_gfx_format surface_format(const nhal_gfx_surface* sf) { return sf ? sf->format : NHAL_GFX_FORMAT_NONE; }
@@ -3162,7 +3167,7 @@ static const nhal_gfx_device_v2 table = {
     fence_create, fence_destroy, commands_signal_fence, fence_status, fence_wait, fence_reset,
     group_pool_create, group_pool_reset, group_pool_destroy,
     surface_configure_ex, surface_depth, commands_generate_mipmaps, depth_resolve_support, format_support,
-    surface_color_spaces, surface_headroom,
+    surface_color_spaces, surface_headroom, surface_potential_headroom,
 };
 
 const nhal_feature_impl nhal_impl_gfx_device = { 2u, feature_init, feature_shutdown, &table };

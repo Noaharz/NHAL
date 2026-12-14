@@ -170,6 +170,11 @@
  *   surface_headroom() meldet, wie hell es gerade geht: größter Wert, den
  *   der Bildschirm noch heller zeigt (1.0 = nur SDR), 0 = unbekannt. Der
  *   Wert ändert sich mit Helligkeit und Bildschirm; pro Frame abfragen.
+ *   surface_potential_headroom() meldet, wie hell der Bildschirm höchstens
+ *   kann (1.0 = kein HDR-Bildschirm, 0 = unbekannt). Auf macOS steigt der
+ *   aktuelle Wert erst, wenn HDR-Inhalt gezeigt wird; ob sich eine
+ *   HDR-Oberfläche lohnt, entscheidet man daher mit diesem Wert (neu, hinten
+ *   angehängt; siehe nhal_gfx_has_potential_headroom).
  *   Plattformen: macOS (CAMetalLayer mit EDR, Headroom vom Bildschirm),
  *   Windows (D3D12, scRGB über DXGI; Headroom 0), Vulkan, wo der Treiber
  *   VK_EXT_swapchain_colorspace mit EXTENDED_SRGB_LINEAR anbietet (Headroom
@@ -876,7 +881,14 @@ typedef struct nhal_gfx_device_v2 {
     uint32_t (*surface_color_spaces)(nhal_gfx_surface* surface);
     /* Größter Wert, den der Bildschirm gerade heller zeigt (1.0 = nur SDR); 0 = unbekannt. */
     float (*surface_headroom)(nhal_gfx_surface* surface);
+    /* Größter Wert, den der Bildschirm überhaupt heller zeigen kann (1.0 = kein HDR); 0 = unbekannt. */
+    float (*surface_potential_headroom)(nhal_gfx_surface* surface);
 } nhal_gfx_device_v2;
+
+static inline bool nhal_gfx_has_potential_headroom(const nhal_gfx_device_v2* g) {
+    return g && g->struct_size >= offsetof(nhal_gfx_device_v2, surface_potential_headroom) + sizeof g->surface_potential_headroom &&
+           g->surface_potential_headroom;
+}
 
 static inline const nhal_gfx_device_v2* nhal_get_gfx_device_v2(const nhal_context* ctx) {
     return (const nhal_gfx_device_v2*)nhal_get(ctx, NHAL_FEATURE_GFX_DEVICE, 2u);

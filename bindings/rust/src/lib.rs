@@ -5063,6 +5063,16 @@ impl<'a, 'w> Surface<'a, 'w> {
     pub fn headroom(&self) -> f32 {
         unsafe { (self.shared.t().surface_headroom)(self.raw) }
     }
+    /// Größter Wert, den der Bildschirm überhaupt heller zeigen kann (1.0 = kein HDR); 0 = unbekannt
+    /// oder von dieser NHAL-Version nicht geliefert.
+    pub fn potential_headroom(&self) -> f32 {
+        let t = self.shared.t();
+        let end = std::mem::offset_of!(sys::nhal_gfx_device_v2, surface_potential_headroom) + std::mem::size_of::<usize>();
+        if (t.struct_size as usize) < end {
+            return 0.0;
+        }
+        unsafe { (t.surface_potential_headroom)(self.raw) }
+    }
     /// Format der Farbtextur (für Batch2dDesc und Render-Pipelines).
     pub fn format(&self) -> Option<Format> {
         format_from_raw(unsafe { (self.shared.t().surface_format)(self.raw) })

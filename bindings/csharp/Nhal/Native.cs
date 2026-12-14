@@ -821,6 +821,7 @@ public unsafe struct GfxDeviceV2
     public delegate* unmanaged[Cdecl]<int, uint> FormatSupport;
     public delegate* unmanaged[Cdecl]<nint, uint> SurfaceColorSpaces;
     public delegate* unmanaged[Cdecl]<nint, float> SurfaceHeadroom;
+    public delegate* unmanaged[Cdecl]<nint, float> SurfacePotentialHeadroom;
 }
 
 // compute.tensor_gpu v1

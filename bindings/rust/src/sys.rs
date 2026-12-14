@@ -1242,8 +1242,9 @@ pub struct nhal_gfx_device_v2 {
     pub format_support: unsafe extern "C" fn(c_int) -> u32,
     pub surface_color_spaces: unsafe extern "C" fn(*mut nhal_gfx_surface) -> u32,
     pub surface_headroom: unsafe extern "C" fn(*mut nhal_gfx_surface) -> f32,
+    pub surface_potential_headroom: unsafe extern "C" fn(*mut nhal_gfx_surface) -> f32,
 }
-const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 640);
+const _: () = assert!(std::mem::size_of::<nhal_gfx_device_v2>() == 648);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_surface_config>() == 24);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_info>() == 200);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_binding_desc>() == 20);

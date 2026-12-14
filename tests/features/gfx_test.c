@@ -423,6 +423,12 @@ static void surface_hdr(void) {
     CHECK(spaces & (1u << NHAL_GFX_COLOR_SPACE_SRGB));
     const float headroom = G->surface_headroom(g_surface);
     CHECK(headroom == 0.0f || headroom >= 1.0f);
+    float potential = 0.0f;
+    if (nhal_gfx_has_potential_headroom(G)) {
+        potential = G->surface_potential_headroom(g_surface);
+        CHECK(potential == 0.0f || potential >= 1.0f);
+        CHECK(potential == 0.0f || headroom == 0.0f || potential >= headroom); /* möglich ≥ aktuell */
+    }
     c.color_space = NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
     if (!(spaces & (1u << NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR))) {
         CHECK(G->surface_configure_ex(g_surface, &c).code == NHAL_ERR_UNSUPPORTED);
@@ -454,7 +460,8 @@ static void surface_hdr(void) {
     c.color_space = NHAL_GFX_COLOR_SPACE_SRGB;
     CHECK_OK(G->surface_configure_ex(g_surface, &c));
     CHECK(G->surface_format(g_surface) == g_surface_format);
-    printf("gfx_test: HDR-Oberfläche (EXTENDED_LINEAR, RGBA16_FLOAT) konfiguriert, Headroom %.2f\n", (double)headroom);
+    printf("gfx_test: HDR-Oberfläche (EXTENDED_LINEAR, RGBA16_FLOAT) konfiguriert, Headroom %.2f (möglich %.2f)\n",
+           (double)headroom, (double)potential);
 }
 
 static void setup_surface(void) {

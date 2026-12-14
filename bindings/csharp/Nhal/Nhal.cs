@@ -4089,6 +4089,10 @@ public sealed unsafe class GpuSurface : IDisposable
     public bool Supports(ColorSpace space) => (_gpu.T->SurfaceColorSpaces(Raw) & (1u << (int)space)) != 0;
     /// <summary>Größter Wert, den der Bildschirm gerade heller zeigt (1.0 = nur SDR); 0 = unbekannt.</summary>
     public float Headroom => _gpu.T->SurfaceHeadroom(Raw);
+    /// <summary>Größter Wert, den der Bildschirm überhaupt heller zeigen kann (1.0 = kein HDR); 0 = unbekannt.</summary>
+    public float PotentialHeadroom =>
+        _gpu.T->StructSize >= (uint)(Marshal.OffsetOf<Nhal.Native.GfxDeviceV2>(nameof(Nhal.Native.GfxDeviceV2.SurfacePotentialHeadroom)) + IntPtr.Size)
+            ? _gpu.T->SurfacePotentialHeadroom(Raw) : 0f;
     GpuTexture? _depth;
     /// <summary>Tiefentextur aus Configure mit depthFormat; null ohne. Gilt bis zum nächsten Configure.</summary>
     public GpuTexture? Depth
