@@ -15,6 +15,10 @@
  * Bewegung zurück in die Mitte (XWarpPointer); die Rücksprünge selbst werden
  * nicht gemeldet. Vollbild und Aktivieren über EWMH (_NET_WM_STATE,
  * _NET_ACTIVE_WINDOW); ohne Fenstermanager haben sie keine Wirkung.
+ * Zwischenablage: ein unsichtbares Hilfsfenster besitzt die Selection CLIPBOARD und beantwortet
+ * SelectionRequest (TARGETS, UTF8_STRING, STRING). Lesen fragt den Besitzer mit XConvertSelection und
+ * wartet bis zu einer Sekunde auf SelectionNotify; die übrigen Ereignisse bleiben dabei in der Schlange.
+ * Übertragungen in Stücken (INCR) gibt es auch hier nicht: zu große Texte meldet NHAL als Fehler.
  * Noch nicht: Touch und Stift (XInput2), HiDPI (scale 1).
  * Threads: alle Aufrufe aus einem Thread.
  */
@@ -80,6 +84,11 @@ static struct {
     uint32_t next_id;
     bool down[256]; /* gedrückte X-Keycodes für repeat */
     nhal_evq q;
+    const nhal_allocator* alloc;
+    Window clip_win;              /* Hilfsfenster für die Zwischenablage (beim ersten Gebrauch) */
+    Atom clipboard, targets, incr, clip_prop;
+    char* clip_text;              /* eigener Inhalt, solange wir Besitzer sind */
+    size_t clip_len;
 } X;
 
 /* evdev-Code → nhal_key */
@@ -615,8 +624,49 @@ static void xdnd_selection(x_window* w, const XSelectionEvent* sel) {
     X.dnd_source = 0;
 }
 
+static void clip_free(void) {
+    if (X.clip_text) X.alloc->free(X.alloc->user, X.clip_text, X.clip_len + 1);
+    X.clip_text = NULL;
+    X.clip_len = 0;
+}
+
+/* Andere Programme fragen unseren Inhalt ab. */
+static void clip_request(const XSelectionRequestEvent* r) {
+    XEvent reply;
+    memset(&reply, 0, sizeof reply);
+    reply.xselection.type = SelectionNotify;
+    reply.xselection.requestor = r->requestor;
+    reply.xselection.selection = r->selection;
+    reply.xselection.target = r->target;
+    reply.xselection.time = r->time;
+    reply.xselection.property = None; /* abgelehnt, bis unten etwas geschrieben ist */
+    const Atom prop = r->property != None ? r->property : r->target; /* alte Clients ohne Eigenschaft */
+    if (r->selection == X.clipboard && X.clip_text) {
+        const long max_bytes = (XExtendedMaxRequestSize(X.dpy) ? XExtendedMaxRequestSize(X.dpy) : XMaxRequestSize(X.dpy)) * 4 - 256;
+        if (r->target == X.targets) {
+            const Atom list[] = { X.targets, X.utf8, XA_STRING };
+            XChangeProperty(X.dpy, r->requestor, prop, XA_ATOM, 32, PropModeReplace, (const unsigned char*)list, 3);
+            reply.xselection.property = prop;
+        } else if ((r->target == X.utf8 || r->target == XA_STRING) && (long)X.clip_len <= max_bytes) {
+            XChangeProperty(X.dpy, r->requestor, prop, r->target, 8, PropModeReplace, (const unsigned char*)X.clip_text,
+                            (int)X.clip_len);
+            reply.xselection.property = prop;
+        }
+    }
+    XSendEvent(X.dpy, r->requestor, False, NoEventMask, &reply);
+    XFlush(X.dpy);
+}
+
+static bool clip_event(XEvent* ev) {
+    if (!X.clip_win || ev->xany.window != X.clip_win) return false;
+    if (ev->type == SelectionRequest) clip_request(&ev->xselectionrequest);
+    else if (ev->type == SelectionClear && ev->xselectionclear.selection == X.clipboard) clip_free();
+    return true; /* SelectionNotify holt win_clipboard selbst ab */
+}
+
 static void handle(XEvent* ev) {
     if (XFilterEvent(ev, None)) return; /* Eingabemethode hat es verbraucht */
+    if (clip_event(ev)) return;
     x_window* w = find_x(ev->xany.window);
     if (!w) return;
     switch (ev->type) {
@@ -792,18 +842,94 @@ static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
     return nhal_status_ok();
 }
 
-/* Zwischenablage unter X11 läuft über Selections (Besitz, SelectionRequest beantworten, beim Lesen auf
- * SelectionNotify warten). Das ist noch nicht gebaut — ehrlich gemeldet statt still leer. */
+/* Zwischenablage über die Selection CLIPBOARD (siehe Kopf). */
+static nhal_status clip_setup(void) {
+    nhal_status s = ensure_display();
+    if (s.code) return s;
+    if (X.clip_win) return nhal_status_ok();
+    X.clip_win = XCreateSimpleWindow(X.dpy, DefaultRootWindow(X.dpy), -10, -10, 1, 1, 0, 0, 0); /* nie gezeigt */
+    if (!X.clip_win) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Hilfsfenster für die Zwischenablage fehlt");
+    X.clipboard = XInternAtom(X.dpy, "CLIPBOARD", False);
+    X.targets = XInternAtom(X.dpy, "TARGETS", False);
+    X.incr = XInternAtom(X.dpy, "INCR", False);
+    X.clip_prop = XInternAtom(X.dpy, "NHAL_CLIPBOARD", False);
+    return nhal_status_ok();
+}
+
+static void copy_out(const char* text, size_t len, char* out, size_t capacity, size_t* out_len) {
+    *out_len = len;
+    if (!out || !capacity) return;
+    size_t n = len < capacity - 1 ? len : capacity - 1;
+    while (n > 0 && n < len && ((unsigned char)text[n] & 0xC0u) == 0x80u) --n; /* nicht mitten im Zeichen */
+    memcpy(out, text, n);
+    out[n] = '\0';
+}
+
 static nhal_status win_set_clipboard(const char* utf8) {
-    (void)utf8;
-    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter X11 noch nicht gebaut");
+    nhal_status s = clip_setup();
+    if (s.code) return s;
+    clip_free();
+    if (!utf8 || !*utf8) {
+        if (XGetSelectionOwner(X.dpy, X.clipboard) == X.clip_win) XSetSelectionOwner(X.dpy, X.clipboard, None, CurrentTime);
+        XFlush(X.dpy);
+        return nhal_status_ok();
+    }
+    const size_t len = strlen(utf8);
+    X.clip_text = (char*)X.alloc->alloc(X.alloc->user, len + 1, 1);
+    if (!X.clip_text) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Zwischenablage");
+    memcpy(X.clip_text, utf8, len + 1);
+    X.clip_len = len;
+    XSetSelectionOwner(X.dpy, X.clipboard, X.clip_win, CurrentTime);
+    XFlush(X.dpy);
+    if (XGetSelectionOwner(X.dpy, X.clipboard) != X.clip_win) {
+        clip_free();
+        return nhal_status_error(NHAL_ERR_BUSY, "X-Server hat den Besitz der Zwischenablage nicht übergeben");
+    }
+    return nhal_status_ok();
 }
 
 static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
     if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
     *out_len = 0;
     if (out && capacity) out[0] = '\0';
-    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Zwischenablage unter X11 noch nicht gebaut");
+    nhal_status s = clip_setup();
+    if (s.code) return s;
+    const Window owner = XGetSelectionOwner(X.dpy, X.clipboard);
+    if (owner == None) return nhal_status_ok(); /* leer */
+    if (owner == X.clip_win) {
+        if (X.clip_text) copy_out(X.clip_text, X.clip_len, out, capacity, out_len);
+        return nhal_status_ok();
+    }
+    XDeleteProperty(X.dpy, X.clip_win, X.clip_prop);
+    XConvertSelection(X.dpy, X.clipboard, X.utf8, X.clip_prop, X.clip_win, CurrentTime);
+    XFlush(X.dpy);
+    XEvent ev;
+    const double until = now_seconds() + 1.0;
+    bool got = false;
+    while (!(got = XCheckTypedWindowEvent(X.dpy, X.clip_win, SelectionNotify, &ev))) {
+        const double left = until - now_seconds();
+        if (left <= 0) break;
+        struct pollfd p = { ConnectionNumber(X.dpy), POLLIN, 0 };
+        poll(&p, 1, (int)(left * 1000.0) + 1);
+        XPending(X.dpy); /* liest vom Server, ohne fremde Ereignisse zu verbrauchen */
+    }
+    if (!got) return nhal_status_error(NHAL_ERR_BUSY, "Besitzer der Zwischenablage antwortet nicht (1 s)");
+    if (ev.xselection.property == None) return nhal_status_ok(); /* kein Text in der Ablage */
+    Atom type;
+    int format;
+    unsigned long n = 0, after = 0;
+    unsigned char* data = NULL;
+    if (XGetWindowProperty(X.dpy, X.clip_win, X.clip_prop, 0, 1L << 22, True, AnyPropertyType, &type, &format, &n, &after,
+                           &data) != Success) {
+        return nhal_status_error(NHAL_ERR_IO, "Inhalt der Zwischenablage nicht lesbar");
+    }
+    if (type == X.incr) {
+        if (data) XFree(data);
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Text in der Zwischenablage zu groß (INCR gibt es unter X11 noch nicht)");
+    }
+    if (data && format == 8) copy_out((const char*)data, (size_t)n, out, capacity, out_len);
+    if (data) XFree(data);
+    return nhal_status_ok();
 }
 
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
@@ -1033,6 +1159,7 @@ static nhal_status win_inject_key(uint32_t id, nhal_key key, bool down, uint32_t
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
     memset(&X, 0, sizeof X);
+    X.alloc = allocator;
     return nhal_evq_init(&X.q, allocator); /* der X-Server wird erst beim ersten Fenster geöffnet */
 }
 
@@ -1040,7 +1167,9 @@ static void feature_shutdown(void) {
     for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
         if (X.win[i].id) win_destroy(X.win[i].id);
     }
+    clip_free();
     if (X.dpy) {
+        if (X.clip_win) XDestroyWindow(X.dpy, X.clip_win);
         if (X.blank) XFreeCursor(X.dpy, X.blank);
         for (unsigned c = 0; c < NHAL_CURSOR_COUNT; ++c) {
             if (X.shapes[c]) XFreeCursor(X.dpy, X.shapes[c]);

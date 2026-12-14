@@ -147,8 +147,11 @@
  *     App sie offen, NHAL_ERR_BUSY). Web: Lesen geht im Browser nur
  *     asynchron, clipboard_text liefert daher den zuletzt kopierten oder in
  *     Canvas bzw. Textfeld eingefügten Text; Kopieren schreibt zusätzlich in
- *     die Ablage des Systems, wenn der Browser es erlaubt. X11 und Wayland:
- *     noch nicht gebaut, beide Funktionen liefern NHAL_ERR_UNSUPPORTED.
+ *     die Ablage des Systems, wenn der Browser es erlaubt. X11: Selection
+ *     CLIPBOARD über ein unsichtbares Hilfsfenster (UTF8_STRING, STRING);
+ *     Lesen wartet höchstens 1 s auf den Besitzer (sonst NHAL_ERR_BUSY), sehr
+ *     große Texte (INCR) liefern NHAL_ERR_UNSUPPORTED. Wayland: noch nicht
+ *     gebaut, beide Funktionen liefern NHAL_ERR_UNSUPPORTED.
  *   - Fensterzustand: macOS zoom/miniaturize, Windows ShowWindow, X11 über
  *     EWMH (_NET_WM_STATE_MAXIMIZED_*, XIconifyWindow; ohne Fenstermanager
  *     ohne Wirkung), Wayland über xdg_toplevel bzw. libdecor – xdg-shell
