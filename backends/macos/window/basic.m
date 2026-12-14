@@ -664,6 +664,10 @@ static nhal_status win_create(const nhal_window_desc* d, uint32_t* out) {
                                                            defer:NO];
         if (!window) return nhal_status_error(NHAL_ERR_UNAVAILABLE, "NSWindow ließ sich nicht anlegen");
         window.releasedWhenClosed = NO;
+        /* Keine Fensterwiederherstellung des Systems: NHAL kennt keinen Zustand zum Wiederherstellen, und
+         * nach einem Absturz würde macOS sonst beim nächsten Start fragen, ob Fenster wieder geöffnet
+         * werden sollen – bei versteckten Fenstern und NO_ACTIVATE ein unsichtbarer Dialog, der hängt. */
+        window.restorable = NO;
         window.acceptsMouseMovedEvents = YES;
         window.title = [NSString stringWithUTF8String:d && d->title ? d->title : ""];
         NHALView* view = [[NHALView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
