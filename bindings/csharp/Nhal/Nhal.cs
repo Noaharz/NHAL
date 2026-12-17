@@ -1,7 +1,7 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
 // ipc.local_socket, proc.spawn, sys.crash_report, thread.scheduler, window.basic,
-// input.state, input.gamepad, input.actions, audio.output, audio.mixer, gfx.device (Compute-Weg),
+// input.state, input.gamepad, input.actions, audio.output, audio.input, audio.mixer, gfx.device (Compute-Weg),
 // compute.tensor_gpu, gfx2d.batch, ui.basic, gfx.allocator
 // und text.truetype.
 // Wie in C: Features mit Version anfordern, Context starten, Tabellen einmal
@@ -344,6 +344,12 @@ public sealed unsafe class Context : IDisposable
     public AudioOutputs? AudioOutputs
     {
         get { var t = Table("audio.output", 1); return t == 0 ? null : new AudioOutputs(this, (N.AudioOutputV1*)t); }
+    }
+
+    /// <summary>Mikrofonaufnahme aus audio.input; null, wenn nicht aktiv.</summary>
+    public AudioInputs? AudioInputs
+    {
+        get { var t = Table("audio.input", 1); return t == 0 ? null : new AudioInputs(this, (N.AudioInputV1*)t); }
     }
 
     /// <summary>Mischer aus audio.mixer; null, wenn nicht aktiv.</summary>
@@ -2601,6 +2607,91 @@ public sealed unsafe class AudioOutputStream : IDisposable
         if (_s != 0) _t->Close(_s); // danach ruft niemand mehr Render
         _s = 0;
         if (_render.IsAllocated) _render.Free();
+    }
+}
+
+/* ── audio.input ──────────────────────────────────────────────────────── */
+
+/// <summary>Darf die App das Mikrofon benutzen? Pending: RequestPermission rufen und später neu fragen.</summary>
+public enum MicPermission { Pending = 0, Granted, Denied }
+/// <summary>Starting: das System öffnet das Gerät noch (Web). Lost: Gerät weg, Aufnahme neu öffnen.</summary>
+public enum CaptureState { Stopped = 0, Starting, Running, Lost }
+/// <summary>Ein Aufnahmegerät; Id geht an AudioInputs.Open.</summary>
+public sealed record InputDevice(string Id, string Name, bool IsDefault);
+public readonly record struct CaptureFormat(uint SampleRate, uint Channels, uint BufferFrames);
+
+/// <summary>Mikrofonaufnahme aus audio.input.</summary>
+public sealed unsafe class AudioInputs
+{
+    readonly Context _ctx;
+    readonly N.AudioInputV1* _t;
+    internal AudioInputs(Context ctx, N.AudioInputV1* t) { _ctx = ctx; _t = t; }
+
+    public MicPermission Permission { get { _ctx.EnsureAlive(); return (MicPermission)_t->Permission(); } }
+
+    /// <summary>Fragt den Nutzer, wenn nötig; kehrt sofort zurück, die Antwort zeigt Permission.</summary>
+    public void RequestPermission() { _ctx.EnsureAlive(); NhalException.Check(_t->RequestPermission()); }
+
+    public InputDevice[] Devices()
+    {
+        _ctx.EnsureAlive();
+        uint n = 0;
+        NhalException.Check(_t->Devices(null, 0, &n));
+        var raw = new N.AudioInputDevice[n];
+        fixed (N.AudioInputDevice* p = raw)
+        {
+            NhalException.Check(_t->Devices(p, (uint)raw.Length, &n));
+            var list = new InputDevice[Math.Min(n, (uint)raw.Length)];
+            for (int i = 0; i < list.Length; ++i)
+                list[i] = new InputDevice(Marshal.PtrToStringUTF8((nint)p[i].Id) ?? "", Marshal.PtrToStringUTF8((nint)p[i].Name) ?? "", p[i].IsDefault != 0);
+            return list;
+        }
+    }
+
+    /// <summary>Gerät öffnen, ohne schon aufzunehmen (0 = 48000 Hz, Mono, eine Sekunde Puffer; device null = Standardgerät).
+    /// Unavailable = kein Gerät, NotFound = unbekannte Id.</summary>
+    public (Capture Capture, CaptureFormat Format) Open(uint sampleRate = 0, uint channels = 0, uint bufferFrames = 0, string? device = null)
+    {
+        _ctx.EnsureAlive();
+        nint s = 0;
+        N.AudioInputFormat f;
+        fixed (byte* id = device is null ? null : Encoding.UTF8.GetBytes(device + "\0"))
+        {
+            var cfg = new N.AudioInputConfig { StructSize = (uint)sizeof(N.AudioInputConfig), SampleRate = sampleRate, Channels = channels, BufferFrames = bufferFrames, DeviceId = id };
+            NhalException.Check(_t->Open(&cfg, &s, &f));
+        }
+        return (new Capture(_t, s, f.Channels), new CaptureFormat(f.SampleRate, f.Channels, f.BufferFrames));
+    }
+}
+
+/// <summary>Offene Aufnahme; Dispose schließt sie.</summary>
+public sealed unsafe class Capture : IDisposable
+{
+    readonly N.AudioInputV1* _t;
+    readonly uint _channels;
+    nint _s;
+    internal Capture(N.AudioInputV1* t, nint s, uint channels) { _t = t; _s = s; _channels = channels; }
+
+    nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(Capture));
+    /// <summary>Nimmt nur mit Erlaubnis auf: offen = Busy, abgelehnt = Unavailable.</summary>
+    public void Start() => NhalException.Check(_t->Start(Handle));
+    public void Stop() => NhalException.Check(_t->Stop(Handle));
+    public CaptureState State => (CaptureState)_t->State(Handle);
+    /// <summary>Frames, die Read sofort liefert.</summary>
+    public uint Available => _t->Available(Handle);
+    /// <summary>Seit Start verlorene Frames, weil zu langsam gelesen wurde.</summary>
+    public ulong Dropped => _t->Dropped(Handle);
+
+    /// <summary>Holt verschränkte Samples ab, ohne zu warten; liefert die Zahl der Frames (Samples / Kanäle).</summary>
+    public int Read(Span<float> samples)
+    {
+        fixed (float* p = samples) return (int)_t->Read(Handle, p, (uint)samples.Length / _channels);
+    }
+
+    public void Dispose()
+    {
+        if (_s != 0) _t->Close(_s);
+        _s = 0;
     }
 }
 

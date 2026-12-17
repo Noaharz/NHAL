@@ -30,7 +30,9 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure --timeout 900
       - name: Grafik, Fenster und Audio (mit Ausgabe – zeigt, was wirklich lief)
         if: runner.os != 'Linux'
-        run: ctest --test-dir build -C Release -V -R "^(gfx|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info|proc)$"
+        env:
+          NHAL_TEST_MIC: "1" # hier darf der Test aufnehmen, falls es ein Gerät gibt
+        run: ctest --test-dir build -C Release -V -R "^(audio_input|mac_pool|gfx|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|slang|gfx2d|ui|tensor_gpu|websocket_tls|tls_echo|mesh|raytracing|window|game_input|audio|gamepad|sys_info|proc)$"
       - name: Beispiele
         run: |
           cmake -S examples/minimal -B examples/minimal/build
@@ -68,6 +70,27 @@ jobs:
         run: |
           xvfb-run -a ctest --test-dir build --output-on-failure --timeout 900
           xvfb-run -a ctest --test-dir build -V -R "^(window|gfx_window|gfx2|gfx3|gfx_limits|gfx_address|tensor_gpu|websocket_tls|tls_echo)$" | grep -E "(window|gfx_window|gfx[23]|gfx_limits|gfx_address|tensor_gpu|websocket|tls)_test:|wss_echo"
+      - name: Mikrofon (ALSA-Gerät, das einen Ton aus einer Datei liefert)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/mic
+          python3 - <<'PY'
+          import math, struct
+          tone = struct.pack("<480f", *(0.5 * math.sin(2 * math.pi * i / 48) for i in range(480)))  # 1 kHz
+          with open("/tmp/mic/tone.raw", "wb") as f:
+              for _ in range(200):
+                  f.write(tone * 546)  # zusammen rund 200 MB: das Null-Gerät liefert ungebremst
+          PY
+          cat > /tmp/mic/.asoundrc <<'RC'
+          pcm.!default {
+            type plug
+            slave.pcm { type file file "/dev/null" infile "/tmp/mic/tone.raw" format "raw" slave.pcm { type null } }
+          }
+          RC
+          HOME=/tmp/mic NHAL_TEST_MIC=tone ctest --test-dir build --output-on-failure -V -R "^audio_input$" \
+            | grep -E "_test|tests passed|Failed|\*\*\*"
+          rm -rf /tmp/mic
       - name: Testen (unter Wayland, weston headless)
         shell: bash
         run: |

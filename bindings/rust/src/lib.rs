@@ -3294,6 +3294,155 @@ impl Drop for OutputStream<'_> {
     }
 }
 
+/* ── audio.input ────────────────────────────────────────────────────────── */
+
+pub struct AudioInput;
+impl Feature for AudioInput {
+    const NAME: &'static str = "audio.input";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_audio_input_v1;
+}
+
+/// Darf die App das Mikrofon benutzen?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicPermission {
+    /// Noch nicht entschieden: `request_permission` rufen und später neu fragen.
+    Pending,
+    Granted,
+    Denied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureState {
+    Stopped,
+    /// Gestartet, das System öffnet das Gerät noch (Web).
+    Starting,
+    Running,
+    /// Gerät weg oder vom System beendet: Aufnahme neu öffnen.
+    Lost,
+}
+
+/// Ein Aufnahmegerät; `id` geht an `AudioInputs::open`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Wünsche für die Aufnahme; 0 = 48000 Hz, Mono, eine Sekunde Puffer; `device` None = Standardgerät.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureOptions {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub buffer_frames: u32,
+    pub device: Option<String>,
+}
+
+/// Format, das die Aufnahme wirklich liefert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureFormat {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub buffer_frames: u32,
+}
+
+/// Mikrofonaufnahme aus audio.input.
+#[derive(Clone, Copy)]
+pub struct AudioInputs<'a> {
+    table: &'a sys::nhal_audio_input_v1,
+}
+
+impl<'a> AudioInputs<'a> {
+    pub fn permission(&self) -> MicPermission {
+        match unsafe { (self.table.permission)() } {
+            0 => MicPermission::Pending,
+            1 => MicPermission::Granted,
+            _ => MicPermission::Denied,
+        }
+    }
+    /// Fragt den Nutzer, wenn nötig; kehrt sofort zurück, die Antwort zeigt `permission`.
+    pub fn request_permission(&self) -> Result<(), Error> {
+        check(unsafe { (self.table.request_permission)() })
+    }
+    pub fn devices(&self) -> Result<Vec<InputDevice>, Error> {
+        let mut n = 0u32;
+        check(unsafe { (self.table.devices)(std::ptr::null_mut(), 0, &mut n) })?;
+        let mut raw: Vec<sys::nhal_audio_input_device> = Vec::with_capacity(n as usize);
+        let cap = n;
+        check(unsafe { (self.table.devices)(raw.as_mut_ptr(), cap, &mut n) })?;
+        unsafe { raw.set_len(n.min(cap) as usize) }; /* so viele hat NHAL ausgefüllt */
+        let text = |t: &[c_char; 256]| unsafe { CStr::from_ptr(t.as_ptr()) }.to_string_lossy().into_owned();
+        Ok(raw.iter().map(|d| InputDevice { id: text(&d.id), name: text(&d.name), is_default: d.is_default }).collect())
+    }
+    /// Öffnet ein Gerät, ohne schon aufzunehmen. `Code::Unavailable` = kein Gerät, `Code::NotFound` = unbekannte ID.
+    pub fn open(&self, o: &CaptureOptions) -> Result<(Capture<'a>, CaptureFormat), Error> {
+        let id = o.device.as_deref().map(std::ffi::CString::new).transpose().map_err(|_| Error {
+            code: Code::InvalidArgument,
+            feature: Some(AudioInput::NAME.to_string()),
+            reason: "Geräte-ID enthält ein Nullbyte".to_string(),
+        })?;
+        let cfg = sys::nhal_audio_input_config {
+            struct_size: std::mem::size_of::<sys::nhal_audio_input_config>() as u32,
+            sample_rate: o.sample_rate,
+            channels: o.channels,
+            buffer_frames: o.buffer_frames,
+            device_id: id.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        };
+        let mut raw = std::ptr::null_mut();
+        let mut f = sys::nhal_audio_input_format::default();
+        check(unsafe { (self.table.open)(&cfg, &mut raw, &mut f) })?;
+        Ok((
+            Capture { table: self.table, raw, channels: f.channels },
+            CaptureFormat { sample_rate: f.sample_rate, channels: f.channels, buffer_frames: f.buffer_frames },
+        ))
+    }
+}
+
+/// Offene Aufnahme; `Drop` schließt sie.
+pub struct Capture<'a> {
+    table: &'a sys::nhal_audio_input_v1,
+    raw: *mut sys::nhal_audio_capture,
+    channels: u32,
+}
+
+impl Capture<'_> {
+    /// Nimmt nur mit Erlaubnis auf: offen = `Code::Busy`, abgelehnt = `Code::Unavailable`.
+    pub fn start(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.start)(self.raw) })
+    }
+    pub fn stop(&mut self) -> Result<(), Error> {
+        check(unsafe { (self.table.stop)(self.raw) })
+    }
+    pub fn state(&self) -> CaptureState {
+        match unsafe { (self.table.state)(self.raw) } {
+            1 => CaptureState::Starting,
+            2 => CaptureState::Running,
+            3 => CaptureState::Lost,
+            _ => CaptureState::Stopped,
+        }
+    }
+    /// Frames, die `read` sofort liefert.
+    pub fn available(&self) -> u32 {
+        unsafe { (self.table.available)(self.raw) }
+    }
+    /// Holt verschränkte Samples ab, ohne zu warten; liefert die Zahl der Frames (Samples / Kanäle).
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        let frames = (out.len() / self.channels as usize).min(u32::MAX as usize) as u32;
+        unsafe { (self.table.read)(self.raw, out.as_mut_ptr(), frames) as usize }
+    }
+    /// Seit `start` verlorene Frames, weil zu langsam gelesen wurde.
+    pub fn dropped(&self) -> u64 {
+        unsafe { (self.table.dropped)(self.raw) }
+    }
+}
+
+impl Drop for Capture<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) }
+    }
+}
+
 /// PCM-Sound für den Mischer: verschränkte Samples, Kanäle, Rate.
 #[derive(Clone, Debug)]
 pub struct Sound {
@@ -3519,6 +3668,10 @@ impl Context {
     /// Audioausgabe aus audio.output, falls aktiv.
     pub fn audio_outputs(&self) -> Option<AudioOutputs<'_>> {
         self.table::<AudioOutput>().map(|t| AudioOutputs { table: t })
+    }
+    /// Mikrofonaufnahme aus audio.input, falls aktiv.
+    pub fn audio_inputs(&self) -> Option<AudioInputs<'_>> {
+        self.table::<AudioInput>().map(|t| AudioInputs { table: t })
     }
     /// Mischer aus audio.mixer, falls aktiv.
     pub fn mixers(&self) -> Option<Mixers<'_>> {

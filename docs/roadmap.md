@@ -242,6 +242,17 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   Windows ToUnicodeEx, X11/Wayland xkbcommon, Web
   `navigator.keyboard.getLayoutMap`. Rust und C# angebunden (dazu die
   Zwischenablage).
+- **Mikrofon (2026-12):** ✅ `audio.input` v1 – Geräte auflisten, Standard- oder
+  bestimmtes Gerät öffnen, aufnehmen und Samples ohne Blockieren aus einem
+  Ringpuffer abholen (Standard 48 kHz Mono), Berechtigung abfragen und
+  anfragen; ohne Erlaubnis nimmt `start` nie still auf. macOS AudioQueue und
+  AVCaptureDevice, Windows WASAPI, Linux ALSA, Web getUserMedia mit
+  AudioWorklet, Xernel geplant (braucht einen Audio-Treiber). Im Browser mit
+  künstlichem Mikrofon und unter Linux mit einem Ton aus einer Datei geprüft.
+  Noch kein Echo- oder Rauschfilter. Rust und C# angebunden.
+- **Speicher auf macOS (2026-12):** ✅ Alle Metal- und Fensterfunktionen haben
+  einen eigenen Autorelease-Pool; Apps ohne Pool auf dem Hauptthread verloren
+  vorher je Bild Befehlspuffer und Encoder. `mac_pool_test` misst das.
 
 ## Offene Designfragen
 

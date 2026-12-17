@@ -672,6 +672,42 @@ public unsafe struct AudioOutputV1
     public delegate* unmanaged[Cdecl]<nint, ulong> FramesRendered;
 }
 
+// audio.input v1
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioInputDevice
+{
+    public fixed byte Id[256];
+    public fixed byte Name[256];
+    public byte IsDefault;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioInputConfig
+{
+    public uint StructSize, SampleRate, Channels, BufferFrames;
+    public byte* DeviceId;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct AudioInputFormat { public uint SampleRate, Channels, BufferFrames; }
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct AudioInputV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<int> Permission;
+    public delegate* unmanaged[Cdecl]<Status> RequestPermission;
+    public delegate* unmanaged[Cdecl]<AudioInputDevice*, uint, uint*, Status> Devices;
+    public delegate* unmanaged[Cdecl]<AudioInputConfig*, nint*, AudioInputFormat*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, Status> Start;
+    public delegate* unmanaged[Cdecl]<nint, Status> Stop;
+    public delegate* unmanaged[Cdecl]<nint, int> State;
+    public delegate* unmanaged[Cdecl]<nint, uint> Available;
+    public delegate* unmanaged[Cdecl]<nint, float*, uint, uint> Read;
+    public delegate* unmanaged[Cdecl]<nint, ulong> Dropped;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct AudioSound { public float* Samples; public uint Frames, Channels, SampleRate; }
 

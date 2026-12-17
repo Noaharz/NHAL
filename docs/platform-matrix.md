@@ -10,6 +10,7 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 | Feature | Version | Status | macOS (Apple Silicon) | Windows | Linux | Xernel | Web (WebAssembly) | Konsolen |
 |---|---|---|---|---|---|---|---|---|
 | `audio.decode` – Audiodateien im Speicher zu float-PCM (WAV, FLAC, MP3, Ogg Vorbis) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
+| `audio.input` – Aufnahme vom Mikrofon (Float-Samples, ohne Blockieren abholen) mit Geräteliste und Berechtigung | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `audio.mixer` – Stimmen, Busse und Biquad-Filter in reinem C (Steuerung ohne Sperren) | 1 | experimental | nativ | nativ | nativ | nativ | nativ | nativ |
 | `audio.output` – Ausgabe auf das Standard-Audiogerät (Float-Samples per Render-Funktion) | 1 | experimental | nativ | nativ | nativ | geplant | nativ | extern |
 | `compute.tensor_basic` – Rechenarten auf float32-Tensoren (CPU): matmul in Blöcken, elementweise mit Broadcast, Aktivierungen, softmax, layer_norm, Reduktionen | 1 | experimental | nativ | nativ | nativ | nativ | nativ | extern |
@@ -51,6 +52,11 @@ dieses Repos · *(kursiv)* = Feature ist noch ein Entwurf · – = kein Eintrag.
 ## Anmerkungen
 
 - `audio.decode` auf Konsolen: plattformunabhängig, läuft überall mit
+- `audio.input` auf macOS (Apple Silicon): AudioQueue (rechnet Rate und Kanäle um), Berechtigung über AVCaptureDevice
+- `audio.input` auf Windows: WASAPI Shared Mode, ereignisgesteuert; Berechtigung aus den Datenschutz-Einstellungen
+- `audio.input` auf Linux: ALSA (Gerät default, meist PipeWire/PulseAudio dahinter) auf einem eigenen Thread; kein Erlaubnissystem
+- `audio.input` auf Xernel: braucht einen Audio-Treiber in Xernel
+- `audio.input` auf Web (WebAssembly): getUserMedia mit AudioWorklet (ohne SharedArrayBuffer); nur in sicheren Kontexten
 - `audio.mixer` auf Konsolen: plattformunabhängig, läuft überall mit
 - `audio.output` auf macOS (Apple Silicon): CoreAudio (Default-Output-Unit), render() auf dem Echtzeit-Thread
 - `audio.output` auf Windows: WASAPI Shared Mode, ereignisgesteuert, float32 mit Umrechnung durch Windows; Periode des Geräts (meist 10 ms)

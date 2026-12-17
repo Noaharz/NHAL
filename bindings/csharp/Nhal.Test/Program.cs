@@ -29,7 +29,7 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("sys.crash_report", 1), Request.Want("thread.scheduler", 1),
                              Request.Want("window.basic", 1), Request.Want("input.state", 1),
                              Request.Want("input.gamepad", 1), Request.Want("input.actions", 1),
-                             Request.Want("audio.mixer", 1), Request.Want("audio.output", 1),
+                             Request.Want("audio.mixer", 1), Request.Want("audio.output", 1), Request.Want("audio.input", 1),
                              Request.Want("gfx.device", 2), Request.Want("compute.tensor_gpu", 1), Request.Want("gfx.buffer_address", 1), Request.Want("gfx.atomics64", 1),
                              Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1),
                              Request.Want("gfx.allocator", 1),
@@ -571,6 +571,23 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             }
         }
         catch (NhalException e) when (e.Code == Code.Unavailable) { Console.WriteLine($"csharp_test: audio.output – kein Gerät ({e.Reason})"); }
+    }
+    if (ctx.AudioInputs is { } ins)
+    {
+        // Nur öffnen, nie aufnehmen oder fragen: Das Mikrofon soll beim Testen nicht ungefragt angehen.
+        try { ins.Open(device: "gibt-es-nicht"); Check(false, "unbekanntes Aufnahmegerät"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "unbekanntes Aufnahmegerät liefert NotFound"); }
+        try
+        {
+            var (cap, fmt) = ins.Open();
+            using (cap)
+            {
+                Check(fmt.Channels == 1 && fmt.SampleRate >= 8000 && fmt.BufferFrames >= 1024, "Aufnahmeformat");
+                Check(cap.State == CaptureState.Stopped && cap.Available == 0 && cap.Dropped == 0 && cap.Read(new float[16]) == 0, "Aufnahme steht");
+                Console.WriteLine($"csharp_test: audio.input – {ins.Devices().Length} Geräte, {fmt.SampleRate} Hz Mono, Erlaubnis {ins.Permission}");
+            }
+        }
+        catch (NhalException e) when (e.Code == Code.Unavailable) { Console.WriteLine($"csharp_test: audio.input – kein Gerät ({e.Reason})"); }
     }
     if (ctx.Gpu is { } gpu)
     {

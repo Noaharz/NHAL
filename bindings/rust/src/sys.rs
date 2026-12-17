@@ -947,6 +947,52 @@ pub struct nhal_audio_output_v1 {
     pub frames_rendered: unsafe extern "C" fn(*const nhal_audio_out_stream) -> u64,
 }
 
+/* audio.input v1 */
+pub enum nhal_audio_capture {}
+
+#[repr(C)]
+pub struct nhal_audio_input_device {
+    pub id: [c_char; 256],
+    pub name: [c_char; 256],
+    pub is_default: bool,
+}
+
+#[repr(C)]
+pub struct nhal_audio_input_config {
+    pub struct_size: u32,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub buffer_frames: u32,
+    pub device_id: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct nhal_audio_input_format {
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub buffer_frames: u32,
+}
+
+#[repr(C)]
+pub struct nhal_audio_input_v1 {
+    pub struct_size: u32,
+    pub permission: unsafe extern "C" fn() -> c_int,
+    pub request_permission: unsafe extern "C" fn() -> nhal_status,
+    pub devices: unsafe extern "C" fn(*mut nhal_audio_input_device, u32, *mut u32) -> nhal_status,
+    pub open: unsafe extern "C" fn(*const nhal_audio_input_config, *mut *mut nhal_audio_capture, *mut nhal_audio_input_format) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_audio_capture),
+    pub start: unsafe extern "C" fn(*mut nhal_audio_capture) -> nhal_status,
+    pub stop: unsafe extern "C" fn(*mut nhal_audio_capture) -> nhal_status,
+    pub state: unsafe extern "C" fn(*const nhal_audio_capture) -> c_int,
+    pub available: unsafe extern "C" fn(*const nhal_audio_capture) -> u32,
+    pub read: unsafe extern "C" fn(*mut nhal_audio_capture, *mut f32, u32) -> u32,
+    pub dropped: unsafe extern "C" fn(*const nhal_audio_capture) -> u64,
+}
+const _: () = assert!(std::mem::size_of::<nhal_audio_input_device>() == 513);
+const _: () = assert!(std::mem::size_of::<nhal_audio_input_config>() == 24);
+const _: () = assert!(std::mem::size_of::<nhal_audio_input_v1>() == 96);
+
 /* audio.mixer v1 */
 pub enum nhal_audio_mixer {}
 

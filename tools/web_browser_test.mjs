@@ -213,6 +213,8 @@ async function main() {
     "--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     "--no-first-run", "--no-default-browser-check", "--enable-unsafe-webgpu",
     "--autoplay-policy=no-user-gesture-required",
+    // audio.input: künstliches Mikrofon (piept) und Erlaubnis ohne Nachfrage, nie das echte Gerät
+    "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
     /* Linux ohne GPU (CI): WebGPU über SwiftShader (Vulkan in Software) statt einer GPU, die es nicht gibt. */
     ...(process.platform === "linux" && !process.env.NHAL_BROWSER_GPU
       ? ["--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader", "--use-angle=swiftshader"]

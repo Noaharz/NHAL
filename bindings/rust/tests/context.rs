@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, proc_flags, AudioDecode, Container, IpcLocal, ProcSpawn, SpawnOptions, Stream, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioMixer, AudioOutput, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, proc_flags, AudioDecode, Container, IpcLocal, ProcSpawn, SpawnOptions, Stream, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioInput, AudioMixer, AudioOutput, CaptureOptions, CaptureState, MicPermission, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysProcess, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -43,6 +43,7 @@ fn context_features_and_errors() {
         Request::optional::<ThreadScheduler>(),
         Request::optional::<AudioMixer>(),
         Request::optional::<AudioOutput>(),
+        Request::optional::<AudioInput>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -513,6 +514,27 @@ fn context_features_and_errors() {
                     st.frames_rendered(),
                     st.state()
                 );
+            }
+        }
+    }
+    if let Some(mic) = ctx.audio_inputs() {
+        /* Nur öffnen, nie aufnehmen oder fragen: Das Mikrofon soll beim Testen nicht ungefragt angehen. */
+        let unknown = CaptureOptions { device: Some("gibt-es-nicht".into()), ..Default::default() };
+        assert_eq!(mic.open(&unknown).err().unwrap().code, Code::NotFound);
+        let list = mic.devices().unwrap_or_default();
+        match mic.open(&CaptureOptions::default()) {
+            Err(e) => {
+                assert_eq!(e.code, Code::Unavailable, "{e:?}");
+                println!("audio.input: {} Geräte, {}", list.len(), e.reason);
+            }
+            Ok((mut c, f)) => {
+                assert!(f.channels == 1 && f.sample_rate >= 8000 && f.buffer_frames >= 1024);
+                assert_eq!((c.state(), c.available(), c.dropped()), (CaptureState::Stopped, 0, 0));
+                assert_eq!(c.read(&mut [0.0; 16]), 0);
+                if mic.permission() == MicPermission::Pending {
+                    assert_eq!(c.start().err().unwrap().code, Code::Busy);
+                }
+                println!("audio.input: {} Geräte, {} Hz Mono, Erlaubnis {:?}", list.len(), f.sample_rate, mic.permission());
             }
         }
     }

@@ -1,0 +1,36 @@
+id = "audio.input"
+version = 1
+status = "experimental"
+summary = "Aufnahme vom Mikrofon (Float-Samples, ohne Blockieren abholen) mit Geräteliste und Berechtigung"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/macos/audio/input.m"]
+link = ["-Wl,-framework,AudioToolbox", "-Wl,-framework,CoreAudio", "-Wl,-framework,AVFoundation", "-Wl,-framework,Foundation"]
+note = "AudioQueue (rechnet Rate und Kanäle um), Berechtigung über AVCaptureDevice"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/audio/input.c"]
+link = ["ole32", "avrt", "advapi32"]
+note = "WASAPI Shared Mode, ereignisgesteuert; Berechtigung aus den Datenschutz-Einstellungen"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/linux/audio/input.c"]
+link = ["-lasound"]
+note = "ALSA (Gerät default, meist PipeWire/PulseAudio dahinter) auf einem eigenen Thread; kein Erlaubnissystem"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht einen Audio-Treiber in Xernel"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/web/audio/input.c"]
+js_libraries = ["backends/web/audio/input.js"]
+note = "getUserMedia mit AudioWorklet (ohne SharedArrayBuffer); nur in sicheren Kontexten"
+
+[platforms.console]
+policy = "external"
