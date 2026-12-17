@@ -6,6 +6,10 @@
  * Startdaten) sammeln sich in einer eigenen Befehlsliste, die vor jedem
  * submit, Lesen und Present abgeschickt wird. Damit gilt dieselbe Reihenfolge
  * wie bei WebGPU: Schreiben wirkt vor allen danach abgeschickten Listen.
+ *
+ * Metal gibt Befehlspuffer, Encoder und Beschreibungen „autoreleased“ zurück.
+ * Die App hat womöglich nie einen Autorelease-Pool auf ihrem Thread, darum hat
+ * jede Funktion, die solche Objekte bekommt, ihren eigenen (mac_pool_test).
  */
 #include "nhal/features/gfx/device.h"
 #include "common/gfx/surface_window.h"
@@ -239,20 +243,24 @@ static nhal_status not_ready(void) {
 }
 
 static id<MTLBlitCommandEncoder> upload_blit(void) {
-    if (!g_upload) {
-        g_upload = [nhal_mtl.queue commandBuffer];
-        g_upload.label = @"nhal.upload";
-        g_upload_blit = [g_upload blitCommandEncoder];
+    @autoreleasepool {
+        if (!g_upload) {
+            g_upload = [nhal_mtl.queue commandBuffer];
+            g_upload.label = @"nhal.upload";
+            g_upload_blit = [g_upload blitCommandEncoder];
+        }
+        return g_upload_blit;
     }
-    return g_upload_blit;
 }
 
 static void flush_uploads(void) {
-    if (!g_upload) return;
-    [g_upload_blit endEncoding];
-    [g_upload commit];
-    g_upload_blit = nil;
-    g_upload = nil;
+    @autoreleasepool {
+        if (!g_upload) return;
+        [g_upload_blit endEncoding];
+        [g_upload commit];
+        g_upload_blit = nil;
+        g_upload = nil;
+    }
 }
 
 /* Staging-Puffer mit Daten; Kopie auf die GPU über die Upload-Liste. */
@@ -293,32 +301,34 @@ uint32_t nhal_mtl_color_bytes_limit(void) {
 }
 
 static void gfx_info(nhal_gfx_info* out) {
-    if (!out) return;
-    memset(out, 0, sizeof *out);
-    out->backend = "metal";
-    out->shader_language = NHAL_GFX_SHADER_MSL;
-    if (!nhal_mtl.device) return;
-    strncpy(out->device_name, nhal_mtl.device.name.UTF8String, sizeof out->device_name - 1);
-    out->unified_memory = nhal_mtl.device.hasUnifiedMemory;
-    out->persistent_mapping = true;
-    out->blocking_wait = true;
-    out->timestamp_queries = has_timestamps();
-    out->indirect_first_instance = true;
-    out->timestamp_period = 1.0;
-    if (out->timestamp_queries) { /* Ticks gegen CPU-Nanosekunden seit dem Start messen */
-        MTLTimestamp cpu = 0, gpu = 0;
-        [nhal_mtl.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
-        if (gpu > nhal_mtl.gpu0 && cpu - nhal_mtl.cpu0 > 1000000u)
-            out->timestamp_period = (double)(cpu - nhal_mtl.cpu0) / (double)(gpu - nhal_mtl.gpu0);
+    @autoreleasepool {
+        if (!out) return;
+        memset(out, 0, sizeof *out);
+        out->backend = "metal";
+        out->shader_language = NHAL_GFX_SHADER_MSL;
+        if (!nhal_mtl.device) return;
+        strncpy(out->device_name, nhal_mtl.device.name.UTF8String, sizeof out->device_name - 1);
+        out->unified_memory = nhal_mtl.device.hasUnifiedMemory;
+        out->persistent_mapping = true;
+        out->blocking_wait = true;
+        out->timestamp_queries = has_timestamps();
+        out->indirect_first_instance = true;
+        out->timestamp_period = 1.0;
+        if (out->timestamp_queries) { /* Ticks gegen CPU-Nanosekunden seit dem Start messen */
+            MTLTimestamp cpu = 0, gpu = 0;
+            [nhal_mtl.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+            if (gpu > nhal_mtl.gpu0 && cpu - nhal_mtl.cpu0 > 1000000u)
+                out->timestamp_period = (double)(cpu - nhal_mtl.cpu0) / (double)(gpu - nhal_mtl.gpu0);
+        }
+        out->max_texture_size = 16384;
+        out->max_buffer_size = nhal_mtl.device.maxBufferLength;
+        out->max_color_targets = NHAL_GFX_MAX_COLOR_TARGETS;
+        out->max_color_bytes_per_sample = nhal_mtl_color_bytes_limit();
+        out->max_sampled_textures_per_stage = NHAL_GFX_MAX_BINDINGS; /* Metal: 128, NHAL-Slots: 32 */
+        out->max_samplers_per_stage = NHAL_GFX_MAX_SAMPLER_SLOTS;
+        out->max_storage_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
+        out->max_uniform_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
     }
-    out->max_texture_size = 16384;
-    out->max_buffer_size = nhal_mtl.device.maxBufferLength;
-    out->max_color_targets = NHAL_GFX_MAX_COLOR_TARGETS;
-    out->max_color_bytes_per_sample = nhal_mtl_color_bytes_limit();
-    out->max_sampled_textures_per_stage = NHAL_GFX_MAX_BINDINGS; /* Metal: 128, NHAL-Slots: 32 */
-    out->max_samplers_per_stage = NHAL_GFX_MAX_SAMPLER_SLOTS;
-    out->max_storage_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
-    out->max_uniform_buffers_per_stage = NHAL_GFX_MAX_BUFFER_SLOTS;
 }
 
 static uint32_t format_support(nhal_gfx_format f) {
@@ -338,38 +348,40 @@ static bool gfx_take_error(char* buf, size_t cap) {
 /* ── Puffer ────────────────────────────────────────────────────────────── */
 
 static nhal_status buffer_create(const nhal_gfx_buffer_desc* d, const void* initial, nhal_gfx_buffer** out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    if ((s = nhal_gfx_check_buffer_desc(d)).code) return s;
-    if (d->size > nhal_mtl.device.maxBufferLength)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer größer als info().max_buffer_size");
-    const bool host = (d->usage & NHAL_GFX_BUFFER_HOST_VISIBLE) != 0;
-    nhal_gfx_buffer* b = (nhal_gfx_buffer*)nhal_mtl_alloc(sizeof *b);
-    if (!b) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Puffer");
-    b->size = d->size;
-    b->usage = d->usage;
-    const MTLResourceOptions opt = host ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
-    if (host && initial) {
-        b->mtl = [nhal_mtl.device newBufferWithBytes:initial length:(NSUInteger)d->size options:opt];
-    } else {
-        b->mtl = [nhal_mtl.device newBufferWithLength:(NSUInteger)d->size options:opt];
-        if (b->mtl && !host) { /* GPU-Speicher ist nicht genullt – wie bei WebGPU nullen */
-            if (initial) {
-                [upload_blit() copyFromBuffer:staging_with(initial, d->size) sourceOffset:0 toBuffer:b->mtl
-                            destinationOffset:0 size:(NSUInteger)d->size];
-            } else {
-                [upload_blit() fillBuffer:b->mtl range:NSMakeRange(0, (NSUInteger)d->size) value:0];
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        if ((s = nhal_gfx_check_buffer_desc(d)).code) return s;
+        if (d->size > nhal_mtl.device.maxBufferLength)
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer größer als info().max_buffer_size");
+        const bool host = (d->usage & NHAL_GFX_BUFFER_HOST_VISIBLE) != 0;
+        nhal_gfx_buffer* b = (nhal_gfx_buffer*)nhal_mtl_alloc(sizeof *b);
+        if (!b) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Puffer");
+        b->size = d->size;
+        b->usage = d->usage;
+        const MTLResourceOptions opt = host ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
+        if (host && initial) {
+            b->mtl = [nhal_mtl.device newBufferWithBytes:initial length:(NSUInteger)d->size options:opt];
+        } else {
+            b->mtl = [nhal_mtl.device newBufferWithLength:(NSUInteger)d->size options:opt];
+            if (b->mtl && !host) { /* GPU-Speicher ist nicht genullt – wie bei WebGPU nullen */
+                if (initial) {
+                    [upload_blit() copyFromBuffer:staging_with(initial, d->size) sourceOffset:0 toBuffer:b->mtl
+                                destinationOffset:0 size:(NSUInteger)d->size];
+                } else {
+                    [upload_blit() fillBuffer:b->mtl range:NSMakeRange(0, (NSUInteger)d->size) value:0];
+                }
             }
         }
+        if (!b->mtl) {
+            nhal_mtl_free(b, sizeof *b);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte den Puffer nicht anlegen");
+        }
+        *out = b;
+        return nhal_status_ok();
     }
-    if (!b->mtl) {
-        nhal_mtl_free(b, sizeof *b);
-        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte den Puffer nicht anlegen");
-    }
-    *out = b;
-    return nhal_status_ok();
 }
 
 static void buffer_destroy(nhal_gfx_buffer* b) {
@@ -379,50 +391,54 @@ static void buffer_destroy(nhal_gfx_buffer* b) {
 }
 
 static nhal_status buffer_write(nhal_gfx_buffer* b, uint64_t offset, const void* data, uint64_t size) {
-    if (!b || !data) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer oder Daten fehlen");
-    if (!(b->usage & NHAL_GFX_BUFFER_COPY_DST))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "buffer_write braucht Usage COPY_DST");
-    nhal_status s = nhal_gfx_check_range(b->size, offset, size);
-    if (s.code) return s;
-    [upload_blit() copyFromBuffer:staging_with(data, size) sourceOffset:0 toBuffer:b->mtl
-                destinationOffset:(NSUInteger)offset size:(NSUInteger)size];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!b || !data) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer oder Daten fehlen");
+        if (!(b->usage & NHAL_GFX_BUFFER_COPY_DST))
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "buffer_write braucht Usage COPY_DST");
+        nhal_status s = nhal_gfx_check_range(b->size, offset, size);
+        if (s.code) return s;
+        [upload_blit() copyFromBuffer:staging_with(data, size) sourceOffset:0 toBuffer:b->mtl
+                    destinationOffset:(NSUInteger)offset size:(NSUInteger)size];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status buffer_read(nhal_gfx_buffer* b, uint64_t offset, uint64_t size, void* dst, nhal_gfx_read_fn fn,
                                void* user) {
-    if (!b || !dst || !fn) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer, Ziel oder Rückruf fehlt");
-    if (!(b->usage & NHAL_GFX_BUFFER_COPY_SRC))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "buffer_read braucht Usage COPY_SRC");
-    nhal_status s = nhal_gfx_check_range(b->size, offset, size);
-    if (s.code) return s;
-    read_request* r = (read_request*)nhal_mtl_alloc(sizeof *r);
-    if (!r) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Lesevorgang");
-    r->staging = [nhal_mtl.device newBufferWithLength:(NSUInteger)size options:MTLResourceStorageModeShared];
-    if (!r->staging) {
-        nhal_mtl_free(r, sizeof *r);
-        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Lesepuffer");
+    @autoreleasepool {
+        if (!b || !dst || !fn) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Puffer, Ziel oder Rückruf fehlt");
+        if (!(b->usage & NHAL_GFX_BUFFER_COPY_SRC))
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "buffer_read braucht Usage COPY_SRC");
+        nhal_status s = nhal_gfx_check_range(b->size, offset, size);
+        if (s.code) return s;
+        read_request* r = (read_request*)nhal_mtl_alloc(sizeof *r);
+        if (!r) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Lesevorgang");
+        r->staging = [nhal_mtl.device newBufferWithLength:(NSUInteger)size options:MTLResourceStorageModeShared];
+        if (!r->staging) {
+            nhal_mtl_free(r, sizeof *r);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Lesepuffer");
+        }
+        r->dst = dst;
+        r->size = size;
+        r->fn = fn;
+        r->user = user;
+        flush_uploads();
+        id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromBuffer:b->mtl sourceOffset:(NSUInteger)offset toBuffer:r->staging destinationOffset:0
+                        size:(NSUInteger)size];
+        [blit endEncoding];
+        read_request* req = r;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+          const bool ok = done.status == MTLCommandBufferStatusCompleted;
+          if (!ok) nhal_mtl_push_error(done.error.localizedDescription.UTF8String);
+          atomic_store_explicit(&req->state, ok ? 1 : 2, memory_order_release);
+        }];
+        r->next = g_reads;
+        g_reads = r;
+        [cb commit];
+        return nhal_status_ok();
     }
-    r->dst = dst;
-    r->size = size;
-    r->fn = fn;
-    r->user = user;
-    flush_uploads();
-    id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    [blit copyFromBuffer:b->mtl sourceOffset:(NSUInteger)offset toBuffer:r->staging destinationOffset:0
-                    size:(NSUInteger)size];
-    [blit endEncoding];
-    read_request* req = r;
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-      const bool ok = done.status == MTLCommandBufferStatusCompleted;
-      if (!ok) nhal_mtl_push_error(done.error.localizedDescription.UTF8String);
-      atomic_store_explicit(&req->state, ok ? 1 : 2, memory_order_release);
-    }];
-    r->next = g_reads;
-    g_reads = r;
-    [cb commit];
-    return nhal_status_ok();
 }
 
 static void* buffer_mapped(nhal_gfx_buffer* b) {
@@ -432,51 +448,53 @@ static void* buffer_mapped(nhal_gfx_buffer* b) {
 /* ── Texturen, Sampler ─────────────────────────────────────────────────── */
 
 static nhal_status texture_create(const nhal_gfx_texture_desc* d, nhal_gfx_texture** out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    if ((s = nhal_gfx_check_texture_desc(d, 16384)).code) return s;
-    const nhal_gfx_sub sub = nhal_gfx_sub_of(d);
-    MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:nhal_mtl_pixel_format(d->format)
-                                                                                  width:d->width
-                                                                                 height:d->height
-                                                                              mipmapped:NO];
-    td.storageMode = MTLStorageModePrivate;
-    td.mipmapLevelCount = sub.mips;
-    if (sub.dim == NHAL_GFX_DIM_CUBE) {
-        td.textureType = MTLTextureTypeCube;
-    } else if (sub.dim == NHAL_GFX_DIM_2D_ARRAY) {
-        td.textureType = MTLTextureType2DArray;
-        td.arrayLength = sub.layers;
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        if ((s = nhal_gfx_check_texture_desc(d, 16384)).code) return s;
+        const nhal_gfx_sub sub = nhal_gfx_sub_of(d);
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:nhal_mtl_pixel_format(d->format)
+                                                                                      width:d->width
+                                                                                     height:d->height
+                                                                                  mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.mipmapLevelCount = sub.mips;
+        if (sub.dim == NHAL_GFX_DIM_CUBE) {
+            td.textureType = MTLTextureTypeCube;
+        } else if (sub.dim == NHAL_GFX_DIM_2D_ARRAY) {
+            td.textureType = MTLTextureType2DArray;
+            td.arrayLength = sub.layers;
+        }
+        const uint32_t samples = nhal_gfx_samples(d->sample_count);
+        if (samples > 1u) {
+            td.textureType = MTLTextureType2DMultisample;
+            td.sampleCount = samples;
+        }
+        MTLTextureUsage u = 0;
+        if (d->usage & NHAL_GFX_TEXTURE_SAMPLED) u |= MTLTextureUsageShaderRead;
+        if (d->usage & NHAL_GFX_TEXTURE_STORAGE) u |= MTLTextureUsageShaderWrite;
+        if (d->usage & NHAL_GFX_TEXTURE_RENDER_TARGET) u |= MTLTextureUsageRenderTarget;
+        if (nhal_gfx_srgb_partner(d->format) != NHAL_GFX_FORMAT_NONE || sub.mips > 1u || sub.layers > 1u)
+            u |= MTLTextureUsagePixelFormatView; /* Views mit anderem Format bzw. Ausschnitt */
+        td.usage = u ? u : MTLTextureUsageShaderRead;
+        nhal_gfx_texture* t = (nhal_gfx_texture*)nhal_mtl_alloc(sizeof *t);
+        if (!t) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Textur");
+        t->mtl = [nhal_mtl.device newTextureWithDescriptor:td];
+        if (!t->mtl) {
+            nhal_mtl_free(t, sizeof *t);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte die Textur nicht anlegen");
+        }
+        t->width = d->width;
+        t->height = d->height;
+        t->format = d->format;
+        t->usage = d->usage;
+        t->samples = samples;
+        t->sub = sub;
+        *out = t;
+        return nhal_status_ok();
     }
-    const uint32_t samples = nhal_gfx_samples(d->sample_count);
-    if (samples > 1u) {
-        td.textureType = MTLTextureType2DMultisample;
-        td.sampleCount = samples;
-    }
-    MTLTextureUsage u = 0;
-    if (d->usage & NHAL_GFX_TEXTURE_SAMPLED) u |= MTLTextureUsageShaderRead;
-    if (d->usage & NHAL_GFX_TEXTURE_STORAGE) u |= MTLTextureUsageShaderWrite;
-    if (d->usage & NHAL_GFX_TEXTURE_RENDER_TARGET) u |= MTLTextureUsageRenderTarget;
-    if (nhal_gfx_srgb_partner(d->format) != NHAL_GFX_FORMAT_NONE || sub.mips > 1u || sub.layers > 1u)
-        u |= MTLTextureUsagePixelFormatView; /* Views mit anderem Format bzw. Ausschnitt */
-    td.usage = u ? u : MTLTextureUsageShaderRead;
-    nhal_gfx_texture* t = (nhal_gfx_texture*)nhal_mtl_alloc(sizeof *t);
-    if (!t) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Textur");
-    t->mtl = [nhal_mtl.device newTextureWithDescriptor:td];
-    if (!t->mtl) {
-        nhal_mtl_free(t, sizeof *t);
-        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte die Textur nicht anlegen");
-    }
-    t->width = d->width;
-    t->height = d->height;
-    t->format = d->format;
-    t->usage = d->usage;
-    t->samples = samples;
-    t->sub = sub;
-    *out = t;
-    return nhal_status_ok();
 }
 
 static MTLTextureType view_type(nhal_gfx_dimension d) {
@@ -484,30 +502,32 @@ static MTLTextureType view_type(nhal_gfx_dimension d) {
 }
 
 static nhal_status texture_view_create(nhal_gfx_texture* t, const nhal_gfx_view_desc* d, nhal_gfx_texture** out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    *out = NULL;
-    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
-    if (!t->sub.mips) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Views von Oberflächen-Texturen");
-    nhal_gfx_sub sub;
-    nhal_gfx_format format;
-    const nhal_status s = nhal_gfx_check_view(&t->sub, t->format, t->samples, d, &format, &sub);
-    if (s.code) return s;
-    id<MTLTexture> view = [t->mtl newTextureViewWithPixelFormat:nhal_mtl_pixel_format(format)
-                                                    textureType:view_type(sub.view_dim)
-                                                         levels:NSMakeRange(sub.base_mip, sub.mip_count)
-                                                         slices:NSMakeRange(sub.base_layer, sub.layer_count)];
-    if (!view) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Metal lehnt die View ab");
-    nhal_gfx_texture* v = (nhal_gfx_texture*)nhal_mtl_alloc(sizeof *v);
-    if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die View");
-    v->mtl = view;
-    v->width = nhal_gfx_mip_size(sub.width0, sub.base_mip);
-    v->height = nhal_gfx_mip_size(sub.height0, sub.base_mip);
-    v->format = format;
-    v->usage = t->usage;
-    v->samples = 1;
-    v->sub = sub;
-    *out = v;
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        *out = NULL;
+        if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+        if (!t->sub.mips) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Keine Views von Oberflächen-Texturen");
+        nhal_gfx_sub sub;
+        nhal_gfx_format format;
+        const nhal_status s = nhal_gfx_check_view(&t->sub, t->format, t->samples, d, &format, &sub);
+        if (s.code) return s;
+        id<MTLTexture> view = [t->mtl newTextureViewWithPixelFormat:nhal_mtl_pixel_format(format)
+                                                        textureType:view_type(sub.view_dim)
+                                                             levels:NSMakeRange(sub.base_mip, sub.mip_count)
+                                                             slices:NSMakeRange(sub.base_layer, sub.layer_count)];
+        if (!view) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Metal lehnt die View ab");
+        nhal_gfx_texture* v = (nhal_gfx_texture*)nhal_mtl_alloc(sizeof *v);
+        if (!v) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die View");
+        v->mtl = view;
+        v->width = nhal_gfx_mip_size(sub.width0, sub.base_mip);
+        v->height = nhal_gfx_mip_size(sub.height0, sub.base_mip);
+        v->format = format;
+        v->usage = t->usage;
+        v->samples = 1;
+        v->sub = sub;
+        *out = v;
+        return nhal_status_ok();
+    }
 }
 
 static void texture_destroy(nhal_gfx_texture* t) {
@@ -518,15 +538,17 @@ static void texture_destroy(nhal_gfx_texture* t) {
 
 static nhal_status texture_write_level(nhal_gfx_texture* t, uint32_t mip, uint32_t layer, const void* data,
                                        uint32_t bytes_per_row) {
-    if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
-    uint32_t w = 0, h = 0;
-    const nhal_status s = nhal_gfx_check_write_level(&t->sub, t->format, t->usage, mip, layer, data, bytes_per_row, &w, &h);
-    if (s.code) return s;
-    const uint64_t size = (uint64_t)bytes_per_row * h;
-    [upload_blit() copyFromBuffer:staging_with(data, size) sourceOffset:0 sourceBytesPerRow:bytes_per_row
-               sourceBytesPerImage:(NSUInteger)size sourceSize:MTLSizeMake(w, h, 1) toTexture:t->mtl
-                  destinationSlice:layer destinationLevel:mip destinationOrigin:MTLOriginMake(0, 0, 0)];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!t) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Textur fehlt");
+        uint32_t w = 0, h = 0;
+        const nhal_status s = nhal_gfx_check_write_level(&t->sub, t->format, t->usage, mip, layer, data, bytes_per_row, &w, &h);
+        if (s.code) return s;
+        const uint64_t size = (uint64_t)bytes_per_row * h;
+        [upload_blit() copyFromBuffer:staging_with(data, size) sourceOffset:0 sourceBytesPerRow:bytes_per_row
+                   sourceBytesPerImage:(NSUInteger)size sourceSize:MTLSizeMake(w, h, 1) toTexture:t->mtl
+                      destinationSlice:layer destinationLevel:mip destinationOrigin:MTLOriginMake(0, 0, 0)];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t bytes_per_row) {
@@ -534,36 +556,38 @@ static nhal_status texture_write(nhal_gfx_texture* t, const void* data, uint32_t
 }
 
 static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampler** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
-    const MTLSamplerMinMagFilter f = d->filter == NHAL_GFX_FILTER_LINEAR ? MTLSamplerMinMagFilterLinear
-                                                                         : MTLSamplerMinMagFilterNearest;
-    sd.minFilter = f;
-    sd.magFilter = f;
-    const MTLSamplerAddressMode a = d->address == NHAL_GFX_ADDRESS_REPEAT ? MTLSamplerAddressModeRepeat
-                                                                          : MTLSamplerAddressModeClampToEdge;
-    sd.sAddressMode = a;
-    sd.tAddressMode = a;
-    sd.rAddressMode = a;
-    sd.mipFilter = d->mip_filter == NHAL_GFX_MIP_LINEAR    ? MTLSamplerMipFilterLinear
-                   : d->mip_filter == NHAL_GFX_MIP_NEAREST ? MTLSamplerMipFilterNearest
-                                                           : MTLSamplerMipFilterNotMipmapped;
-    if (d->compare_enable) {
-        if (d->compare > NHAL_GFX_COMPARE_NEVER) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
-        sd.compareFunction = compare_fn(d->compare);
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
+        const MTLSamplerMinMagFilter f = d->filter == NHAL_GFX_FILTER_LINEAR ? MTLSamplerMinMagFilterLinear
+                                                                             : MTLSamplerMinMagFilterNearest;
+        sd.minFilter = f;
+        sd.magFilter = f;
+        const MTLSamplerAddressMode a = d->address == NHAL_GFX_ADDRESS_REPEAT ? MTLSamplerAddressModeRepeat
+                                                                              : MTLSamplerAddressModeClampToEdge;
+        sd.sAddressMode = a;
+        sd.tAddressMode = a;
+        sd.rAddressMode = a;
+        sd.mipFilter = d->mip_filter == NHAL_GFX_MIP_LINEAR    ? MTLSamplerMipFilterLinear
+                       : d->mip_filter == NHAL_GFX_MIP_NEAREST ? MTLSamplerMipFilterNearest
+                                                               : MTLSamplerMipFilterNotMipmapped;
+        if (d->compare_enable) {
+            if (d->compare > NHAL_GFX_COMPARE_NEVER) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültiger Vergleich");
+            sd.compareFunction = compare_fn(d->compare);
+        }
+        const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
+        if (!aniso) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
+        sd.maxAnisotropy = aniso;
+        nhal_gfx_sampler* sm = (nhal_gfx_sampler*)nhal_mtl_alloc(sizeof *sm);
+        if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
+        sm->mtl = [nhal_mtl.device newSamplerStateWithDescriptor:sd];
+        sm->compare = d->compare_enable;
+        *out = sm;
+        return nhal_status_ok();
     }
-    const uint32_t aniso = nhal_gfx_sampler_anisotropy(d);
-    if (!aniso) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Anisotropie verlangt filter LINEAR und mip_filter LINEAR");
-    sd.maxAnisotropy = aniso;
-    nhal_gfx_sampler* sm = (nhal_gfx_sampler*)nhal_mtl_alloc(sizeof *sm);
-    if (!sm) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Sampler");
-    sm->mtl = [nhal_mtl.device newSamplerStateWithDescriptor:sd];
-    sm->compare = d->compare_enable;
-    *out = sm;
-    return nhal_status_ok();
 }
 
 static void sampler_destroy(nhal_gfx_sampler* s) {
@@ -575,27 +599,29 @@ static void sampler_destroy(nhal_gfx_sampler* s) {
 /* ── Shader, Pipelines ─────────────────────────────────────────────────── */
 
 static nhal_status shader_create(const nhal_gfx_shader_desc* d, nhal_gfx_shader** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    if (!d->msl) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Shader hat keinen MSL-Quelltext (Metal braucht MSL)");
-    NSError* err = nil;
-    id<MTLLibrary> lib = [nhal_mtl.device newLibraryWithSource:[NSString stringWithUTF8String:d->msl] options:nil
-                                                         error:&err];
-    if (!lib) {
-        nhal_mtl_push_error(err.localizedDescription.UTF8String);
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "MSL ließ sich nicht übersetzen (Details: take_error)");
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        if (!d->msl) return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Shader hat keinen MSL-Quelltext (Metal braucht MSL)");
+        NSError* err = nil;
+        id<MTLLibrary> lib = [nhal_mtl.device newLibraryWithSource:[NSString stringWithUTF8String:d->msl] options:nil
+                                                             error:&err];
+        if (!lib) {
+            nhal_mtl_push_error(err.localizedDescription.UTF8String);
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "MSL ließ sich nicht übersetzen (Details: take_error)");
+        }
+        nhal_gfx_shader* sh = (nhal_gfx_shader*)nhal_mtl_alloc(sizeof *sh);
+        if (!sh) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Shader");
+        sh->library = lib;
+        if (strstr(d->msl, "NHAL_ENTRY_")) {
+            sh->entry_source = [NSString stringWithUTF8String:d->msl];
+            sh->entry_libraries = [NSMutableDictionary new];
+        }
+        *out = sh;
+        return nhal_status_ok();
     }
-    nhal_gfx_shader* sh = (nhal_gfx_shader*)nhal_mtl_alloc(sizeof *sh);
-    if (!sh) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für den Shader");
-    sh->library = lib;
-    if (strstr(d->msl, "NHAL_ENTRY_")) {
-        sh->entry_source = [NSString stringWithUTF8String:d->msl];
-        sh->entry_libraries = [NSMutableDictionary new];
-    }
-    *out = sh;
-    return nhal_status_ok();
 }
 
 static void shader_destroy(nhal_gfx_shader* s) {
@@ -612,115 +638,119 @@ static nhal_status pipeline_failed(NSError* err) {
 }
 
 static nhal_status render_pipeline_create(const nhal_gfx_render_pipeline_desc* d, nhal_gfx_pipeline** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    const nhal_gfx_layout* groups[NHAL_GFX_MAX_GROUPS];
-    nhal_mtl_group_layouts(d->groups, groups);
-    nhal_gfx_pipeline_layout layout;
-    if ((s = nhal_gfx_make_pipeline_layout(d->bindings, d->binding_count, groups, d->constants_size,
-                                           NHAL_GFX_STAGE_VERTEX | NHAL_GFX_STAGE_FRAGMENT,
-                                           "Render-Bindungen nur für VERTEX und FRAGMENT", &layout))
-            .code)
-        return s;
-    if ((s = nhal_gfx_check_vertex_layouts(d->vertex_buffers, d->vertex_buffer_count)).code) return s;
-    nhal_gfx_pass_shape shape;
-    if ((s = nhal_gfx_check_targets(d->color_count, d->colors, d->depth_format, d->fragment_entry, d->depth_test,
-                                    d->depth_compare, d->sample_count, &shape))
-            .code)
-        return s;
-    if ((s = nhal_gfx_check_color_bytes(&shape, nhal_mtl_color_bytes_limit())).code) return s;
-    if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
-    if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        const nhal_gfx_layout* groups[NHAL_GFX_MAX_GROUPS];
+        nhal_mtl_group_layouts(d->groups, groups);
+        nhal_gfx_pipeline_layout layout;
+        if ((s = nhal_gfx_make_pipeline_layout(d->bindings, d->binding_count, groups, d->constants_size,
+                                               NHAL_GFX_STAGE_VERTEX | NHAL_GFX_STAGE_FRAGMENT,
+                                               "Render-Bindungen nur für VERTEX und FRAGMENT", &layout))
+                .code)
+            return s;
+        if ((s = nhal_gfx_check_vertex_layouts(d->vertex_buffers, d->vertex_buffer_count)).code) return s;
+        nhal_gfx_pass_shape shape;
+        if ((s = nhal_gfx_check_targets(d->color_count, d->colors, d->depth_format, d->fragment_entry, d->depth_test,
+                                        d->depth_compare, d->sample_count, &shape))
+                .code)
+            return s;
+        if ((s = nhal_gfx_check_color_bytes(&shape, nhal_mtl_color_bytes_limit())).code) return s;
+        if ((s = nhal_gfx_check_stencil_bias(d)).code) return s;
+        if (!d->shader || !d->vertex_entry) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Shader oder vertex_entry fehlt");
 
-    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = nhal_mtl_function(d->shader, d->vertex_entry);
-    if (!pd.vertexFunction) return nhal_status_error(NHAL_ERR_NOT_FOUND, "vertex_entry fehlt im Shader");
-    if (d->fragment_entry) {
-        pd.fragmentFunction = nhal_mtl_function(d->shader, d->fragment_entry);
-        if (!pd.fragmentFunction) return nhal_status_error(NHAL_ERR_NOT_FOUND, "fragment_entry fehlt im Shader");
-    }
-    if (d->vertex_buffer_count) {
-        MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
-        for (uint32_t i = 0; i < d->vertex_buffer_count; ++i) {
-            const nhal_gfx_vertex_buffer_layout* vb = &d->vertex_buffers[i];
-            const NSUInteger index = NHAL_GFX_MSL_VERTEX_BUFFER_BASE + i;
-            vd.layouts[index].stride = vb->stride;
-            vd.layouts[index].stepFunction = vb->per_instance ? MTLVertexStepFunctionPerInstance
-                                                              : MTLVertexStepFunctionPerVertex;
-            for (uint32_t a = 0; a < vb->attribute_count; ++a) {
-                const nhal_gfx_vertex_attribute* at = &vb->attributes[a];
-                vd.attributes[at->location].format = vertex_format(at->format);
-                vd.attributes[at->location].offset = at->offset;
-                vd.attributes[at->location].bufferIndex = index;
-            }
+        MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = nhal_mtl_function(d->shader, d->vertex_entry);
+        if (!pd.vertexFunction) return nhal_status_error(NHAL_ERR_NOT_FOUND, "vertex_entry fehlt im Shader");
+        if (d->fragment_entry) {
+            pd.fragmentFunction = nhal_mtl_function(d->shader, d->fragment_entry);
+            if (!pd.fragmentFunction) return nhal_status_error(NHAL_ERR_NOT_FOUND, "fragment_entry fehlt im Shader");
         }
-        pd.vertexDescriptor = vd;
-    }
-    for (uint32_t i = 0; i < d->color_count; ++i) nhal_mtl_configure_color(pd.colorAttachments[i], &d->colors[i]);
-    nhal_mtl_set_depth_formats(pd, d->depth_format);
-    pd.rasterSampleCount = shape.samples;
-    switch (d->topology) {
-    case NHAL_GFX_LINES: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassLine; break;
-    case NHAL_GFX_POINTS: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint; break;
-    default: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; break;
-    }
-    NSError* err = nil;
-    id<MTLRenderPipelineState> state = [nhal_mtl.device newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!state) return pipeline_failed(err);
+        if (d->vertex_buffer_count) {
+            MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
+            for (uint32_t i = 0; i < d->vertex_buffer_count; ++i) {
+                const nhal_gfx_vertex_buffer_layout* vb = &d->vertex_buffers[i];
+                const NSUInteger index = NHAL_GFX_MSL_VERTEX_BUFFER_BASE + i;
+                vd.layouts[index].stride = vb->stride;
+                vd.layouts[index].stepFunction = vb->per_instance ? MTLVertexStepFunctionPerInstance
+                                                                  : MTLVertexStepFunctionPerVertex;
+                for (uint32_t a = 0; a < vb->attribute_count; ++a) {
+                    const nhal_gfx_vertex_attribute* at = &vb->attributes[a];
+                    vd.attributes[at->location].format = vertex_format(at->format);
+                    vd.attributes[at->location].offset = at->offset;
+                    vd.attributes[at->location].bufferIndex = index;
+                }
+            }
+            pd.vertexDescriptor = vd;
+        }
+        for (uint32_t i = 0; i < d->color_count; ++i) nhal_mtl_configure_color(pd.colorAttachments[i], &d->colors[i]);
+        nhal_mtl_set_depth_formats(pd, d->depth_format);
+        pd.rasterSampleCount = shape.samples;
+        switch (d->topology) {
+        case NHAL_GFX_LINES: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassLine; break;
+        case NHAL_GFX_POINTS: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint; break;
+        default: pd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle; break;
+        }
+        NSError* err = nil;
+        id<MTLRenderPipelineState> state = [nhal_mtl.device newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!state) return pipeline_failed(err);
 
-    nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)nhal_mtl_alloc(sizeof *p);
-    if (!p) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Pipeline");
-    p->kind = NHAL_MTL_RENDER;
-    p->render = state;
-    p->depth = nhal_mtl_depth_stencil_state(d);
-    p->bias = (float)d->depth_bias;
-    p->bias_slope = d->depth_bias_slope;
-    p->bias_clamp = d->depth_bias_clamp;
-    switch (d->topology) {
-    case NHAL_GFX_TRIANGLE_STRIP: p->primitive = MTLPrimitiveTypeTriangleStrip; break;
-    case NHAL_GFX_LINES: p->primitive = MTLPrimitiveTypeLine; break;
-    case NHAL_GFX_POINTS: p->primitive = MTLPrimitiveTypePoint; break;
-    default: p->primitive = MTLPrimitiveTypeTriangle; break;
+        nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)nhal_mtl_alloc(sizeof *p);
+        if (!p) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Pipeline");
+        p->kind = NHAL_MTL_RENDER;
+        p->render = state;
+        p->depth = nhal_mtl_depth_stencil_state(d);
+        p->bias = (float)d->depth_bias;
+        p->bias_slope = d->depth_bias_slope;
+        p->bias_clamp = d->depth_bias_clamp;
+        switch (d->topology) {
+        case NHAL_GFX_TRIANGLE_STRIP: p->primitive = MTLPrimitiveTypeTriangleStrip; break;
+        case NHAL_GFX_LINES: p->primitive = MTLPrimitiveTypeLine; break;
+        case NHAL_GFX_POINTS: p->primitive = MTLPrimitiveTypePoint; break;
+        default: p->primitive = MTLPrimitiveTypeTriangle; break;
+        }
+        p->cull = nhal_mtl_cull(d->cull);
+        p->winding = d->front_face == NHAL_GFX_FRONT_CW ? MTLWindingClockwise : MTLWindingCounterClockwise;
+        p->shape = shape;
+        p->layout = layout;
+        *out = p;
+        return nhal_status_ok();
     }
-    p->cull = nhal_mtl_cull(d->cull);
-    p->winding = d->front_face == NHAL_GFX_FRONT_CW ? MTLWindingClockwise : MTLWindingCounterClockwise;
-    p->shape = shape;
-    p->layout = layout;
-    *out = p;
-    return nhal_status_ok();
 }
 
 static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc* d, nhal_gfx_pipeline** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    const nhal_gfx_layout* groups[NHAL_GFX_MAX_GROUPS];
-    nhal_mtl_group_layouts(d->groups, groups);
-    nhal_gfx_pipeline_layout layout;
-    if ((s = nhal_gfx_make_pipeline_layout(d->bindings, d->binding_count, groups, d->constants_size,
-                                           NHAL_GFX_STAGE_COMPUTE, "Compute-Bindungen brauchen stages = COMPUTE",
-                                           &layout))
-            .code)
-        return s;
-    const uint32_t* wg = d->workgroup_size;
-    if (!wg[0] || !wg[1] || !wg[2] || (uint64_t)wg[0] * wg[1] * wg[2] > 256u)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "workgroup_size: jede Achse > 0, zusammen höchstens 256");
-    id<MTLFunction> fn = nhal_mtl_function(d->shader, d->entry);
-    if (!fn) return nhal_status_error(NHAL_ERR_NOT_FOUND, "Compute-Einstiegspunkt fehlt im Shader");
-    NSError* err = nil;
-    id<MTLComputePipelineState> state = [nhal_mtl.device newComputePipelineStateWithFunction:fn error:&err];
-    if (!state) return pipeline_failed(err);
-    nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)nhal_mtl_alloc(sizeof *p);
-    if (!p) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Pipeline");
-    p->kind = NHAL_MTL_COMPUTE;
-    p->compute = state;
-    p->threads = MTLSizeMake(wg[0], wg[1], wg[2]);
-    p->layout = layout;
-    *out = p;
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        const nhal_gfx_layout* groups[NHAL_GFX_MAX_GROUPS];
+        nhal_mtl_group_layouts(d->groups, groups);
+        nhal_gfx_pipeline_layout layout;
+        if ((s = nhal_gfx_make_pipeline_layout(d->bindings, d->binding_count, groups, d->constants_size,
+                                               NHAL_GFX_STAGE_COMPUTE, "Compute-Bindungen brauchen stages = COMPUTE",
+                                               &layout))
+                .code)
+            return s;
+        const uint32_t* wg = d->workgroup_size;
+        if (!wg[0] || !wg[1] || !wg[2] || (uint64_t)wg[0] * wg[1] * wg[2] > 256u)
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "workgroup_size: jede Achse > 0, zusammen höchstens 256");
+        id<MTLFunction> fn = nhal_mtl_function(d->shader, d->entry);
+        if (!fn) return nhal_status_error(NHAL_ERR_NOT_FOUND, "Compute-Einstiegspunkt fehlt im Shader");
+        NSError* err = nil;
+        id<MTLComputePipelineState> state = [nhal_mtl.device newComputePipelineStateWithFunction:fn error:&err];
+        if (!state) return pipeline_failed(err);
+        nhal_gfx_pipeline* p = (nhal_gfx_pipeline*)nhal_mtl_alloc(sizeof *p);
+        if (!p) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Pipeline");
+        p->kind = NHAL_MTL_COMPUTE;
+        p->compute = state;
+        p->threads = MTLSizeMake(wg[0], wg[1], wg[2]);
+        p->layout = layout;
+        *out = p;
+        return nhal_status_ok();
+    }
 }
 
 static void pipeline_destroy(nhal_gfx_pipeline* p) {
@@ -826,32 +856,34 @@ static bool has_timestamps(void) {
 }
 
 static nhal_status query_set_create(const nhal_gfx_query_set_desc* d, nhal_gfx_query_set** out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    if ((s = nhal_gfx_check_query_set_desc(d, has_timestamps())).code) return s;
-    nhal_gfx_query_set* q = (nhal_gfx_query_set*)nhal_mtl_alloc(sizeof *q);
-    if (!q) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Abfragen");
-    q->desc = *d;
-    if (d->type == NHAL_GFX_QUERY_OCCLUSION) {
-        q->visibility = [nhal_mtl.device newBufferWithLength:(NSUInteger)d->count * 8u options:MTLResourceStorageModeShared];
-        if (q->visibility) memset(q->visibility.contents, 0, (size_t)d->count * 8u);
-    } else {
-        MTLCounterSampleBufferDescriptor* cd = [MTLCounterSampleBufferDescriptor new];
-        cd.counterSet = nhal_mtl.timestamps;
-        cd.sampleCount = d->count;
-        cd.storageMode = MTLStorageModeShared;
-        NSError* err = nil;
-        q->counters = [nhal_mtl.device newCounterSampleBufferWithDescriptor:cd error:&err];
-        if (!q->counters && err) nhal_mtl_push_error(err.localizedDescription.UTF8String);
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        if ((s = nhal_gfx_check_query_set_desc(d, has_timestamps())).code) return s;
+        nhal_gfx_query_set* q = (nhal_gfx_query_set*)nhal_mtl_alloc(sizeof *q);
+        if (!q) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Abfragen");
+        q->desc = *d;
+        if (d->type == NHAL_GFX_QUERY_OCCLUSION) {
+            q->visibility = [nhal_mtl.device newBufferWithLength:(NSUInteger)d->count * 8u options:MTLResourceStorageModeShared];
+            if (q->visibility) memset(q->visibility.contents, 0, (size_t)d->count * 8u);
+        } else {
+            MTLCounterSampleBufferDescriptor* cd = [MTLCounterSampleBufferDescriptor new];
+            cd.counterSet = nhal_mtl.timestamps;
+            cd.sampleCount = d->count;
+            cd.storageMode = MTLStorageModeShared;
+            NSError* err = nil;
+            q->counters = [nhal_mtl.device newCounterSampleBufferWithDescriptor:cd error:&err];
+            if (!q->counters && err) nhal_mtl_push_error(err.localizedDescription.UTF8String);
+        }
+        if (!q->visibility && !q->counters) {
+            nhal_mtl_free(q, sizeof *q);
+            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte die Abfragen nicht anlegen");
+        }
+        *out = q;
+        return nhal_status_ok();
     }
-    if (!q->visibility && !q->counters) {
-        nhal_mtl_free(q, sizeof *q);
-        return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Metal konnte die Abfragen nicht anlegen");
-    }
-    *out = q;
-    return nhal_status_ok();
 }
 
 static void query_set_destroy(nhal_gfx_query_set* q) {
@@ -864,17 +896,19 @@ static void query_set_destroy(nhal_gfx_query_set* q) {
 /* ── Befehlslisten ─────────────────────────────────────────────────────── */
 
 static nhal_status commands_begin(nhal_gfx_commands** out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    nhal_gfx_commands* c = (nhal_gfx_commands*)nhal_mtl_alloc(sizeof *c);
-    if (!c) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Befehlsliste");
-    c->cb = [nhal_mtl.queue commandBuffer];
-    c->error = nhal_status_ok();
-    c->pass.owner = c;
-    *out = c;
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        nhal_gfx_commands* c = (nhal_gfx_commands*)nhal_mtl_alloc(sizeof *c);
+        if (!c) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Befehlsliste");
+        c->cb = [nhal_mtl.queue commandBuffer];
+        c->error = nhal_status_ok();
+        c->pass.owner = c;
+        *out = c;
+        return nhal_status_ok();
+    }
 }
 
 static void end_blit(nhal_gfx_commands* c) {
@@ -903,34 +937,36 @@ static void end_encoders(nhal_gfx_pass* p) {
 }
 
 static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
-    if (serial) *serial = 0;
-    if (!c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Befehlsliste ist NULL");
-    if (c->pass.kind != NHAL_MTL_PASS_NONE) {
-        end_encoders(&c->pass);
-        nhal_mtl_record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "submit mit offenem Pass"));
+    @autoreleasepool {
+        if (serial) *serial = 0;
+        if (!c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Befehlsliste ist NULL");
+        if (c->pass.kind != NHAL_MTL_PASS_NONE) {
+            end_encoders(&c->pass);
+            nhal_mtl_record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "submit mit offenem Pass"));
+        }
+        end_blit(c);
+        const nhal_status s = c->error;
+        if (s.code == NHAL_OK) {
+            flush_uploads();
+            const uint64_t value = ++nhal_mtl.serial;
+            id<MTLSharedEvent> event = nhal_mtl.event;
+            [c->cb encodeSignalEvent:event value:value];
+            [c->cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+              if (done.status == MTLCommandBufferStatusError) {
+                  nhal_mtl_push_error(done.error.localizedDescription.UTF8String);
+                  /* Abgebrochene Listen signalisieren nicht – sonst wartete wait() ewig. */
+                  if (event.signaledValue < value) event.signaledValue = value;
+              }
+            }];
+            [c->cb commit];
+            if (serial) *serial = value;
+            nhal_gfx_fence_signal(&c->fences, value);
+        } else {
+            nhal_gfx_fence_signal(&c->fences, 0);
+        }
+        free_commands(c); /* nicht abgeschickte Listen gibt ARC einfach frei */
+        return s;
     }
-    end_blit(c);
-    const nhal_status s = c->error;
-    if (s.code == NHAL_OK) {
-        flush_uploads();
-        const uint64_t value = ++nhal_mtl.serial;
-        id<MTLSharedEvent> event = nhal_mtl.event;
-        [c->cb encodeSignalEvent:event value:value];
-        [c->cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-          if (done.status == MTLCommandBufferStatusError) {
-              nhal_mtl_push_error(done.error.localizedDescription.UTF8String);
-              /* Abgebrochene Listen signalisieren nicht – sonst wartete wait() ewig. */
-              if (event.signaledValue < value) event.signaledValue = value;
-          }
-        }];
-        [c->cb commit];
-        if (serial) *serial = value;
-        nhal_gfx_fence_signal(&c->fences, value);
-    } else {
-        nhal_gfx_fence_signal(&c->fences, 0);
-    }
-    free_commands(c); /* nicht abgeschickte Listen gibt ARC einfach frei */
-    return s;
 }
 
 static uint64_t gfx_completed(void) { return nhal_mtl.event ? nhal_mtl.event.signaledValue : 0; }
@@ -978,13 +1014,15 @@ static void fence_reset(nhal_gfx_fence* f) {
 }
 
 static bool recording(nhal_gfx_commands* c) {
-    if (!c) return false;
-    if (c->pass.kind != NHAL_MTL_PASS_NONE) {
-        nhal_mtl_record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Kopieren geht nicht in einem offenen Pass"));
-        return false;
+    @autoreleasepool {
+        if (!c) return false;
+        if (c->pass.kind != NHAL_MTL_PASS_NONE) {
+            nhal_mtl_record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Kopieren geht nicht in einem offenen Pass"));
+            return false;
+        }
+        if (!c->blit) c->blit = [c->cb blitCommandEncoder];
+        return true;
     }
-    if (!c->blit) c->blit = [c->cb blitCommandEncoder];
-    return true;
 }
 
 static void commands_copy_buffer(nhal_gfx_commands* c, nhal_gfx_buffer* src, uint64_t so, nhal_gfx_buffer* dst,
@@ -1099,105 +1137,109 @@ static uint32_t depth_resolve_support(void) {
 }
 
 static nhal_gfx_pass* render_pass_begin(nhal_gfx_commands* c, const nhal_gfx_render_pass_desc* d) {
-    nhal_gfx_pass* p = open_pass(c);
-    if (!p) return NULL;
-    if (!d) return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Render-Pass ohne Beschreibung"));
-    nhal_gfx_tex_info color[NHAL_GFX_MAX_COLOR_TARGETS], resolve[NHAL_GFX_MAX_COLOR_TARGETS];
-    const uint32_t n = d->color_count < NHAL_GFX_MAX_COLOR_TARGETS ? d->color_count : NHAL_GFX_MAX_COLOR_TARGETS;
-    for (uint32_t i = 0; i < NHAL_GFX_MAX_COLOR_TARGETS; ++i) {
-        color[i] = tex_info(i < n ? d->colors[i].texture : NULL);
-        resolve[i] = tex_info(i < n ? d->colors[i].resolve : NULL);
-    }
-    const nhal_gfx_tex_info depth = tex_info(d->depth);
-    nhal_status s = nhal_gfx_check_render_pass(d, color, resolve, &depth, &p->shape, &p->width, &p->height);
-    if (s.code) return fail(c, s);
-    const nhal_gfx_tex_info dres = tex_info(d->depth_resolve);
-    if ((s = nhal_gfx_check_depth_resolve(d, &depth, &dres, depth_resolve_support())).code) return fail(c, s);
-    if (d->occlusion && d->occlusion->desc.type != NHAL_GFX_QUERY_OCCLUSION)
-        return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "occlusion braucht ein OCCLUSION-Set"));
-    if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
-        return fail(c, s);
+    @autoreleasepool {
+        nhal_gfx_pass* p = open_pass(c);
+        if (!p) return NULL;
+        if (!d) return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Render-Pass ohne Beschreibung"));
+        nhal_gfx_tex_info color[NHAL_GFX_MAX_COLOR_TARGETS], resolve[NHAL_GFX_MAX_COLOR_TARGETS];
+        const uint32_t n = d->color_count < NHAL_GFX_MAX_COLOR_TARGETS ? d->color_count : NHAL_GFX_MAX_COLOR_TARGETS;
+        for (uint32_t i = 0; i < NHAL_GFX_MAX_COLOR_TARGETS; ++i) {
+            color[i] = tex_info(i < n ? d->colors[i].texture : NULL);
+            resolve[i] = tex_info(i < n ? d->colors[i].resolve : NULL);
+        }
+        const nhal_gfx_tex_info depth = tex_info(d->depth);
+        nhal_status s = nhal_gfx_check_render_pass(d, color, resolve, &depth, &p->shape, &p->width, &p->height);
+        if (s.code) return fail(c, s);
+        const nhal_gfx_tex_info dres = tex_info(d->depth_resolve);
+        if ((s = nhal_gfx_check_depth_resolve(d, &depth, &dres, depth_resolve_support())).code) return fail(c, s);
+        if (d->occlusion && d->occlusion->desc.type != NHAL_GFX_QUERY_OCCLUSION)
+            return fail(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "occlusion braucht ein OCCLUSION-Set"));
+        if ((s = nhal_gfx_check_timestamps(&d->timestamps, d->timestamps.set ? &d->timestamps.set->desc : NULL)).code)
+            return fail(c, s);
 
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    for (uint32_t i = 0; i < n; ++i) {
-        const nhal_gfx_color_attachment* a = &d->colors[i];
-        MTLRenderPassColorAttachmentDescriptor* ca = rp.colorAttachments[i];
-        ca.texture = a->texture->mtl;
-        ca.loadAction = a->load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
-        ca.clearColor = MTLClearColorMake(a->clear_color[0], a->clear_color[1], a->clear_color[2], a->clear_color[3]);
-        const bool keep = a->store == NHAL_GFX_STORE_KEEP;
-        if (a->resolve) {
-            ca.resolveTexture = a->resolve->mtl;
-            ca.storeAction = keep ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
-        } else {
-            ca.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
-        }
-    }
-    if (d->depth) {
-        rp.depthAttachment.texture = d->depth->mtl;
-        rp.depthAttachment.loadAction = d->depth_load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
-        rp.depthAttachment.clearDepth = d->clear_depth;
-        rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
-                                                                               : MTLStoreActionDontCare;
-        if (d->depth_resolve_mode) {
-            rp.depthAttachment.resolveTexture = d->depth_resolve->mtl;
-            rp.depthAttachment.depthResolveFilter =
-                d->depth_resolve_mode == NHAL_GFX_RESOLVE_MIN   ? MTLMultisampleDepthResolveFilterMin
-                : d->depth_resolve_mode == NHAL_GFX_RESOLVE_MAX ? MTLMultisampleDepthResolveFilterMax
-                                                                : MTLMultisampleDepthResolveFilterSample0;
-            rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP
-                                                 ? MTLStoreActionStoreAndMultisampleResolve
-                                                 : MTLStoreActionMultisampleResolve;
-        }
-        if (nhal_gfx_has_stencil(d->depth->format)) {
-            rp.stencilAttachment.texture = d->depth->mtl;
-            rp.stencilAttachment.loadAction = d->stencil_load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
-            rp.stencilAttachment.clearStencil = d->clear_stencil & 0xFFu;
-            rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
-                                                                                       : MTLStoreActionDontCare;
-            if (d->stencil_resolve_mode) {
-                rp.stencilAttachment.resolveTexture = d->depth_resolve->mtl;
-                rp.stencilAttachment.stencilResolveFilter = MTLMultisampleStencilResolveFilterSample0;
-                rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP
-                                                       ? MTLStoreActionStoreAndMultisampleResolve
-                                                       : MTLStoreActionMultisampleResolve;
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        for (uint32_t i = 0; i < n; ++i) {
+            const nhal_gfx_color_attachment* a = &d->colors[i];
+            MTLRenderPassColorAttachmentDescriptor* ca = rp.colorAttachments[i];
+            ca.texture = a->texture->mtl;
+            ca.loadAction = a->load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
+            ca.clearColor = MTLClearColorMake(a->clear_color[0], a->clear_color[1], a->clear_color[2], a->clear_color[3]);
+            const bool keep = a->store == NHAL_GFX_STORE_KEEP;
+            if (a->resolve) {
+                ca.resolveTexture = a->resolve->mtl;
+                ca.storeAction = keep ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+            } else {
+                ca.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
             }
         }
+        if (d->depth) {
+            rp.depthAttachment.texture = d->depth->mtl;
+            rp.depthAttachment.loadAction = d->depth_load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
+            rp.depthAttachment.clearDepth = d->clear_depth;
+            rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
+                                                                                   : MTLStoreActionDontCare;
+            if (d->depth_resolve_mode) {
+                rp.depthAttachment.resolveTexture = d->depth_resolve->mtl;
+                rp.depthAttachment.depthResolveFilter =
+                    d->depth_resolve_mode == NHAL_GFX_RESOLVE_MIN   ? MTLMultisampleDepthResolveFilterMin
+                    : d->depth_resolve_mode == NHAL_GFX_RESOLVE_MAX ? MTLMultisampleDepthResolveFilterMax
+                                                                    : MTLMultisampleDepthResolveFilterSample0;
+                rp.depthAttachment.storeAction = d->depth_store == NHAL_GFX_STORE_KEEP
+                                                     ? MTLStoreActionStoreAndMultisampleResolve
+                                                     : MTLStoreActionMultisampleResolve;
+            }
+            if (nhal_gfx_has_stencil(d->depth->format)) {
+                rp.stencilAttachment.texture = d->depth->mtl;
+                rp.stencilAttachment.loadAction = d->stencil_load == NHAL_GFX_LOAD_KEEP ? MTLLoadActionLoad : MTLLoadActionClear;
+                rp.stencilAttachment.clearStencil = d->clear_stencil & 0xFFu;
+                rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP ? MTLStoreActionStore
+                                                                                           : MTLStoreActionDontCare;
+                if (d->stencil_resolve_mode) {
+                    rp.stencilAttachment.resolveTexture = d->depth_resolve->mtl;
+                    rp.stencilAttachment.stencilResolveFilter = MTLMultisampleStencilResolveFilterSample0;
+                    rp.stencilAttachment.storeAction = d->stencil_store == NHAL_GFX_STORE_KEEP
+                                                           ? MTLStoreActionStoreAndMultisampleResolve
+                                                           : MTLStoreActionMultisampleResolve;
+                }
+            }
+        }
+        if (d->occlusion) { /* Werte wie dokumentiert zurücksetzen, dann zählen */
+            id<MTLBlitCommandEncoder> blit = [c->cb blitCommandEncoder];
+            [blit fillBuffer:d->occlusion->visibility range:NSMakeRange(0, d->occlusion->desc.count * 8u) value:0];
+            [blit endEncoding];
+            rp.visibilityResultBuffer = d->occlusion->visibility;
+            p->occlusion = d->occlusion;
+        }
+        if (d->timestamps.set) apply_sample_buffer(rp, &d->timestamps);
+        p->render = [c->cb renderCommandEncoderWithDescriptor:rp];
+        [p->render setFrontFacingWinding:MTLWindingCounterClockwise];
+        p->kind = NHAL_MTL_PASS_RENDER;
+        return p;
     }
-    if (d->occlusion) { /* Werte wie dokumentiert zurücksetzen, dann zählen */
-        id<MTLBlitCommandEncoder> blit = [c->cb blitCommandEncoder];
-        [blit fillBuffer:d->occlusion->visibility range:NSMakeRange(0, d->occlusion->desc.count * 8u) value:0];
-        [blit endEncoding];
-        rp.visibilityResultBuffer = d->occlusion->visibility;
-        p->occlusion = d->occlusion;
-    }
-    if (d->timestamps.set) apply_sample_buffer(rp, &d->timestamps);
-    p->render = [c->cb renderCommandEncoderWithDescriptor:rp];
-    [p->render setFrontFacingWinding:MTLWindingCounterClockwise];
-    p->kind = NHAL_MTL_PASS_RENDER;
-    return p;
 }
 
 static nhal_gfx_pass* compute_pass_begin(nhal_gfx_commands* c, const nhal_gfx_compute_pass_desc* d) {
-    nhal_gfx_pass* p = open_pass(c);
-    if (!p) return NULL;
-    if (d && d->timestamps.set) {
-        const nhal_status s = nhal_gfx_check_timestamps(&d->timestamps, &d->timestamps.set->desc);
-        if (s.code) return fail(c, s);
-        MTLComputePassDescriptor* cp = [MTLComputePassDescriptor computePassDescriptor];
-        cp.sampleBufferAttachments[0].sampleBuffer = d->timestamps.set->counters;
-        cp.sampleBufferAttachments[0].startOfEncoderSampleIndex = d->timestamps.begin_index;
-        cp.sampleBufferAttachments[0].endOfEncoderSampleIndex = d->timestamps.end_index;
-        if (d->manual_barriers) cp.dispatchType = MTLDispatchTypeConcurrent;
-        p->compute = [c->cb computeCommandEncoderWithDescriptor:cp];
-    } else if (d && d->manual_barriers) {
-        p->compute = [c->cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-    } else {
-        p->compute = [c->cb computeCommandEncoder];
+    @autoreleasepool {
+        nhal_gfx_pass* p = open_pass(c);
+        if (!p) return NULL;
+        if (d && d->timestamps.set) {
+            const nhal_status s = nhal_gfx_check_timestamps(&d->timestamps, &d->timestamps.set->desc);
+            if (s.code) return fail(c, s);
+            MTLComputePassDescriptor* cp = [MTLComputePassDescriptor computePassDescriptor];
+            cp.sampleBufferAttachments[0].sampleBuffer = d->timestamps.set->counters;
+            cp.sampleBufferAttachments[0].startOfEncoderSampleIndex = d->timestamps.begin_index;
+            cp.sampleBufferAttachments[0].endOfEncoderSampleIndex = d->timestamps.end_index;
+            if (d->manual_barriers) cp.dispatchType = MTLDispatchTypeConcurrent;
+            p->compute = [c->cb computeCommandEncoderWithDescriptor:cp];
+        } else if (d && d->manual_barriers) {
+            p->compute = [c->cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        } else {
+            p->compute = [c->cb computeCommandEncoder];
+        }
+        p->manual_barriers = d && d->manual_barriers;
+        p->kind = NHAL_MTL_PASS_COMPUTE;
+        return p;
     }
-    p->manual_barriers = d && d->manual_barriers;
-    p->kind = NHAL_MTL_PASS_COMPUTE;
-    return p;
 }
 
 static void pass_end(nhal_gfx_pass* p) {
@@ -1523,40 +1565,42 @@ struct nhal_gfx_surface {
 };
 
 static nhal_status surface_create_native(const nhal_gfx_surface_desc* d, nhal_gfx_surface** out) {
-    if (!out || !d || !d->handle) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc, handle oder out fehlt");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    CAMetalLayer* layer = nil;
-    if (d->kind == NHAL_GFX_SURFACE_METAL_LAYER) {
-        id obj = (__bridge id)d->handle;
-        if (![obj isKindOfClass:[CAMetalLayer class]])
-            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "handle ist kein CAMetalLayer");
-        layer = obj;
-    } else if (d->kind == NHAL_GFX_SURFACE_NSVIEW) {
-        id obj = (__bridge id)d->handle;
-        if (![obj isKindOfClass:[NSView class]]) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "handle ist kein NSView");
-        NSView* view = obj;
-        if ([view.layer isKindOfClass:[CAMetalLayer class]]) {
-            layer = (CAMetalLayer*)view.layer;
+    @autoreleasepool {
+        if (!out || !d || !d->handle) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc, handle oder out fehlt");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        CAMetalLayer* layer = nil;
+        if (d->kind == NHAL_GFX_SURFACE_METAL_LAYER) {
+            id obj = (__bridge id)d->handle;
+            if (![obj isKindOfClass:[CAMetalLayer class]])
+                return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "handle ist kein CAMetalLayer");
+            layer = obj;
+        } else if (d->kind == NHAL_GFX_SURFACE_NSVIEW) {
+            id obj = (__bridge id)d->handle;
+            if (![obj isKindOfClass:[NSView class]]) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "handle ist kein NSView");
+            NSView* view = obj;
+            if ([view.layer isKindOfClass:[CAMetalLayer class]]) {
+                layer = (CAMetalLayer*)view.layer;
+            } else {
+                layer = [CAMetalLayer layer];
+                view.wantsLayer = YES;
+                view.layer = layer;
+            }
         } else {
-            layer = [CAMetalLayer layer];
-            view.wantsLayer = YES;
-            view.layer = layer;
+            return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Oberflächenart gibt es auf macOS nicht (METAL_LAYER oder NSVIEW)");
         }
-    } else {
-        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Oberflächenart gibt es auf macOS nicht (METAL_LAYER oder NSVIEW)");
+        nhal_gfx_surface* sf = (nhal_gfx_surface*)nhal_mtl_alloc(sizeof *sf);
+        if (!sf) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Oberfläche");
+        layer.device = nhal_mtl.device;
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = NO; /* wie Web: RENDER_TARGET | COPY_SRC */
+        layer.allowsNextDrawableTimeout = YES;
+        sf->layer = layer;
+        sf->format = NHAL_GFX_FORMAT_BGRA8_UNORM;
+        *out = sf;
+        return nhal_status_ok();
     }
-    nhal_gfx_surface* sf = (nhal_gfx_surface*)nhal_mtl_alloc(sizeof *sf);
-    if (!sf) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Oberfläche");
-    layer.device = nhal_mtl.device;
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    layer.framebufferOnly = NO; /* wie Web: RENDER_TARGET | COPY_SRC */
-    layer.allowsNextDrawableTimeout = YES;
-    sf->layer = layer;
-    sf->format = NHAL_GFX_FORMAT_BGRA8_UNORM;
-    *out = sf;
-    return nhal_status_ok();
 }
 
 /* NHAL_GFX_SURFACE_WINDOW zuerst in die native Art übersetzen. */
@@ -1578,32 +1622,34 @@ static void surface_destroy(nhal_gfx_surface* sf) {
 }
 
 static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_surface_config* c) {
-    if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
-    const uint32_t w = c->width, h = c->height;
-    nhal_gfx_color_space cs;
-    const nhal_status cv = nhal_gfx_check_surface_config(c, &cs);
-    if (cv.code) return cv;
-    if (!w || !h || w > 16384 || h > 16384) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
-    texture_destroy(sf->depth);
-    sf->depth = NULL;
-    if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
-        const nhal_gfx_texture_desc td = { w, h, c->depth_format, NHAL_GFX_TEXTURE_RENDER_TARGET, 1, 1, 1, NHAL_GFX_DIM_2D };
-        const nhal_status s = texture_create(&td, &sf->depth);
-        if (s.code) return s;
+    @autoreleasepool {
+        if (!sf || !c) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Oberfläche oder config fehlt");
+        const uint32_t w = c->width, h = c->height;
+        nhal_gfx_color_space cs;
+        const nhal_status cv = nhal_gfx_check_surface_config(c, &cs);
+        if (cv.code) return cv;
+        if (!w || !h || w > 16384 || h > 16384) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Ungültige Größe");
+        texture_destroy(sf->depth);
+        sf->depth = NULL;
+        if (c->depth_format != NHAL_GFX_FORMAT_NONE) {
+            const nhal_gfx_texture_desc td = { w, h, c->depth_format, NHAL_GFX_TEXTURE_RENDER_TARGET, 1, 1, 1, NHAL_GFX_DIM_2D };
+            const nhal_status s = texture_create(&td, &sf->depth);
+            if (s.code) return s;
+        }
+        const bool hdr = cs == NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
+        sf->format = hdr ? NHAL_GFX_FORMAT_RGBA16_FLOAT : c->srgb ? NHAL_GFX_FORMAT_BGRA8_SRGB : NHAL_GFX_FORMAT_BGRA8_UNORM;
+        sf->layer.pixelFormat = nhal_mtl_pixel_format(sf->format);
+        /* EDR: linear mit sRGB-Primärfarben, Werte über 1.0 werden heller */
+        sf->layer.wantsExtendedDynamicRangeContent = hdr;
+        CGColorSpaceRef space = hdr ? CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB) : NULL;
+        sf->layer.colorspace = space;
+        if (space) CGColorSpaceRelease(space);
+        sf->layer.drawableSize = CGSizeMake(w, h);
+        sf->layer.displaySyncEnabled = c->vsync;
+        sf->width = w;
+        sf->height = h;
+        return nhal_status_ok();
     }
-    const bool hdr = cs == NHAL_GFX_COLOR_SPACE_EXTENDED_LINEAR;
-    sf->format = hdr ? NHAL_GFX_FORMAT_RGBA16_FLOAT : c->srgb ? NHAL_GFX_FORMAT_BGRA8_SRGB : NHAL_GFX_FORMAT_BGRA8_UNORM;
-    sf->layer.pixelFormat = nhal_mtl_pixel_format(sf->format);
-    /* EDR: linear mit sRGB-Primärfarben, Werte über 1.0 werden heller */
-    sf->layer.wantsExtendedDynamicRangeContent = hdr;
-    CGColorSpaceRef space = hdr ? CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB) : NULL;
-    sf->layer.colorspace = space;
-    if (space) CGColorSpaceRelease(space);
-    sf->layer.drawableSize = CGSizeMake(w, h);
-    sf->layer.displaySyncEnabled = c->vsync;
-    sf->width = w;
-    sf->height = h;
-    return nhal_status_ok();
 }
 
 static nhal_status surface_configure(nhal_gfx_surface* sf, uint32_t w, uint32_t h, bool vsync) {
@@ -1649,9 +1695,9 @@ static nhal_status surface_acquire(nhal_gfx_surface* sf, nhal_gfx_texture** out)
     if (sf->drawable) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Vorherige Textur noch nicht präsentiert");
     @autoreleasepool {
         sf->drawable = [sf->layer nextDrawable];
+        sf->texture.mtl = sf->drawable.texture;
     }
     if (!sf->drawable) return nhal_status_error(NHAL_ERR_BUSY, "Gerade keine Textur frei");
-    sf->texture.mtl = sf->drawable.texture;
     sf->texture.width = (uint32_t)sf->texture.mtl.width;
     sf->texture.height = (uint32_t)sf->texture.mtl.height;
     sf->texture.format = sf->format;
@@ -1667,14 +1713,16 @@ static nhal_status surface_acquire(nhal_gfx_surface* sf, nhal_gfx_texture** out)
 }
 
 static nhal_status surface_present(nhal_gfx_surface* sf) {
-    if (!sf || !sf->drawable) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Keine Textur zum Präsentieren");
-    flush_uploads();
-    id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
-    [cb presentDrawable:sf->drawable];
-    [cb commit];
-    sf->texture.mtl = nil;
-    sf->drawable = nil;
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!sf || !sf->drawable) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Keine Textur zum Präsentieren");
+        flush_uploads();
+        id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
+        [cb presentDrawable:sf->drawable];
+        [cb commit];
+        sf->texture.mtl = nil;
+        sf->drawable = nil;
+        return nhal_status_ok();
+    }
 }
 
 /* ── Feature ───────────────────────────────────────────────────────────── */
@@ -1722,26 +1770,28 @@ static nhal_status feature_init(const nhal_allocator* allocator) {
 }
 
 static void feature_shutdown(void) {
-    nhal_gfx_mipgen_free(&g_mipgen, &k_mipgen_ops);
-    flush_uploads();
-    if (nhal_mtl.queue) { /* auf alles warten, damit offene Lesevorgänge nicht ins Leere schreiben */
-        id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
-        [cb commit];
-        [cb waitUntilCompleted];
+    @autoreleasepool {
+        nhal_gfx_mipgen_free(&g_mipgen, &k_mipgen_ops);
+        flush_uploads();
+        if (nhal_mtl.queue) { /* auf alles warten, damit offene Lesevorgänge nicht ins Leere schreiben */
+            id<MTLCommandBuffer> cb = [nhal_mtl.queue commandBuffer];
+            [cb commit];
+            [cb waitUntilCompleted];
+        }
+        while (g_reads) {
+            read_request* r = g_reads;
+            g_reads = r->next;
+            r->staging = nil;
+            nhal_mtl_free(r, sizeof *r);
+        }
+        nhal_mtl.queue = nil;
+        nhal_mtl.event = nil;
+        nhal_mtl.timestamps = nil;
+        nhal_mtl.serial = 0;
+        nhal_mtl.device = nil;
+        nhal_mtl.alloc = NULL;
+        nhal_mtl.mesh_capable = false;
     }
-    while (g_reads) {
-        read_request* r = g_reads;
-        g_reads = r->next;
-        r->staging = nil;
-        nhal_mtl_free(r, sizeof *r);
-    }
-    nhal_mtl.queue = nil;
-    nhal_mtl.event = nil;
-    nhal_mtl.timestamps = nil;
-    nhal_mtl.serial = 0;
-    nhal_mtl.device = nil;
-    nhal_mtl.alloc = NULL;
-    nhal_mtl.mesh_capable = false;
 }
 
 static const nhal_gfx_device_v2 table = {

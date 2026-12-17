@@ -170,6 +170,10 @@ if(NOT NHAL_PLATFORM_FREESTANDING)
     if("gfx.raytracing" IN_LIST NHAL_SELECTED_FEATURES)
         nhal_c_test(raytracing features/raytracing_test.c)
     endif()
+    if(NHAL_PLATFORM STREQUAL "macos" AND "gfx.raytracing" IN_LIST NHAL_SELECTED_FEATURES
+       AND "window.basic" IN_LIST NHAL_SELECTED_FEATURES)
+        nhal_c_test(mac_pool features/mac_pool_test.c) # kein Speicher bleibt ohne Autorelease-Pool der App liegen
+    endif()
     if(NHAL_PLATFORM STREQUAL "web")
         # Für den Lauf im Browser (WebGPU, Web Audio, Gamepad gibt es in node nicht).
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/web/runner.html" "${CMAKE_CURRENT_BINARY_DIR}/runner.html" COPYONLY)

@@ -719,59 +719,71 @@ static void win_destroy(uint32_t id) {
 static void apply_state(mac_window* w, nhal_window_state s);
 
 static nhal_status win_show(uint32_t id, bool visible) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if (visible) {
-        bring_front(w);
-        if (w->has_pending) {
-            w->has_pending = false;
-            apply_state(w, w->pending);
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if (visible) {
+            bring_front(w);
+            if (w->has_pending) {
+                w->has_pending = false;
+                apply_state(w, w->pending);
+            }
+        } else {
+            [w->window orderOut:nil];
         }
-    } else {
-        [w->window orderOut:nil];
+        return nhal_status_ok();
     }
-    return nhal_status_ok();
 }
 
 static nhal_status win_set_title(uint32_t id, const char* title) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    w->window.title = [NSString stringWithUTF8String:title ? title : ""];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        w->window.title = [NSString stringWithUTF8String:title ? title : ""];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_set_size(uint32_t id, uint32_t width, uint32_t height) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
-    [w->window setContentSize:NSMakeSize(width, height)];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if (!width || !height) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Größe 0");
+        [w->window setContentSize:NSMakeSize(width, height)];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_size(uint32_t id, nhal_window_size* out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    fill_size(w, out);
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        fill_size(w, out);
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_native(uint32_t id, nhal_window_native* out) {
-    if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    out->kind = NHAL_WINDOW_NATIVE_NSVIEW;
-    out->handle = (__bridge void*)w->view;
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!out) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out ist NULL");
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        out->kind = NHAL_WINDOW_NATIVE_NSVIEW;
+        out->handle = (__bridge void*)w->view;
+        return nhal_status_ok();
+    }
 }
 
 static bool win_focused(uint32_t id) {
-    mac_window* w = find(id);
-    return w && w->window.isKeyWindow;
+    @autoreleasepool {
+        mac_window* w = find(id);
+        return w && w->window.isKeyWindow;
+    }
 }
 
 static void dispatch(NSEvent* ev) {
@@ -813,82 +825,96 @@ static bool win_next(nhal_input_event* out) { return nhal_evq_pop(&g_q, out); }
 static uint64_t win_dropped(void) { return g_q.dropped; }
 
 static nhal_status win_text_input(uint32_t id, bool enabled) {
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    w->text_input = enabled;
-    if (!enabled) [((NHALView*)w->view) unmarkText];
-    return nhal_status_ok();
+    @autoreleasepool {
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        w->text_input = enabled;
+        if (!enabled) [((NHALView*)w->view) unmarkText];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_cursor(uint32_t id, bool visible) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if (!w->locked) { /* gefangen ist er ohnehin versteckt */
-        if (visible && w->cursor_hidden) [NSCursor unhide];
-        if (!visible && !w->cursor_hidden) [NSCursor hide];
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if (!w->locked) { /* gefangen ist er ohnehin versteckt */
+            if (visible && w->cursor_hidden) [NSCursor unhide];
+            if (!visible && !w->cursor_hidden) [NSCursor hide];
+        }
+        w->cursor_hidden = !visible;
+        return nhal_status_ok();
     }
-    w->cursor_hidden = !visible;
-    return nhal_status_ok();
 }
 
 static nhal_status win_set_cursor(uint32_t id, nhal_window_cursor cursor) {
-    if (!NSThread.isMainThread) return not_main();
-    if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if (w->cursor == cursor) return nhal_status_ok();
-    w->cursor = cursor;
-    [w->window invalidateCursorRectsForView:w->view];
-    /* Steht der Zeiger schon über dem Fenster, sofort umstellen (die Rects greifen erst bei der nächsten Bewegung). */
-    const NSPoint p = [w->view convertPoint:w->window.mouseLocationOutsideOfEventStream fromView:nil];
-    if (w->window.isKeyWindow && NSPointInRect(p, w->view.bounds)) [ns_cursor(cursor) set];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        if ((unsigned)cursor >= NHAL_CURSOR_COUNT) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Unbekannte Zeigerform");
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if (w->cursor == cursor) return nhal_status_ok();
+        w->cursor = cursor;
+        [w->window invalidateCursorRectsForView:w->view];
+        /* Steht der Zeiger schon über dem Fenster, sofort umstellen (die Rects greifen erst bei der nächsten Bewegung). */
+        const NSPoint p = [w->view convertPoint:w->window.mouseLocationOutsideOfEventStream fromView:nil];
+        if (w->window.isKeyWindow && NSPointInRect(p, w->view.bounds)) [ns_cursor(cursor) set];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_set_clipboard(const char* utf8) {
-    if (!NSThread.isMainThread) return not_main();
-    NSPasteboard* pb = NSPasteboard.generalPasteboard;
-    [pb clearContents];
-    if (!utf8 || !*utf8) return nhal_status_ok();
-    NSString* text = [NSString stringWithUTF8String:utf8];
-    if (!text) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Text ist kein gültiges UTF-8");
-    if (![pb setString:text forType:NSPasteboardTypeString])
-        return nhal_status_error(NHAL_ERR_IO, "Zwischenablage nimmt den Text nicht an");
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        NSPasteboard* pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        if (!utf8 || !*utf8) return nhal_status_ok();
+        NSString* text = [NSString stringWithUTF8String:utf8];
+        if (!text) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Text ist kein gültiges UTF-8");
+        if (![pb setString:text forType:NSPasteboardTypeString])
+            return nhal_status_error(NHAL_ERR_IO, "Zwischenablage nimmt den Text nicht an");
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_clipboard(char* out, size_t capacity, size_t* out_len) {
-    if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
-    *out_len = 0;
-    if (out && capacity) out[0] = '\0';
-    if (!NSThread.isMainThread) return not_main();
-    NSString* text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-    const char* u = text ? text.UTF8String : NULL;
-    if (!u) return nhal_status_ok();
-    const size_t n = strlen(u);
-    *out_len = n;
-    if (out && capacity) {
-        const size_t k = n < capacity - 1 ? n : capacity - 1;
-        memcpy(out, u, k);
-        out[k] = '\0';
+    @autoreleasepool {
+        if (!out_len) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "out_len ist NULL");
+        *out_len = 0;
+        if (out && capacity) out[0] = '\0';
+        if (!NSThread.isMainThread) return not_main();
+        NSString* text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        const char* u = text ? text.UTF8String : NULL;
+        if (!u) return nhal_status_ok();
+        const size_t n = strlen(u);
+        *out_len = n;
+        if (out && capacity) {
+            const size_t k = n < capacity - 1 ? n : capacity - 1;
+            memcpy(out, u, k);
+            out[k] = '\0';
+        }
+        return nhal_status_ok();
     }
-    return nhal_status_ok();
 }
 
 static nhal_status win_relative_mouse(uint32_t id, bool enabled) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    w->relative = enabled;
-    if (!enabled || w->window.isKeyWindow) lock_pointer(w, enabled);
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        w->relative = enabled;
+        if (!enabled || w->window.isKeyWindow) lock_pointer(w, enabled);
+        return nhal_status_ok();
+    }
 }
 
 static bool win_is_fullscreen(uint32_t id) {
-    if (!NSThread.isMainThread) return false;
-    mac_window* w = find(id);
-    return w && w->fullscreen;
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return false;
+        mac_window* w = find(id);
+        return w && w->fullscreen;
+    }
 }
 
 /* Randlos über den ganzen Bildschirm, sofort und ohne eigenen Space (der grüne Knopf
@@ -923,41 +949,47 @@ static nhal_status win_fullscreen(uint32_t id, bool enabled) {
 }
 
 static nhal_status win_raise(uint32_t id) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if (w->window.isMiniaturized) [w->window deminiaturize:nil];
-    bring_front(w);
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if (w->window.isMiniaturized) [w->window deminiaturize:nil];
+        bring_front(w);
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_text_rect(uint32_t id, int32_t x, int32_t y, uint32_t w_, uint32_t h) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    w->has_text_rect = true;
-    w->text_rect = NSMakeRect(x, y, w_, h); /* View ist gespiegelt: y wächst nach unten */
-    [w->view.inputContext invalidateCharacterCoordinates];
-    return nhal_status_ok();
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        w->has_text_rect = true;
+        w->text_rect = NSMakeRect(x, y, w_, h); /* View ist gespiegelt: y wächst nach unten */
+        [w->view.inputContext invalidateCharacterCoordinates];
+        return nhal_status_ok();
+    }
 }
 
 static nhal_status win_set_position(uint32_t id, int32_t x, int32_t y) {
-    if (!NSThread.isMainThread) return not_main();
-    mac_window* w = find(id);
-    if (!w) return no_window();
-    if ((x == NHAL_WINDOW_CENTERED) != (y == NHAL_WINDOW_CENTERED))
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "NHAL_WINDOW_CENTERED nur für beide Werte");
-    const NSRect f = w->window.frame;
-    if (x == NHAL_WINDOW_CENTERED) {
-        NSScreen* screen = w->window.screen ? w->window.screen : NSScreen.mainScreen;
-        const NSRect v = screen.visibleFrame;
-        [w->window setFrameOrigin:NSMakePoint(NSMidX(v) - f.size.width * 0.5, NSMidY(v) - f.size.height * 0.5)];
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return not_main();
+        mac_window* w = find(id);
+        if (!w) return no_window();
+        if ((x == NHAL_WINDOW_CENTERED) != (y == NHAL_WINDOW_CENTERED))
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "NHAL_WINDOW_CENTERED nur für beide Werte");
+        const NSRect f = w->window.frame;
+        if (x == NHAL_WINDOW_CENTERED) {
+            NSScreen* screen = w->window.screen ? w->window.screen : NSScreen.mainScreen;
+            const NSRect v = screen.visibleFrame;
+            [w->window setFrameOrigin:NSMakePoint(NSMidX(v) - f.size.width * 0.5, NSMidY(v) - f.size.height * 0.5)];
+            return nhal_status_ok();
+        }
+        /* Cocoa zählt von unten links; NHAL von oben links auf dem Hauptbildschirm */
+        const CGFloat main_h = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
+        [w->window setFrameTopLeftPoint:NSMakePoint((CGFloat)x, main_h - (CGFloat)y)];
         return nhal_status_ok();
     }
-    /* Cocoa zählt von unten links; NHAL von oben links auf dem Hauptbildschirm */
-    const CGFloat main_h = NSScreen.screens.count ? NSScreen.screens[0].frame.size.height : 0;
-    [w->window setFrameTopLeftPoint:NSMakePoint((CGFloat)x, main_h - (CGFloat)y)];
-    return nhal_status_ok();
 }
 
 /* ── Fensterzustand ─────────────────────────────────────────────────────── */
@@ -996,13 +1028,15 @@ static nhal_status win_set_state(uint32_t id, nhal_window_state s) {
 }
 
 static nhal_window_state win_state(uint32_t id) {
-    if (!NSThread.isMainThread) return NHAL_WINDOW_STATE_NORMAL;
-    mac_window* w = find(id);
-    if (!w) return NHAL_WINDOW_STATE_NORMAL;
-    if (w->has_pending) return w->pending;
-    if (w->window.isMiniaturized) return NHAL_WINDOW_STATE_MINIMIZED;
-    if (w->resizable && !w->fullscreen && w->window.isZoomed) return NHAL_WINDOW_STATE_MAXIMIZED;
-    return NHAL_WINDOW_STATE_NORMAL;
+    @autoreleasepool {
+        if (!NSThread.isMainThread) return NHAL_WINDOW_STATE_NORMAL;
+        mac_window* w = find(id);
+        if (!w) return NHAL_WINDOW_STATE_NORMAL;
+        if (w->has_pending) return w->pending;
+        if (w->window.isMiniaturized) return NHAL_WINDOW_STATE_MINIMIZED;
+        if (w->resizable && !w->fullscreen && w->window.isZoomed) return NHAL_WINDOW_STATE_MAXIMIZED;
+        return NHAL_WINDOW_STATE_NORMAL;
+    }
 }
 
 /* ── Tastennamen ────────────────────────────────────────────────────────── */

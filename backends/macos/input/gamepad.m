@@ -135,15 +135,17 @@ static void make_engines(uint32_t slot) {
 }
 
 static uint32_t gp_features(uint32_t slot) {
-    if (slot >= NHAL_GAMEPAD_MAX || !g_slots[slot]) return 0;
-    uint32_t f = 0;
-    if (@available(macOS 11.0, *)) {
-        if (g_slots[slot].haptics) f |= NHAL_GAMEPAD_FEATURE_RUMBLE;
+    @autoreleasepool {
+        if (slot >= NHAL_GAMEPAD_MAX || !g_slots[slot]) return 0;
+        uint32_t f = 0;
+        if (@available(macOS 11.0, *)) {
+            if (g_slots[slot].haptics) f |= NHAL_GAMEPAD_FEATURE_RUMBLE;
+        }
+        if (@available(macOS 11.3, *)) {
+            if (dualsense(slot)) f |= NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE;
+        }
+        return f;
     }
-    if (@available(macOS 11.3, *)) {
-        if (dualsense(slot)) f |= NHAL_GAMEPAD_FEATURE_TRIGGER_RESISTANCE;
-    }
-    return f;
 }
 
 /* Ein Motor: Dauerereignis mit intensity, oder anhalten bei 0. */
@@ -188,18 +190,20 @@ static nhal_status gp_rumble(uint32_t slot, float low, float high, uint32_t ms) 
 }
 
 static nhal_status gp_trigger_resistance(uint32_t slot, bool right, float start, float strength) {
-    const nhal_status st = slot_check(slot);
-    if (st.code) return st;
-    if (@available(macOS 11.3, *)) {
-        GCDualSenseGamepad* ds = dualsense(slot);
-        if (ds) {
-            GCDualSenseAdaptiveTrigger* t = right ? ds.rightTrigger : ds.leftTrigger;
-            if (strength <= 0.0f) [t setModeOff];
-            else [t setModeFeedbackWithStartPosition:clamp01(start) resistiveStrength:clamp01(strength)];
-            return nhal_status_ok();
+    @autoreleasepool {
+        const nhal_status st = slot_check(slot);
+        if (st.code) return st;
+        if (@available(macOS 11.3, *)) {
+            GCDualSenseGamepad* ds = dualsense(slot);
+            if (ds) {
+                GCDualSenseAdaptiveTrigger* t = right ? ds.rightTrigger : ds.leftTrigger;
+                if (strength <= 0.0f) [t setModeOff];
+                else [t setModeFeedbackWithStartPosition:clamp01(start) resistiveStrength:clamp01(strength)];
+                return nhal_status_ok();
+            }
         }
+        return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Trigger ohne Motor (nur DualSense)");
     }
-    return nhal_status_error(NHAL_ERR_UNSUPPORTED, "Trigger ohne Motor (nur DualSense)");
 }
 
 static nhal_status feature_init(const nhal_allocator* allocator) {

@@ -44,47 +44,49 @@ static void free_accel(nhal_gfx_accel* a) {
 }
 
 static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    const char* why = nhal_rt_check_blas(d);
-    if (why) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why);
-    MTLAccelerationStructureGeometryDescriptor* gd = nil;
-    if (d->aabbs) {
-        MTLAccelerationStructureBoundingBoxGeometryDescriptor* box =
-            [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
-        box.boundingBoxBuffer = d->aabbs->mtl;
-        box.boundingBoxBufferOffset = (NSUInteger)d->aabb_offset;
-        box.boundingBoxStride = d->aabb_stride;
-        box.boundingBoxCount = d->aabb_count;
-        gd = box;
-    } else {
-        MTLAccelerationStructureTriangleGeometryDescriptor* geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-        geo.vertexBuffer = d->vertices->mtl;
-        geo.vertexBufferOffset = (NSUInteger)d->vertex_offset;
-        geo.vertexStride = d->vertex_stride;
-        if (d->indices) {
-            geo.indexBuffer = d->indices->mtl;
-            geo.indexBufferOffset = (NSUInteger)d->index_offset;
-            geo.indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        const char* why = nhal_rt_check_blas(d);
+        if (why) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why);
+        MTLAccelerationStructureGeometryDescriptor* gd = nil;
+        if (d->aabbs) {
+            MTLAccelerationStructureBoundingBoxGeometryDescriptor* box =
+                [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
+            box.boundingBoxBuffer = d->aabbs->mtl;
+            box.boundingBoxBufferOffset = (NSUInteger)d->aabb_offset;
+            box.boundingBoxStride = d->aabb_stride;
+            box.boundingBoxCount = d->aabb_count;
+            gd = box;
+        } else {
+            MTLAccelerationStructureTriangleGeometryDescriptor* geo = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            geo.vertexBuffer = d->vertices->mtl;
+            geo.vertexBufferOffset = (NSUInteger)d->vertex_offset;
+            geo.vertexStride = d->vertex_stride;
+            if (d->indices) {
+                geo.indexBuffer = d->indices->mtl;
+                geo.indexBufferOffset = (NSUInteger)d->index_offset;
+                geo.indexType = d->index_format == NHAL_GFX_INDEX_UINT32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+            }
+            geo.triangleCount = d->triangle_count;
+            gd = geo;
         }
-        geo.triangleCount = d->triangle_count;
-        gd = geo;
+        gd.opaque = d->opaque;
+        MTLPrimitiveAccelerationStructureDescriptor* pd = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+        pd.geometryDescriptors = @[ gd ];
+        if (d->allow_update) pd.usage = MTLAccelerationStructureUsageRefit;
+        nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_mtl_alloc(sizeof *a);
+        if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");
+        a->allow_update = d->allow_update;
+        a->blas_desc = pd;
+        const nhal_status s = make_accel(pd, a);
+        if (s.code) {
+            free_accel(a);
+            return s;
+        }
+        *out = a;
+        return nhal_status_ok();
     }
-    gd.opaque = d->opaque;
-    MTLPrimitiveAccelerationStructureDescriptor* pd = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-    pd.geometryDescriptors = @[ gd ];
-    if (d->allow_update) pd.usage = MTLAccelerationStructureUsageRefit;
-    nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_mtl_alloc(sizeof *a);
-    if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die BLAS");
-    a->allow_update = d->allow_update;
-    a->blas_desc = pd;
-    const nhal_status s = make_accel(pd, a);
-    if (s.code) {
-        free_accel(a);
-        return s;
-    }
-    *out = a;
-    return nhal_status_ok();
 }
 
 /* Immer mit eigener ID je Instanz (ohne instance_ids = Position). */
@@ -97,29 +99,31 @@ static MTLInstanceAccelerationStructureDescriptor* tlas_descriptor(uint32_t coun
 }
 
 static nhal_status tlas_create(const nhal_gfx_tlas_desc* d, nhal_gfx_accel** out) {
-    if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
-    *out = NULL;
-    if (!d->max_instances || d->max_instances > MAX_INSTANCES)
-        return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "max_instances: 1..65536");
-    nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_mtl_alloc(sizeof *a);
-    if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
-    a->top = true;
-    a->max_instances = d->max_instances;
-    a->allow_update = d->allow_update;
-    if (d->allow_update) {
-        a->last_blas = (const void**)nhal_mtl_alloc(sizeof(void*) * d->max_instances);
-        if (!a->last_blas) {
-            free_accel(a);
-            return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
+    @autoreleasepool {
+        if (!out || !d) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc oder out ist NULL");
+        *out = NULL;
+        if (!d->max_instances || d->max_instances > MAX_INSTANCES)
+            return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "max_instances: 1..65536");
+        nhal_gfx_accel* a = (nhal_gfx_accel*)nhal_mtl_alloc(sizeof *a);
+        if (!a) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
+        a->top = true;
+        a->max_instances = d->max_instances;
+        a->allow_update = d->allow_update;
+        if (d->allow_update) {
+            a->last_blas = (const void**)nhal_mtl_alloc(sizeof(void*) * d->max_instances);
+            if (!a->last_blas) {
+                free_accel(a);
+                return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die TLAS");
+            }
         }
+        const nhal_status s = make_accel(tlas_descriptor(d->max_instances, d->allow_update), a);
+        if (s.code) {
+            free_accel(a);
+            return s;
+        }
+        *out = a;
+        return nhal_status_ok();
     }
-    const nhal_status s = make_accel(tlas_descriptor(d->max_instances, d->allow_update), a);
-    if (s.code) {
-        free_accel(a);
-        return s;
-    }
-    *out = a;
-    return nhal_status_ok();
 }
 
 static void accel_destroy(nhal_gfx_accel* a) {
@@ -141,20 +145,24 @@ static bool begin_build(nhal_gfx_commands* c) {
 }
 
 static void build(nhal_gfx_commands* c, nhal_gfx_accel* a, MTLAccelerationStructureDescriptor* d) {
-    id<MTLBuffer> scratch = [nhal_mtl.device newBufferWithLength:a->scratch ? a->scratch : 16u
-                                                         options:MTLResourceStorageModePrivate];
-    id<MTLAccelerationStructureCommandEncoder> enc = [c->cb accelerationStructureCommandEncoder];
-    [enc buildAccelerationStructure:a->mtl descriptor:d scratchBuffer:scratch scratchBufferOffset:0];
-    [enc endEncoding];
-    a->built = true;
+    @autoreleasepool {
+        id<MTLBuffer> scratch = [nhal_mtl.device newBufferWithLength:a->scratch ? a->scratch : 16u
+                                                             options:MTLResourceStorageModePrivate];
+        id<MTLAccelerationStructureCommandEncoder> enc = [c->cb accelerationStructureCommandEncoder];
+        [enc buildAccelerationStructure:a->mtl descriptor:d scratchBuffer:scratch scratchBufferOffset:0];
+        [enc endEncoding];
+        a->built = true;
+    }
 }
 
 static void refit(nhal_gfx_commands* c, nhal_gfx_accel* a, MTLAccelerationStructureDescriptor* d) {
-    id<MTLBuffer> scratch = [nhal_mtl.device newBufferWithLength:a->refit_scratch ? a->refit_scratch : 16u
-                                                         options:MTLResourceStorageModePrivate];
-    id<MTLAccelerationStructureCommandEncoder> enc = [c->cb accelerationStructureCommandEncoder];
-    [enc refitAccelerationStructure:a->mtl descriptor:d destination:nil scratchBuffer:scratch scratchBufferOffset:0];
-    [enc endEncoding];
+    @autoreleasepool {
+        id<MTLBuffer> scratch = [nhal_mtl.device newBufferWithLength:a->refit_scratch ? a->refit_scratch : 16u
+                                                             options:MTLResourceStorageModePrivate];
+        id<MTLAccelerationStructureCommandEncoder> enc = [c->cb accelerationStructureCommandEncoder];
+        [enc refitAccelerationStructure:a->mtl descriptor:d destination:nil scratchBuffer:scratch scratchBufferOffset:0];
+        [enc endEncoding];
+    }
 }
 
 static void commands_refit_blas(nhal_gfx_commands* c, nhal_gfx_accel* a) {
@@ -178,58 +186,60 @@ static void commands_build_blas(nhal_gfx_commands* c, nhal_gfx_accel* a) {
 }
 
 static void commands_build_tlas_ex(nhal_gfx_commands* c, nhal_gfx_accel* t, const nhal_gfx_tlas_build* b) {
-    if (!c) return;
-    if (!t || !t->top) {
-        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "build_tlas braucht eine TLAS"));
-        return;
-    }
-    const char* why = nhal_rt_check_build(b, t->max_instances);
-    if (!why && b->refit) why = nhal_rt_check_refit(t->allow_update, t->built, t->last_count, t->last_blas, b);
-    if (why) {
-        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why));
-        return;
-    }
-    const nhal_gfx_instance* in = b->instances;
-    const uint32_t n = b->count;
-    NSMutableArray<id<MTLAccelerationStructure>>* blases = [NSMutableArray array];
-    NSMutableData* data = [NSMutableData dataWithLength:sizeof(MTLAccelerationStructureUserIDInstanceDescriptor) * n];
-    MTLAccelerationStructureUserIDInstanceDescriptor* out = (MTLAccelerationStructureUserIDInstanceDescriptor*)data.mutableBytes;
-    for (uint32_t i = 0; i < n; ++i) {
-        const nhal_gfx_accel* bl = in[i].blas;
-        if (!bl || bl->top || !bl->built) {
-            record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Instanz ohne gebaute BLAS (erst build_blas)"));
+    @autoreleasepool {
+        if (!c) return;
+        if (!t || !t->top) {
+            record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "build_tlas braucht eine TLAS"));
             return;
         }
-        NSUInteger index = [blases indexOfObjectIdenticalTo:bl->mtl];
-        if (index == NSNotFound) {
-            index = blases.count;
-            [blases addObject:bl->mtl];
+        const char* why = nhal_rt_check_build(b, t->max_instances);
+        if (!why && b->refit) why = nhal_rt_check_refit(t->allow_update, t->built, t->last_count, t->last_blas, b);
+        if (why) {
+            record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, why));
+            return;
         }
-        for (int col = 0; col < 4; ++col) { /* MTLPackedFloat4x3: vier Spalten zu je drei Zeilen */
-            out[i].transformationMatrix.columns[col].x = in[i].transform[0 * 4 + col];
-            out[i].transformationMatrix.columns[col].y = in[i].transform[1 * 4 + col];
-            out[i].transformationMatrix.columns[col].z = in[i].transform[2 * 4 + col];
+        const nhal_gfx_instance* in = b->instances;
+        const uint32_t n = b->count;
+        NSMutableArray<id<MTLAccelerationStructure>>* blases = [NSMutableArray array];
+        NSMutableData* data = [NSMutableData dataWithLength:sizeof(MTLAccelerationStructureUserIDInstanceDescriptor) * n];
+        MTLAccelerationStructureUserIDInstanceDescriptor* out = (MTLAccelerationStructureUserIDInstanceDescriptor*)data.mutableBytes;
+        for (uint32_t i = 0; i < n; ++i) {
+            const nhal_gfx_accel* bl = in[i].blas;
+            if (!bl || bl->top || !bl->built) {
+                record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Instanz ohne gebaute BLAS (erst build_blas)"));
+                return;
+            }
+            NSUInteger index = [blases indexOfObjectIdenticalTo:bl->mtl];
+            if (index == NSNotFound) {
+                index = blases.count;
+                [blases addObject:bl->mtl];
+            }
+            for (int col = 0; col < 4; ++col) { /* MTLPackedFloat4x3: vier Spalten zu je drei Zeilen */
+                out[i].transformationMatrix.columns[col].x = in[i].transform[0 * 4 + col];
+                out[i].transformationMatrix.columns[col].y = in[i].transform[1 * 4 + col];
+                out[i].transformationMatrix.columns[col].z = in[i].transform[2 * 4 + col];
+            }
+            out[i].options = MTLAccelerationStructureInstanceOptionNone;
+            out[i].mask = in[i].mask ? (in[i].mask & 0xFFu) : 0xFFu;
+            out[i].intersectionFunctionTableOffset = 0;
+            out[i].accelerationStructureIndex = (uint32_t)index;
+            out[i].userID = b->instance_ids ? b->instance_ids[i] : i;
         }
-        out[i].options = MTLAccelerationStructureInstanceOptionNone;
-        out[i].mask = in[i].mask ? (in[i].mask & 0xFFu) : 0xFFu;
-        out[i].intersectionFunctionTableOffset = 0;
-        out[i].accelerationStructureIndex = (uint32_t)index;
-        out[i].userID = b->instance_ids ? b->instance_ids[i] : i;
+        if (!begin_build(c)) return;
+        MTLInstanceAccelerationStructureDescriptor* d = tlas_descriptor(n, t->allow_update);
+        d.instancedAccelerationStructures = blases;
+        d.instanceDescriptorBuffer = [nhal_mtl.device newBufferWithBytes:data.bytes length:data.length
+                                                                 options:MTLResourceStorageModeShared];
+        t->blases = blases;
+        if (b->refit) {
+            refit(c, t, d);
+            return;
+        }
+        build(c, t, d);
+        t->last_count = n;
+        if (t->last_blas)
+            for (uint32_t i = 0; i < n; ++i) t->last_blas[i] = in[i].blas;
     }
-    if (!begin_build(c)) return;
-    MTLInstanceAccelerationStructureDescriptor* d = tlas_descriptor(n, t->allow_update);
-    d.instancedAccelerationStructures = blases;
-    d.instanceDescriptorBuffer = [nhal_mtl.device newBufferWithBytes:data.bytes length:data.length
-                                                             options:MTLResourceStorageModeShared];
-    t->blases = blases;
-    if (b->refit) {
-        refit(c, t, d);
-        return;
-    }
-    build(c, t, d);
-    t->last_count = n;
-    if (t->last_blas)
-        for (uint32_t i = 0; i < n; ++i) t->last_blas[i] = in[i].blas;
 }
 
 static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const nhal_gfx_instance* in, uint32_t n) {
@@ -242,27 +252,29 @@ static void commands_build_tlas(nhal_gfx_commands* c, nhal_gfx_accel* t, const n
 }
 
 static void pass_set_tlas(nhal_gfx_pass* p, uint32_t slot, nhal_gfx_accel* t) {
-    if (!p) return;
-    if (p->kind == NHAL_MTL_PASS_NONE) {
-        record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pass ist schon beendet"));
-        return;
+    @autoreleasepool {
+        if (!p) return;
+        if (p->kind == NHAL_MTL_PASS_NONE) {
+            record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pass ist schon beendet"));
+            return;
+        }
+        if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BUFFER_SLOTS) {
+            record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT,
+                                               "pass_set_tlas braucht eine gebaute TLAS und einen Puffer-Slot unter 26"));
+            return;
+        }
+        p->applied[slot] = NULL;
+        p->slots[slot] = nhal_gfx_slot_accel();
+        if (p->compute) {
+            [p->compute setAccelerationStructure:t->mtl atBufferIndex:slot];
+            for (id<MTLAccelerationStructure> b in t->blases) [p->compute useResource:b usage:MTLResourceUsageRead];
+            return;
+        }
+        [p->render setVertexAccelerationStructure:t->mtl atBufferIndex:slot];
+        [p->render setFragmentAccelerationStructure:t->mtl atBufferIndex:slot];
+        for (id<MTLAccelerationStructure> b in t->blases)
+            [p->render useResource:b usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
     }
-    if (!t || !t->top || !t->built || slot >= NHAL_GFX_MAX_BUFFER_SLOTS) {
-        record(p->owner, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT,
-                                           "pass_set_tlas braucht eine gebaute TLAS und einen Puffer-Slot unter 26"));
-        return;
-    }
-    p->applied[slot] = NULL;
-    p->slots[slot] = nhal_gfx_slot_accel();
-    if (p->compute) {
-        [p->compute setAccelerationStructure:t->mtl atBufferIndex:slot];
-        for (id<MTLAccelerationStructure> b in t->blases) [p->compute useResource:b usage:MTLResourceUsageRead];
-        return;
-    }
-    [p->render setVertexAccelerationStructure:t->mtl atBufferIndex:slot];
-    [p->render setFragmentAccelerationStructure:t->mtl atBufferIndex:slot];
-    for (id<MTLAccelerationStructure> b in t->blases)
-        [p->render useResource:b usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
 }
 
 static nhal_status feature_init(const nhal_allocator* allocator) {
