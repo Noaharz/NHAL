@@ -385,9 +385,11 @@ static nhal_status buffer_create(const nhal_gfx_buffer_desc* d, const void* init
 }
 
 static void buffer_destroy(nhal_gfx_buffer* b) {
-    if (!b) return;
-    b->mtl = nil; /* läuft noch Arbeit, hält Metal den Puffer selbst fest */
-    nhal_mtl_free(b, sizeof *b);
+    @autoreleasepool {
+        if (!b) return;
+        b->mtl = nil; /* läuft noch Arbeit, hält Metal den Puffer selbst fest */
+        nhal_mtl_free(b, sizeof *b);
+    }
 }
 
 static nhal_status buffer_write(nhal_gfx_buffer* b, uint64_t offset, const void* data, uint64_t size) {
@@ -531,9 +533,11 @@ static nhal_status texture_view_create(nhal_gfx_texture* t, const nhal_gfx_view_
 }
 
 static void texture_destroy(nhal_gfx_texture* t) {
-    if (!t) return;
-    t->mtl = nil;
-    nhal_mtl_free(t, sizeof *t);
+    @autoreleasepool {
+        if (!t) return;
+        t->mtl = nil;
+        nhal_mtl_free(t, sizeof *t);
+    }
 }
 
 static nhal_status texture_write_level(nhal_gfx_texture* t, uint32_t mip, uint32_t layer, const void* data,
@@ -591,9 +595,11 @@ static nhal_status sampler_create(const nhal_gfx_sampler_desc* d, nhal_gfx_sampl
 }
 
 static void sampler_destroy(nhal_gfx_sampler* s) {
-    if (!s) return;
-    s->mtl = nil;
-    nhal_mtl_free(s, sizeof *s);
+    @autoreleasepool {
+        if (!s) return;
+        s->mtl = nil;
+        nhal_mtl_free(s, sizeof *s);
+    }
 }
 
 /* ── Shader, Pipelines ─────────────────────────────────────────────────── */
@@ -625,11 +631,13 @@ static nhal_status shader_create(const nhal_gfx_shader_desc* d, nhal_gfx_shader*
 }
 
 static void shader_destroy(nhal_gfx_shader* s) {
-    if (!s) return;
-    s->library = nil;
-    s->entry_source = nil;
-    s->entry_libraries = nil;
-    nhal_mtl_free(s, sizeof *s);
+    @autoreleasepool {
+        if (!s) return;
+        s->library = nil;
+        s->entry_source = nil;
+        s->entry_libraries = nil;
+        nhal_mtl_free(s, sizeof *s);
+    }
 }
 
 static nhal_status pipeline_failed(NSError* err) {
@@ -754,11 +762,13 @@ static nhal_status compute_pipeline_create(const nhal_gfx_compute_pipeline_desc*
 }
 
 static void pipeline_destroy(nhal_gfx_pipeline* p) {
-    if (!p) return;
-    p->render = nil;
-    p->compute = nil;
-    p->depth = nil;
-    nhal_mtl_free(p, sizeof *p);
+    @autoreleasepool {
+        if (!p) return;
+        p->render = nil;
+        p->compute = nil;
+        p->depth = nil;
+        nhal_mtl_free(p, sizeof *p);
+    }
 }
 
 /* ── Gruppen ───────────────────────────────────────────────────────────── */
@@ -780,63 +790,67 @@ static nhal_status group_layout_create(const nhal_gfx_group_layout_desc* d, nhal
 static void group_layout_destroy(nhal_gfx_group_layout* l) { nhal_mtl_free(l, sizeof *l); }
 
 static void free_group(nhal_gfx_group* g) {
-    for (uint32_t i = 0; i < NHAL_GFX_MAX_BINDINGS; ++i) {
-        g->items[i].buffer = nil;
-        g->items[i].texture = nil;
-        g->items[i].sampler = nil;
+    @autoreleasepool {
+        for (uint32_t i = 0; i < NHAL_GFX_MAX_BINDINGS; ++i) {
+            g->items[i].buffer = nil;
+            g->items[i].texture = nil;
+            g->items[i].sampler = nil;
+        }
+        nhal_mtl_free(g, sizeof *g);
     }
-    nhal_mtl_free(g, sizeof *g);
 }
 
 static nhal_status group_create(const nhal_gfx_group_desc* d, nhal_gfx_group** out) {
-    if (!out || !d || !d->layout) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc, layout oder out fehlt");
-    *out = NULL;
-    nhal_status s = not_ready();
-    if (s.code) return s;
-    if ((s = nhal_gfx_pool_room(d->pool)).code) return s;
-    const nhal_gfx_layout* l = &d->layout->layout;
-    nhal_gfx_slot slots[NHAL_GFX_MAX_BINDINGS];
-    memset(slots, 0, sizeof slots);
-    nhal_gfx_group* g = (nhal_gfx_group*)nhal_mtl_alloc(sizeof *g);
-    if (!g) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Gruppe");
-    g->layout = *l;
-    for (uint32_t i = 0; i < d->entry_count && i < NHAL_GFX_MAX_BINDINGS && d->entries; ++i) {
-        const nhal_gfx_group_entry* e = &d->entries[i];
-        if (e->slot >= NHAL_GFX_MAX_BINDINGS) break; /* meldet nhal_gfx_check_group */
-        nhal_gfx_binding_kind kind = (nhal_gfx_binding_kind)0;
-        for (uint32_t k = 0; k < l->count; ++k) {
-            if (l->bindings[k].slot == e->slot) kind = l->bindings[k].kind;
-        }
-        nhal_mtl_group_item* it = &g->items[g->count++];
-        it->slot = e->slot;
-        it->kind = kind;
-        if (kind >= NHAL_GFX_BIND_UNIFORM_BUFFER && kind <= NHAL_GFX_BIND_READ_STORAGE_BUFFER && e->buffer) {
-            if (e->offset >= e->buffer->size || (e->size && e->size > e->buffer->size - e->offset)) {
-                free_group(g);
-                return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers");
+    @autoreleasepool {
+        if (!out || !d || !d->layout) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "desc, layout oder out fehlt");
+        *out = NULL;
+        nhal_status s = not_ready();
+        if (s.code) return s;
+        if ((s = nhal_gfx_pool_room(d->pool)).code) return s;
+        const nhal_gfx_layout* l = &d->layout->layout;
+        nhal_gfx_slot slots[NHAL_GFX_MAX_BINDINGS];
+        memset(slots, 0, sizeof slots);
+        nhal_gfx_group* g = (nhal_gfx_group*)nhal_mtl_alloc(sizeof *g);
+        if (!g) return nhal_status_error(NHAL_ERR_OUT_OF_MEMORY, "Kein Speicher für die Gruppe");
+        g->layout = *l;
+        for (uint32_t i = 0; i < d->entry_count && i < NHAL_GFX_MAX_BINDINGS && d->entries; ++i) {
+            const nhal_gfx_group_entry* e = &d->entries[i];
+            if (e->slot >= NHAL_GFX_MAX_BINDINGS) break; /* meldet nhal_gfx_check_group */
+            nhal_gfx_binding_kind kind = (nhal_gfx_binding_kind)0;
+            for (uint32_t k = 0; k < l->count; ++k) {
+                if (l->bindings[k].slot == e->slot) kind = l->bindings[k].kind;
             }
-            slots[e->slot] = nhal_gfx_slot_buffer(e->buffer->usage, e->offset);
-            it->buffer = e->buffer->mtl;
-            it->offset = (NSUInteger)e->offset;
-        } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE ||
-                    kind == NHAL_GFX_BIND_DEPTH_TEXTURE) && e->texture) {
-            slots[e->slot] = nhal_gfx_slot_texture(e->texture->usage, e->texture->format, &e->texture->sub);
-            it->texture = e->texture->mtl;
-        } else if ((kind == NHAL_GFX_BIND_SAMPLER || kind == NHAL_GFX_BIND_COMPARISON_SAMPLER) && e->sampler) {
-            slots[e->slot] = nhal_gfx_slot_sampler(e->sampler->compare);
-            it->sampler = e->sampler->mtl;
+            nhal_mtl_group_item* it = &g->items[g->count++];
+            it->slot = e->slot;
+            it->kind = kind;
+            if (kind >= NHAL_GFX_BIND_UNIFORM_BUFFER && kind <= NHAL_GFX_BIND_READ_STORAGE_BUFFER && e->buffer) {
+                if (e->offset >= e->buffer->size || (e->size && e->size > e->buffer->size - e->offset)) {
+                    free_group(g);
+                    return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bindungsbereich außerhalb des Puffers");
+                }
+                slots[e->slot] = nhal_gfx_slot_buffer(e->buffer->usage, e->offset);
+                it->buffer = e->buffer->mtl;
+                it->offset = (NSUInteger)e->offset;
+            } else if ((kind == NHAL_GFX_BIND_SAMPLED_TEXTURE || kind == NHAL_GFX_BIND_STORAGE_TEXTURE ||
+                        kind == NHAL_GFX_BIND_DEPTH_TEXTURE) && e->texture) {
+                slots[e->slot] = nhal_gfx_slot_texture(e->texture->usage, e->texture->format, &e->texture->sub);
+                it->texture = e->texture->mtl;
+            } else if ((kind == NHAL_GFX_BIND_SAMPLER || kind == NHAL_GFX_BIND_COMPARISON_SAMPLER) && e->sampler) {
+                slots[e->slot] = nhal_gfx_slot_sampler(e->sampler->compare);
+                it->sampler = e->sampler->mtl;
+            }
         }
+        if ((s = nhal_gfx_check_group(l, d->entries, d->entry_count, slots)).code) {
+            free_group(g);
+            return s;
+        }
+        if (d->pool) {
+            g->pool = d->pool;
+            nhal_gfx_pool_add(d->pool, g);
+        }
+        *out = g;
+        return nhal_status_ok();
     }
-    if ((s = nhal_gfx_check_group(l, d->entries, d->entry_count, slots)).code) {
-        free_group(g);
-        return s;
-    }
-    if (d->pool) {
-        g->pool = d->pool;
-        nhal_gfx_pool_add(d->pool, g);
-    }
-    *out = g;
-    return nhal_status_ok();
 }
 
 static void group_destroy(nhal_gfx_group* g) {
@@ -887,10 +901,12 @@ static nhal_status query_set_create(const nhal_gfx_query_set_desc* d, nhal_gfx_q
 }
 
 static void query_set_destroy(nhal_gfx_query_set* q) {
-    if (!q) return;
-    q->visibility = nil;
-    q->counters = nil;
-    nhal_mtl_free(q, sizeof *q);
+    @autoreleasepool {
+        if (!q) return;
+        q->visibility = nil;
+        q->counters = nil;
+        nhal_mtl_free(q, sizeof *q);
+    }
 }
 
 /* ── Befehlslisten ─────────────────────────────────────────────────────── */
@@ -912,28 +928,34 @@ static nhal_status commands_begin(nhal_gfx_commands** out) {
 }
 
 static void end_blit(nhal_gfx_commands* c) {
-    if (c->blit) {
-        [c->blit endEncoding];
-        c->blit = nil;
+    @autoreleasepool {
+        if (c->blit) {
+            [c->blit endEncoding];
+            c->blit = nil;
+        }
     }
 }
 
 static void free_commands(nhal_gfx_commands* c) {
-    c->pass.render = nil;
-    c->pass.compute = nil;
-    c->pass.index = nil;
-    c->blit = nil;
-    c->cb = nil;
-    nhal_mtl_free(c, sizeof *c);
+    @autoreleasepool {
+        c->pass.render = nil;
+        c->pass.compute = nil;
+        c->pass.index = nil;
+        c->blit = nil;
+        c->cb = nil;
+        nhal_mtl_free(c, sizeof *c);
+    }
 }
 
 static void end_encoders(nhal_gfx_pass* p) {
-    if (p->render) [p->render endEncoding];
-    if (p->compute) [p->compute endEncoding];
-    p->render = nil;
-    p->compute = nil;
-    p->index = nil;
-    p->kind = NHAL_MTL_PASS_NONE;
+    @autoreleasepool {
+        if (p->render) [p->render endEncoding];
+        if (p->compute) [p->compute endEncoding];
+        p->render = nil;
+        p->compute = nil;
+        p->index = nil;
+        p->kind = NHAL_MTL_PASS_NONE;
+    }
 }
 
 static nhal_status commands_submit(nhal_gfx_commands* c, uint64_t* serial) {
@@ -1027,55 +1049,61 @@ static bool recording(nhal_gfx_commands* c) {
 
 static void commands_copy_buffer(nhal_gfx_commands* c, nhal_gfx_buffer* src, uint64_t so, nhal_gfx_buffer* dst,
                                  uint64_t dof, uint64_t size) {
-    if (!c) return;
-    if (!src || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle oder Ziel fehlt"));
-    if (!(src->usage & NHAL_GFX_BUFFER_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
-        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_buffer braucht COPY_SRC/COPY_DST"));
-    nhal_status s = nhal_gfx_check_range(src->size, so, size);
-    if (!s.code) s = nhal_gfx_check_range(dst->size, dof, size);
-    if (s.code) REC(c, s);
-    if (src == dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_buffer im selben Puffer"));
-    if (!recording(c)) return;
-    [c->blit copyFromBuffer:src->mtl sourceOffset:(NSUInteger)so toBuffer:dst->mtl destinationOffset:(NSUInteger)dof
-                       size:(NSUInteger)size];
+    @autoreleasepool {
+        if (!c) return;
+        if (!src || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle oder Ziel fehlt"));
+        if (!(src->usage & NHAL_GFX_BUFFER_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
+            REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_buffer braucht COPY_SRC/COPY_DST"));
+        nhal_status s = nhal_gfx_check_range(src->size, so, size);
+        if (!s.code) s = nhal_gfx_check_range(dst->size, dof, size);
+        if (s.code) REC(c, s);
+        if (src == dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_buffer im selben Puffer"));
+        if (!recording(c)) return;
+        [c->blit copyFromBuffer:src->mtl sourceOffset:(NSUInteger)so toBuffer:dst->mtl destinationOffset:(NSUInteger)dof
+                           size:(NSUInteger)size];
+    }
 }
 
 static void commands_copy_texture_to_buffer(nhal_gfx_commands* c, nhal_gfx_texture* src, nhal_gfx_buffer* dst,
                                             uint64_t offset, uint32_t bpr) {
-    if (!c) return;
-    if (!src || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle oder Ziel fehlt"));
-    if (!(src->usage & NHAL_GFX_TEXTURE_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
-        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_texture_to_buffer braucht COPY_SRC/COPY_DST"));
-    if (nhal_gfx_is_depth(src->format))
-        REC(c, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht kopieren"));
-    if (src->sub.mip_count > 1u || src->sub.layer_count > 1u)
-        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle braucht genau eine Stufe und einen Layer (View)"));
-    const uint32_t bpp = nhal_gfx_format_bytes(src->format);
-    if (bpr % NHAL_GFX_ROW_ALIGN || bpr < src->width * bpp)
-        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row: Vielfaches von 256 und mindestens eine Zeile"));
-    const uint64_t need = (uint64_t)bpr * (src->height - 1u) + (uint64_t)src->width * bpp;
-    if (offset % 4u || offset > dst->size || need > dst->size - offset)
-        REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Zielpuffer zu klein"));
-    if (!recording(c)) return;
-    [c->blit copyFromTexture:src->mtl sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                  sourceSize:MTLSizeMake(src->width, src->height, 1) toBuffer:dst->mtl
-           destinationOffset:(NSUInteger)offset destinationBytesPerRow:bpr
-         destinationBytesPerImage:(NSUInteger)bpr * src->height];
+    @autoreleasepool {
+        if (!c) return;
+        if (!src || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle oder Ziel fehlt"));
+        if (!(src->usage & NHAL_GFX_TEXTURE_COPY_SRC) || !(dst->usage & NHAL_GFX_BUFFER_COPY_DST))
+            REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "copy_texture_to_buffer braucht COPY_SRC/COPY_DST"));
+        if (nhal_gfx_is_depth(src->format))
+            REC(c, nhal_status_error(NHAL_ERR_UNSUPPORTED, "Tiefentexturen lassen sich nicht kopieren"));
+        if (src->sub.mip_count > 1u || src->sub.layer_count > 1u)
+            REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Quelle braucht genau eine Stufe und einen Layer (View)"));
+        const uint32_t bpp = nhal_gfx_format_bytes(src->format);
+        if (bpr % NHAL_GFX_ROW_ALIGN || bpr < src->width * bpp)
+            REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "bytes_per_row: Vielfaches von 256 und mindestens eine Zeile"));
+        const uint64_t need = (uint64_t)bpr * (src->height - 1u) + (uint64_t)src->width * bpp;
+        if (offset % 4u || offset > dst->size || need > dst->size - offset)
+            REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Zielpuffer zu klein"));
+        if (!recording(c)) return;
+        [c->blit copyFromTexture:src->mtl sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                      sourceSize:MTLSizeMake(src->width, src->height, 1) toBuffer:dst->mtl
+               destinationOffset:(NSUInteger)offset destinationBytesPerRow:bpr
+             destinationBytesPerImage:(NSUInteger)bpr * src->height];
+    }
 }
 
 static void commands_resolve_queries(nhal_gfx_commands* c, nhal_gfx_query_set* q, uint32_t first, uint32_t count,
                                      nhal_gfx_buffer* dst, uint64_t offset) {
-    if (!c) return;
-    if (!q || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Abfragen oder Ziel fehlen"));
-    const nhal_status s = nhal_gfx_check_resolve(&q->desc, first, count, dst->size, dst->usage, offset);
-    if (s.code) REC(c, s);
-    if (!recording(c)) return;
-    if (q->visibility) {
-        [c->blit copyFromBuffer:q->visibility sourceOffset:(NSUInteger)first * 8u toBuffer:dst->mtl
-              destinationOffset:(NSUInteger)offset size:(NSUInteger)count * 8u];
-    } else {
-        [c->blit resolveCounters:q->counters inRange:NSMakeRange(first, count) destinationBuffer:dst->mtl
-               destinationOffset:(NSUInteger)offset];
+    @autoreleasepool {
+        if (!c) return;
+        if (!q || !dst) REC(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Abfragen oder Ziel fehlen"));
+        const nhal_status s = nhal_gfx_check_resolve(&q->desc, first, count, dst->size, dst->usage, offset);
+        if (s.code) REC(c, s);
+        if (!recording(c)) return;
+        if (q->visibility) {
+            [c->blit copyFromBuffer:q->visibility sourceOffset:(NSUInteger)first * 8u toBuffer:dst->mtl
+                  destinationOffset:(NSUInteger)offset size:(NSUInteger)count * 8u];
+        } else {
+            [c->blit resolveCounters:q->counters inRange:NSMakeRange(first, count) destinationBuffer:dst->mtl
+                   destinationOffset:(NSUInteger)offset];
+        }
     }
 }
 
@@ -1613,12 +1641,14 @@ static nhal_status surface_create(const nhal_gfx_surface_desc* d, nhal_gfx_surfa
 }
 
 static void surface_destroy(nhal_gfx_surface* sf) {
-    if (!sf) return;
-    texture_destroy(sf->depth);
-    sf->texture.mtl = nil;
-    sf->drawable = nil;
-    sf->layer = nil;
-    nhal_mtl_free(sf, sizeof *sf);
+    @autoreleasepool {
+        if (!sf) return;
+        texture_destroy(sf->depth);
+        sf->texture.mtl = nil;
+        sf->drawable = nil;
+        sf->layer = nil;
+        nhal_mtl_free(sf, sizeof *sf);
+    }
 }
 
 static nhal_status surface_configure_ex(nhal_gfx_surface* sf, const nhal_gfx_surface_config* c) {

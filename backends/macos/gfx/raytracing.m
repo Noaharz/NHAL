@@ -36,11 +36,13 @@ static nhal_status make_accel(MTLAccelerationStructureDescriptor* d, nhal_gfx_ac
 }
 
 static void free_accel(nhal_gfx_accel* a) {
-    if (a->last_blas) nhal_mtl_free((void*)a->last_blas, sizeof(void*) * a->max_instances);
-    a->mtl = nil;
-    a->blas_desc = nil;
-    a->blases = nil;
-    nhal_mtl_free(a, sizeof *a);
+    @autoreleasepool {
+        if (a->last_blas) nhal_mtl_free((void*)a->last_blas, sizeof(void*) * a->max_instances);
+        a->mtl = nil;
+        a->blas_desc = nil;
+        a->blases = nil;
+        nhal_mtl_free(a, sizeof *a);
+    }
 }
 
 static nhal_status blas_create(const nhal_gfx_blas_desc* d, nhal_gfx_accel** out) {
@@ -132,16 +134,18 @@ static void accel_destroy(nhal_gfx_accel* a) {
 
 /* Bereitet die Liste auf einen Bau vor: kein offener Pass, Blit-Encoder beendet. */
 static bool begin_build(nhal_gfx_commands* c) {
-    if (!c) return false;
-    if (c->pass.kind != NHAL_MTL_PASS_NONE) {
-        record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bauen geht nicht in einem offenen Pass"));
-        return false;
+    @autoreleasepool {
+        if (!c) return false;
+        if (c->pass.kind != NHAL_MTL_PASS_NONE) {
+            record(c, nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Bauen geht nicht in einem offenen Pass"));
+            return false;
+        }
+        if (c->blit) {
+            [c->blit endEncoding];
+            c->blit = nil;
+        }
+        return true;
     }
-    if (c->blit) {
-        [c->blit endEncoding];
-        c->blit = nil;
-    }
-    return true;
 }
 
 static void build(nhal_gfx_commands* c, nhal_gfx_accel* a, MTLAccelerationStructureDescriptor* d) {

@@ -12,6 +12,7 @@
 #include "nhal/features/window/basic.h"
 #include "check.h"
 
+#include <limits.h>
 #include <malloc/malloc.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ static const nhal_gfx_device_v2* G;
 static const nhal_gfx_raytracing_v1* R;
 static const nhal_window_basic_v1* W;
 static nhal_gfx_buffer *g_a, *g_b;
-static nhal_gfx_texture *g_target, *g_sampled;
+static nhal_gfx_texture *g_target, *g_sampled, *g_mips;
 static nhal_gfx_query_set* g_occlusion;
 static nhal_gfx_accel *g_blas, *g_tlas;
 static uint32_t g_win;
@@ -125,19 +126,42 @@ static void op_window(void) {
     W->poll_events();
 }
 
-/* Treiber und System füllen anfangs eigene Zwischenspeicher. Ein echtes Leck wächst dagegen in jeder
- * Messung; es reicht daher, wenn eine von mehreren ruhig bleibt. */
-static void measure(const char* name, void (*op)(void)) {
-    long grown = 0;
-    for (int i = 0; i < WARMUP; ++i) op();
-    for (int k = 0; k < 6; ++k) {
+static void op_mipmaps(void) { /* Pipeline, Sampler, Views und Zeichnen */
+    nhal_gfx_commands* c = begin();
+    G->commands_generate_mipmaps(c, g_mips);
+    submit(c);
+}
+
+/* Was @autoreleasepool in C heißt (libobjc). */
+extern void* objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void* pool);
+
+/* Treiber und System füllen anfangs eigene Zwischenspeicher; es zählt daher die ruhigste von mehreren
+ * Messungen. Ein echtes Leck wächst in jeder. */
+static long growth(void (*op)(void), bool pool) {
+    long best = LONG_MAX;
+    for (int k = 0; k < 6 && best >= ROUNDS / 4; ++k) {
         const size_t before = mstats().chunks_used;
-        for (int i = 0; i < ROUNDS; ++i) op();
-        grown = (long)mstats().chunks_used - (long)before;
-        if (grown < ROUNDS / 4) break;
+        for (int i = 0; i < ROUNDS; ++i) {
+            void* p = pool ? objc_autoreleasePoolPush() : NULL;
+            op();
+            if (p) objc_autoreleasePoolPop(p);
+        }
+        const long grown = (long)mstats().chunks_used - (long)before;
+        if (grown < best) best = grown;
     }
-    printf("mac_pool_test: %s: %+ld Blöcke in %d Runden\n", name, grown, ROUNDS);
-    CHECK(grown < ROUNDS / 4);
+    return best;
+}
+
+/* Wächst der Speicher auch mit einem Pool der App, behält ihn der Treiber und nicht NHAL. */
+static void measure(const char* name, void (*op)(void)) {
+    for (int i = 0; i < WARMUP; ++i) op();
+    const long without = growth(op, false);
+    const long with = without < ROUNDS / 4 ? 0 : growth(op, true);
+    printf("mac_pool_test: %s: %+ld Blöcke in %d Runden", name, without, ROUNDS);
+    if (with) printf(" (mit Pool der App %+ld)", with);
+    printf("\n");
+    CHECK(without - with < ROUNDS / 4);
 }
 
 int main(void) {
@@ -168,6 +192,9 @@ int main(void) {
     CHECK_OK(G->texture_create(&td, &g_target));
     td.usage = NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_COPY_DST;
     CHECK_OK(G->texture_create(&td, &g_sampled));
+    const nhal_gfx_texture_desc md = { .width = 16, .height = 16, .format = NHAL_GFX_FORMAT_RGBA8_UNORM,
+                                       .usage = NHAL_GFX_TEXTURE_SAMPLED | NHAL_GFX_TEXTURE_RENDER_TARGET, .mip_levels = 5 };
+    CHECK_OK(G->texture_create(&md, &g_mips));
     const nhal_gfx_query_set_desc qd = { .type = NHAL_GFX_QUERY_OCCLUSION, .count = 1 };
     CHECK_OK(G->query_set_create(&qd, &g_occlusion));
 
@@ -178,6 +205,7 @@ int main(void) {
     measure("Compute-Pass", op_compute);
     measure("Zurücklesen", op_read);
     measure("Ressourcen", op_resources);
+    measure("Mip-Stufen", op_mipmaps);
 
     nhal_gfx_buffer* verts = NULL;
     if (R) {
@@ -204,6 +232,7 @@ int main(void) {
         G->buffer_destroy(verts);
     }
     G->query_set_destroy(g_occlusion);
+    G->texture_destroy(g_mips);
     G->texture_destroy(g_sampled);
     G->texture_destroy(g_target);
     G->buffer_destroy(g_b);
