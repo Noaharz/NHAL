@@ -24,7 +24,7 @@ note = "ALSA (Gerät default, meist PipeWire/PulseAudio dahinter) auf einem eige
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht einen Audio-Treiber in Xernel"
+note = "der Treiber snd von Xernel kann nur abspielen; braucht einen Aufnahme-Strom und eine C-Schnittstelle in xlibc"
 
 [platforms.web]
 policy = "native"

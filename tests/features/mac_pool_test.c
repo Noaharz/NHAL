@@ -136,32 +136,39 @@ static void op_mipmaps(void) { /* Pipeline, Sampler, Views und Zeichnen */
 extern void* objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void* pool);
 
-/* Treiber und System füllen anfangs eigene Zwischenspeicher; es zählt daher die ruhigste von mehreren
- * Messungen. Ein echtes Leck wächst in jeder. */
-static long growth(void (*op)(void), bool pool) {
-    long best = LONG_MAX;
-    for (int k = 0; k < 6 && best >= ROUNDS / 4; ++k) {
-        const size_t before = mstats().chunks_used;
-        for (int i = 0; i < ROUNDS; ++i) {
-            void* p = pool ? objc_autoreleasePoolPush() : NULL;
-            op();
-            if (p) objc_autoreleasePoolPop(p);
-        }
-        const long grown = (long)mstats().chunks_used - (long)before;
-        if (grown < best) best = grown;
+/* Eine Messung: wie viele Speicherblöcke nach ROUNDS Runden mehr belegt sind. */
+static long one_run(void (*op)(void), bool pool) {
+    const size_t before = mstats().chunks_used;
+    for (int i = 0; i < ROUNDS; ++i) {
+        void* p = pool ? objc_autoreleasePoolPush() : NULL;
+        op();
+        if (p) objc_autoreleasePoolPop(p);
     }
-    return best;
+    return (long)mstats().chunks_used - (long)before;
 }
 
-/* Wächst der Speicher auch mit einem Pool der App, behält ihn der Treiber und nicht NHAL. */
+/* Treiber, Fensterserver und andere Threads im Prozess belegen nebenbei Speicher; unter Last
+ * (mehrere Tests mit Fenstern gleichzeitig) wächst er bei den Fensterwegen auch mit Pool der App
+ * um bis zu einen Block je Runde. Darum zählt ein Paar direkt nacheinander gemessener Läufe ohne
+ * und mit Pool, die bei gleicher Last laufen: Ein Leck in NHAL wächst nur ohne Pool, um mindestens
+ * einen Block je Runde (ROUNDS je Lauf). Das ruhigste von bis zu 8 Paaren entscheidet, die Grenze
+ * liegt bei der Hälfte eines Lecks. Bleibt schon der Lauf ohne Pool klein, ist nichts zu prüfen. */
 static void measure(const char* name, void (*op)(void)) {
     for (int i = 0; i < WARMUP; ++i) op();
-    const long without = growth(op, false);
-    const long with = without < ROUNDS / 4 ? 0 : growth(op, true);
-    printf("mac_pool_test: %s: %+ld Blöcke in %d Runden", name, without, ROUNDS);
-    if (with) printf(" (mit Pool der App %+ld)", with);
+    long best = LONG_MAX, best_without = 0, best_with = 0;
+    for (int k = 0; k < 8 && best >= ROUNDS / 4; ++k) {
+        const long w = one_run(op, false);
+        const long p = w < ROUNDS / 4 ? 0 : one_run(op, true);
+        if (w - p < best) {
+            best = w - p;
+            best_without = w;
+            best_with = p;
+        }
+    }
+    printf("mac_pool_test: %s: %+ld Blöcke in %d Runden", name, best_without, ROUNDS);
+    if (best_with) printf(" (mit Pool der App %+ld)", best_with);
     printf("\n");
-    CHECK(without - with < ROUNDS / 4);
+    CHECK(best < ROUNDS / 2);
 }
 
 int main(void) {

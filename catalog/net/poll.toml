@@ -1,0 +1,32 @@
+id = "net.poll"
+version = 1
+status = "experimental"
+summary = "Auf viele TCP- und UDP-Sockets gleichzeitig warten, von außen weckbar"
+requires = ["net.socket_tcp", "net.socket_udp"]
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/net/poll.c"]
+note = "poll() mit einer Pipe zum Wecken"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/net/poll.c"]
+link = ["ws2_32"]
+note = "WSAPoll mit einem UDP-Socket auf 127.0.0.1 zum Wecken; vor Windows 10 2004 meldet WSAPoll gescheiterte Verbindungsaufbauten nicht"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/net/poll.c"]
+note = "poll() mit einer Pipe zum Wecken"
+
+[platforms.xernel]
+policy = "planned"
+note = "xlibc hat poll (ab 0.50), aber die Xernel-Sockets von NHAL lesen für wait() vor und müssten erst auf poll umgestellt werden; außerdem warten mehr als vier gleichzeitige Socket-Aufrufe eines Prozesses in Xernel aufeinander"
+
+[platforms.web]
+policy = "reject"
+note = "Browser erlauben keine TCP- oder UDP-Sockets"
+
+[platforms.console]
+policy = "external"

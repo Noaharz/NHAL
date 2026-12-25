@@ -1,0 +1,33 @@
+id = "sys.random"
+version = 1
+status = "experimental"
+summary = "Kryptografisch sichere Zufallsbytes und gleichverteilte Zahlen vom Betriebssystem"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/sys/random.c"]
+note = "arc4random_buf (vom Kernel gespeist)"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/sys/random.c"]
+link = ["bcrypt"]
+note = "BCryptGenRandom mit der Systemquelle"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/sys/random.c"]
+note = "getrandom(), auf Kerneln vor 3.17 /dev/urandom"
+
+[platforms.xernel]
+policy = "planned"
+note = "braucht eine Zufallsquelle in Xernel (RDRAND/RNDR oder virtio-rng) und eine Schnittstelle in xlibc"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/sys/random.c"]
+note = "crypto.getRandomValues über getentropy von Emscripten"
+
+[platforms.console]
+policy = "external"

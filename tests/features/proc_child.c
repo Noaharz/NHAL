@@ -8,6 +8,8 @@
  *   exit N          mit Code N enden
  *   sleep           ewig schlafen (bis jemand beendet)
  *   tree PROG       PROG sleep als Enkel starten, dessen PID ausgeben, schlafen
+ *   tty             "tty ja|nein SPALTENxZEILEN" für stdin/stdout, dann eine Zeile
+ *                   lesen und als "<ZEILE>" in Großbuchstaben zurückgeben
  * Ohne NHAL, nur mit der C-Bibliothek und dem Nötigsten des Systems.
  */
 #if defined(__linux__)
@@ -32,6 +34,7 @@ static void sleep_forever(void) {
 }
 #else
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 extern char** environ;
 static void sleep_forever(void) {
@@ -76,6 +79,37 @@ int main(int argc, char** argv) {
     if (strcmp(cmd, "both") == 0) {
         fputs("aus\n", stdout);
         fputs("fehler\n", stderr);
+        return 0;
+    }
+    if (strcmp(cmd, "tty") == 0) {
+        int cols = 0, rows = 0, is_tty = 0;
+#if defined(_WIN32)
+        DWORD mode = 0;
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        is_tty = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) && GetConsoleMode(out, &mode);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (GetConsoleScreenBufferInfo(out, &info)) {
+            cols = info.srWindow.Right - info.srWindow.Left + 1;
+            rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+        }
+#else
+        is_tty = isatty(0) && isatty(1);
+        struct winsize ws;
+        if (ioctl(1, TIOCGWINSZ, &ws) == 0) {
+            cols = ws.ws_col;
+            rows = ws.ws_row;
+        }
+#endif
+        printf("tty %s %dx%d\n", is_tty ? "ja" : "nein", cols, rows);
+        fflush(stdout);
+        char line[256];
+        if (!fgets(line, sizeof line, stdin)) return 3;
+        for (char* c = line; *c; ++c) {
+            if (*c == '\r' || *c == '\n') *c = '\0';
+            else *c = (char)toupper((unsigned char)*c);
+        }
+        printf("<%s>\n", line);
+        fflush(stdout);
         return 0;
     }
     if (strcmp(cmd, "exit") == 0 && argc > 2) return atoi(argv[2]);

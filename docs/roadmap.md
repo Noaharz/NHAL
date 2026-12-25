@@ -227,7 +227,7 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
   alle, `close` und `nhal_shutdown` beenden sie, außer mit `KEEP_RUNNING`.
   macOS/Linux über `posix_spawn` mit eigener Prozessgruppe, Windows über
   `CreateProcessW` im Job-Objekt (endet dort auch beim Absturz der App).
-  Web abgelehnt, Xernel geplant (braucht Prozessstart in xlibc). `proc_test`
+  Web abgelehnt, Xernel seit dem Block „System-Lücken“ ohne Leitungen. `proc_test`
   prüft mit einem eigenen Hilfsprogramm Argumente, Umgebung, Leitungen,
   Exit-Codes, Enkel und Fehlerwege. Rust und C# angebunden.
 - **Fensterzustand und Tastennamen (2026-12):** ✅ `window.basic`
@@ -253,6 +253,26 @@ Hardware. Kein POSIX-, Win32-, Metal- oder Web-Sonderpfad im Produktcode.
 - **Speicher auf macOS (2026-12):** ✅ Alle Metal- und Fensterfunktionen haben
   einen eigenen Autorelease-Pool; Apps ohne Pool auf dem Hauptthread verloren
   vorher je Bild Befehlspuffer und Encoder. `mac_pool_test` misst das.
+- **System-Lücken (2026-12):** ✅ `fs.file` hinten angehängt
+  (`nhal_fs_file_has_ext`): Ordner festschreiben (`sync_dir`), Rechte lesen
+  und setzen, symbolische Links anlegen, lesen, erkennen, Dateisperren
+  (macOS/Linux flock beratend, Windows LockFileEx verbindlich; Xernel und
+  Web lehnen Rechte, Links bzw. Sperren mit Grund ab). ✅ `net.poll` v1:
+  auf viele TCP- und UDP-Sockets zugleich warten, von einem anderen Thread
+  aufweckbar (poll bzw. WSAPoll mit eigener Weckleitung). ✅ `sys.random` v1:
+  sichere Zufallsbytes und gleichverteilte Zahlen (arc4random, getrandom,
+  BCryptGenRandom, crypto.getRandomValues). ✅ `time.calendar` v1: Datum und
+  Uhrzeit in UTC und Ortszeit mit Versatz, Umrechnung aus Feldern.
+  ✅ `sys.stop_request` v1: Bitten ums Beenden (SIGTERM, SIGINT, SIGHUP;
+  Windows Strg+C, Konsole schließen, Abmelden, Herunterfahren) als Bits
+  abholen oder darauf warten. ✅ `sys.library` v1: Bibliotheken zur Laufzeit
+  laden (dlopen, LoadLibraryExW). ✅ `net.http` v1: HTTP/1.1-Client mit
+  https://, chunked, Weiterleitungen auf Wunsch, Inhalt Stück für Stück mit
+  Gegendruck; Web über fetch. ✅ `proc.spawn` hinten angehängt
+  (`nhal_proc_has_pty`): Pseudo-Terminal mit Größe und `resize`
+  (posix_openpt, Windows ConPTY ab 1809). ✅ `proc.spawn` auf Xernel über
+  `xernel_spawnv` (ohne Leitungen). ✅ Xernel-Toolchain auch für AArch64;
+  alle Testprogramme laufen dort in QEMU.
 
 ## Offene Designfragen
 

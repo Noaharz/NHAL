@@ -24,7 +24,7 @@ note = "ALSA (Gerät default, meist PipeWire/PulseAudio dahinter), render() auf 
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht einen Audio-Treiber in Xernel"
+note = "Xernel hat den Treiber snd (virtio-sound, S16 Stereo, Dienst \"snd\"), aber nur ein Rust-Protokoll in xstd; NHAL wartet auf eine C-Schnittstelle in xlibc"
 
 [platforms.web]
 policy = "native"

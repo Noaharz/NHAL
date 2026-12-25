@@ -6,13 +6,20 @@ holen. Höchstens ein aktiver Kontext pro Prozess.
 
 Abgedeckt sind bisher der Kern, `time.monotonic`, `sys.info`, `sys.process`
 (belegter Arbeitsspeicher), `fs.file`
-(Dateien und Ordner), `fs.async_read` und `fs.async_write` (blockierend
+(Dateien und Ordner, auch Ordner festschreiben, Rechte, Links und Sperren), `fs.async_read` und `fs.async_write` (blockierend
 verpackt), `fs.nworld`
 (Container lesen und schreiben), `compute.tensor_basic` (float32-Tensoren,
 auch die später angehängten Rechenarten – geprüft über `struct_size`),
 `net.tls` (TLS-Client), `net.resolve` (Namen auflösen), `net.socket_tcp`
 (TCP-Server und -Verbindungen, nicht blockierend mit `wait`),
 `net.socket_udp` (Datagramme), `net.websocket` (Client, ws:// und wss://),
+`net.poll` (viele Sockets zugleich, aus anderem Thread weckbar; in Rust
+`add_*` als `unsafe`, weil der Socket vor dem Schließen ausgetragen werden
+muss), `net.http` (HTTP/1.1-Client mit https://, chunked, Weiterleitungen),
+`sys.random` (sichere Zufallszahlen; in C# `SecureRandom`), `time.calendar`
+(Datum und Uhrzeit in UTC und Ortszeit), `sys.stop_request` (Bitten ums
+Beenden), `sys.library` (Bibliotheken zur Laufzeit laden),
+`proc.spawn` (auch mit Pseudo-Terminal und `resize`),
 `ipc.local_socket` (lokale Verbindungen zwischen Prozessen), `sys.crash_report`
 (Berichte schreiben und finden, Speicherabzüge), `thread.scheduler`
 (Aufgaben mit Abhängigkeiten und Prioritäten; Rust-Closures bzw.

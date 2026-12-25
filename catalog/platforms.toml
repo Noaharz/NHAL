@@ -24,8 +24,8 @@ name = "Linux"
 [xernel]
 name = "Xernel"
 allocator = ["backends/xernel/allocator.c"]
-toolchain = "cmake/toolchains/xernel-x86_64.cmake"
-note = "Eigenständiges Betriebssystem (Mikrokernel, x86_64) mit eigener C-Bibliothek xlibc. Gebaut wird gegen den Xernel-Workspace in XERNEL_ROOT."
+toolchain = "cmake/toolchains/xernel.cmake"
+note = "Eigenständiges Betriebssystem (Mikrokernel, x86_64 und AArch64) mit eigener C-Bibliothek xlibc. Gebaut wird gegen den Xernel-Workspace in XERNEL_ROOT, die Architektur wählt XERNEL_ARCH (x86_64 oder aarch64)."
 
 [web]
 name = "Web (WebAssembly)"

@@ -34,7 +34,9 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
                              Request.Want("gfx2d.batch", 1), Request.Want("ui.basic", 1),
                              Request.Want("gfx.allocator", 1),
                              Request.Want("gfx.mesh_shader", 1),
-                             Request.Want("gfx.raytracing", 1)))
+                             Request.Want("gfx.raytracing", 1),
+                             Request.Want("sys.random", 1), Request.Want("time.calendar", 1), Request.Want("sys.stop_request", 1),
+                             Request.Want("sys.library", 1), Request.Want("net.poll", 1), Request.Want("net.http", 1)))
 {
     try { using var second = new Context(Request.Need("time.monotonic", 1)); Check(false, "zweiter Kontext"); }
     catch (NhalException e) { Check(e.Code == Code.Busy, "zweiter Kontext liefert Busy"); }
@@ -89,6 +91,28 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
         fs.Rename(file + ".neu", file);
         Check(System.Text.Encoding.UTF8.GetString(fs.ReadAll(file)) == "neuer Stand" && !fs.Stat(file + ".neu").Exists,
               "rename ersetzt");
+        if (fs.HasExt)
+        {
+            fs.SyncDir(tmp);
+            fs.SetMode(file, 0x124); // 0444
+            Check((fs.GetMode(file) & 0x92) == 0, "schreibgeschützt");
+            fs.SetMode(file, 0x1A4); // 0644
+            Check((fs.GetMode(file) & 0x80) != 0, "wieder beschreibbar");
+            try
+            {
+                fs.MakeLink("daten.bin", tmp + "/verweis");
+                Check(fs.IsLink(tmp + "/verweis") && !fs.IsLink(file) && fs.ReadLink(tmp + "/verweis") == "daten.bin", "Link");
+                fs.Remove(tmp + "/verweis");
+            }
+            catch (NhalException e) { Check(e.Code == Code.Unavailable, $"Link ohne Recht ({e.Code})"); }
+            using (var f = fs.Open(file, OpenFlags.Read | OpenFlags.Write))
+            {
+                f.Lock(true, false);
+                f.Unlock();
+                f.Lock(false, true);
+            }
+            Console.WriteLine("csharp_test: fs.file – sync_dir, Rechte, Link, Sperren");
+        }
         fs.Remove(file);
         fs.Remove(tmp);
         Check(!fs.Stat(tmp).Exists, "remove");
@@ -355,6 +379,101 @@ using (var ctx = new Context(Request.Need("time.monotonic", 1), Request.Want("sy
             Check(p.Wait(false, false, true, 10_000_000_000).Exited && p.Status() is not null, "hart beendet");
         }
         Console.WriteLine("csharp_test: proc.spawn – Shell mit Umgebung und Exit-Code, fehlendes Programm, hart beendet");
+    }
+    if (ctx.SecureRandom is { } rnd)
+    {
+        var (a, b) = (new byte[32], new byte[32]);
+        rnd.Fill(a);
+        rnd.Fill(b);
+        Check(!a.AsSpan().SequenceEqual(b), "Zufall unterscheidet sich");
+        Check(Enumerable.Range(0, 100).All(_ => rnd.Below(6) < 6), "Below(6) < 6");
+        try { rnd.Below(0); Check(false, "Below(0)"); } catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "Below(0) abgelehnt"); }
+        Console.WriteLine("csharp_test: sys.random – Fill, Below");
+    }
+    if (ctx.Calendar is { } cal)
+    {
+        var d = cal.ToUtc(1_798_761_599_000_000_000);
+        Check((d.Year, d.Month, d.Day, d.Hour, d.Minute, d.Second, d.Weekday, d.Yearday) == (2026, 12, 31, 23, 59, 59, 4, 365), "2026-12-31 UTC");
+        Check(cal.FromFields(new CalendarTime(2026, 12, 31, 23, 59, 59)) == 1_798_761_599_000_000_000, "aus Feldern");
+        long now = cal.Now();
+        var local = cal.ToLocal(now);
+        Check(cal.FromFields(local) == now, "Ortszeit hin und zurück");
+        Console.WriteLine($"csharp_test: time.calendar – UTC, Felder, Ortszeit (Versatz {local.UtcOffsetS} s)");
+    }
+    if (ctx.StopRequests is { } stop)
+    {
+        Check((stop.Supported & StopReason.Interrupt) != 0, "Strg+C unterstützt");
+        stop.Enable(StopReason.Interrupt);
+        Check(stop.Take() == StopReason.None && stop.Wait(1_000_000) is null, "nichts angekommen");
+        stop.Disable(StopReason.Interrupt);
+        Console.WriteLine($"csharp_test: sys.stop_request – unterstützt {stop.Supported}");
+    }
+    if (ctx.Libraries is { } libs)
+    {
+        var name = libs.FileName("plugin");
+        Check(name.Contains("plugin") && name.Length > 6, $"Dateiname {name}");
+        try { libs.Open("nhal-gibt-es-nicht-xyz").Dispose(); Check(false, "fehlende Bibliothek"); }
+        catch (NhalException e) { Check(e.Code == Code.NotFound, "fehlende Bibliothek liefert NotFound"); }
+        Console.WriteLine($"csharp_test: sys.library – {name}, fehlende Bibliothek");
+    }
+    if (ctx.Polls is { } polls && ctx.Resolver is { } r4 && ctx.Tcp is { } tcp4)
+    {
+        using var server = tcp4.Listen(r4.Resolve("localhost", 0, Family.V4)[0]);
+        using var poller = polls.Create();
+        poller.Add(server, true, false, 7);
+        try { poller.Wait(4, 1_000_000); Check(false, "Zeit um"); } catch (NhalException e) { Check(e.Code == Code.Busy, "Wait: Zeit um"); }
+        using var client = tcp4.Connect(server.LocalAddress);
+        var ev = poller.Wait(4, 5_000_000_000);
+        Check(ev.Length == 1 && ev[0].Key == 7 && ev[0].Readable, "Server lesbar");
+        poller.Remove(server);
+        var waker = new System.Threading.Thread(() => { System.Threading.Thread.Sleep(20); poller.Wake(); });
+        waker.Start();
+        Check(poller.Wait(4, 5_000_000_000).Length == 0, "aus anderem Thread geweckt");
+        waker.Join();
+        Console.WriteLine("csharp_test: net.poll – Server lesbar, Zeit um, geweckt");
+    }
+    if (ctx.Http is { } http)
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var srv = new System.Threading.Thread(() =>
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                using var c = listener.AcceptTcpClient();
+                var st = c.GetStream();
+                var req = new List<byte>();
+                var buf = new byte[1024];
+                while (!System.Text.Encoding.ASCII.GetString(req.ToArray()).Contains("\r\n\r\n")) { int n = st.Read(buf); if (n == 0) break; req.AddRange(buf[..n]); }
+                var text = System.Text.Encoding.ASCII.GetString(req.ToArray());
+                var reply = text.StartsWith("GET /weiter ")
+                    ? "HTTP/1.1 302 Found\r\nLocation: /ziel\r\nContent-Length: 0\r\n\r\n"
+                    : "HTTP/1.1 200 OK\r\nX-Test: ja\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhallo\r\n4\r\n c#!\r\n0\r\n\r\n";
+                st.Write(System.Text.Encoding.ASCII.GetBytes(reply));
+            }
+        });
+        srv.Start();
+        var (code, body) = http.Get($"http://127.0.0.1:{port}/weiter", 10_000_000_000);
+        Check(code == 200 && System.Text.Encoding.ASCII.GetString(body) == "hallo c#!", $"Weiterleitung und chunked ({code})");
+        using (var r = http.Start(new HttpRequest($"http://127.0.0.1:{port}/") { Headers = new[] { "X-A: 1" } }))
+        {
+            Check(System.Text.Encoding.ASCII.GetString(r.ReadToEnd(10_000_000_000)) == "hallo c#!", "Inhalt");
+            Check(r.Header("x-TEST") == "ja" && r.Header("fehlt") is null, "Kopfzeile");
+            Check(r.Headers().Any(h => h.Name == "x-test" && h.Value == "ja"), "alle Kopfzeilen");
+        }
+        srv.Join();
+        listener.Stop();
+        try { http.Start(new HttpRequest("ftp://x/")).Dispose(); Check(false, "falsche URL"); }
+        catch (NhalException e) { Check(e.Code == Code.InvalidArgument, "falsche URL abgelehnt"); }
+        Console.WriteLine("csharp_test: net.http – Weiterleitung, chunked, Kopfzeilen, falsche URL");
+    }
+    if (ctx.Processes is { } procsPty && procsPty.HasPty && !OperatingSystem.IsWindows())
+    {
+        using var p = procsPty.Spawn("sh", new[] { "-c", "stty size" }, new SpawnOptions { Flags = ProcFlags.Pty | ProcFlags.SearchPath, PtyCols = 100, PtyRows = 30 });
+        var text = System.Text.Encoding.UTF8.GetString(p.ReadToEnd(ProcStream.Stdout, 10_000_000_000));
+        Check(text.Contains("30 100"), $"Pseudo-Terminal 100 × 30 ({text.Trim()})");
+        Console.WriteLine("csharp_test: proc.spawn – Pseudo-Terminal 100 × 30");
     }
     if (ctx.WebSockets is { } wsf && ctx.Resolver is { } r3 && ctx.Tcp is { } tcp3)
     {

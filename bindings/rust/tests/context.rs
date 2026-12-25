@@ -1,7 +1,7 @@
 // Ein Test statt mehrerer: NHAL erlaubt nur einen aktiven Kontext, Cargo
 // würde mehrere Tests parallel laufen lassen.
 use nhal::{
-    tag, proc_flags, AudioDecode, Container, IpcLocal, ProcSpawn, SpawnOptions, Stream, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioInput, AudioMixer, AudioOutput, CaptureOptions, CaptureState, MicPermission, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
+    tag, proc_flags, stop_reasons, HttpRequest, NetHttp, NetPoll, SysLibrary, SysRandom, SysStopRequest, TimeCalendar, DateTime, AudioDecode, Container, IpcLocal, ProcSpawn, SpawnOptions, Stream, NetWebSocket, WsState, CoreDump, SysCrashReport, Priority, Task, ThreadScheduler, AudioInput, AudioMixer, AudioOutput, CaptureOptions, CaptureState, MicPermission, BusFilter, PlayOptions, Sound, Code, Context, Family, FsAsyncRead, FsAsyncWrite, FsFile, FsNworld, NetResolve, NetTcp, NetTls, NetUdp, OpenFlags,
     Request, SeekFrom,
     SysInfo, SysProcess, SysShell, Tensor, TensorBasic, TextTruetype, TimeMonotonic,
 };
@@ -44,6 +44,12 @@ fn context_features_and_errors() {
         Request::optional::<AudioMixer>(),
         Request::optional::<AudioOutput>(),
         Request::optional::<AudioInput>(),
+        Request::optional::<SysRandom>(),
+        Request::optional::<TimeCalendar>(),
+        Request::optional::<SysStopRequest>(),
+        Request::optional::<SysLibrary>(),
+        Request::optional::<NetPoll>(),
+        Request::optional::<NetHttp>(),
         Request { name: "gibt.es.nicht", version: 1, required: false },
     ])
     .expect("NHAL startet");
@@ -100,6 +106,28 @@ fn context_features_and_errors() {
         let neu = format!("{dir}/daten.bin.neu");
         fs.write_all(&neu, b"neuer Stand").expect("Zwischendatei");
         fs.rename(&neu, &file).expect("umbenennen");
+        if fs.has_ext() {
+            fs.sync_dir(&dir).expect("Ordner festschreiben");
+            fs.set_mode(&file, 0o444).unwrap();
+            assert_eq!(fs.mode(&file).unwrap() & 0o222, 0);
+            fs.set_mode(&file, 0o644).unwrap();
+            assert!(fs.mode(&file).unwrap() & 0o200 != 0);
+            let link = format!("{dir}/verweis");
+            match fs.make_link("daten.bin", &link) {
+                Ok(()) => {
+                    assert!(fs.is_link(&link).unwrap() && !fs.is_link(&file).unwrap());
+                    assert_eq!(fs.read_link(&link).unwrap(), "daten.bin");
+                    fs.remove(&link).unwrap();
+                }
+                Err(e) => assert_eq!(e.code, Code::Unavailable, "{e:?}"), /* Windows ohne Entwicklermodus */
+            }
+            let mut f = fs.open(&file, OpenFlags::READ | OpenFlags::WRITE).unwrap();
+            f.lock(true, false).unwrap();
+            f.unlock().unwrap();
+            f.lock(false, true).unwrap();
+            drop(f);
+            println!("fs.file: sync_dir, Rechte, Link, Sperren");
+        }
         assert_eq!(fs.read_all(&file).unwrap(), b"neuer Stand");
         assert!(!fs.stat(&neu).unwrap().exists);
         fs.remove(&file).unwrap();
@@ -272,6 +300,104 @@ fn context_features_and_errors() {
         let d = b.recv_from(4).unwrap().unwrap();
         assert_eq!((d.data.as_slice(), d.truncated), (&b"zu l"[..], true));
         println!("net.socket_udp: zwei Sockets, senden, warten, empfangen, abgeschnitten");
+    }
+    if let Some(rnd) = ctx.random() {
+        let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+        rnd.fill(&mut a).unwrap();
+        rnd.fill(&mut b).unwrap();
+        assert_ne!(a, b);
+        assert!((0..100).all(|_| rnd.below(6).unwrap() < 6));
+        assert_eq!(rnd.below(0).err().unwrap().code, Code::InvalidArgument);
+        println!("sys.random: fill, below");
+    }
+    if let Some(cal) = ctx.calendar() {
+        let d = cal.to_utc(1_798_761_599_000_000_000).unwrap(); /* 2026-12-31 23:59:59 UTC */
+        assert_eq!((d.year, d.month, d.day, d.hour, d.minute, d.second, d.weekday, d.yearday), (2026, 12, 31, 23, 59, 59, 4, 365));
+        let f = DateTime { year: 2026, month: 12, day: 31, hour: 23, minute: 59, second: 59, ..Default::default() };
+        assert_eq!(cal.from_fields(&f).unwrap(), 1_798_761_599_000_000_000);
+        let now = cal.now().unwrap();
+        let local = cal.to_local(now).unwrap();
+        assert_eq!(cal.from_fields(&local).unwrap(), now);
+        println!("time.calendar: UTC, Felder, Ortszeit (Versatz {} s)", local.utc_offset_s);
+    }
+    if let Some(stop) = ctx.stop_requests() {
+        let sup = stop.supported();
+        assert!(sup & stop_reasons::INTERRUPT != 0);
+        stop.enable(stop_reasons::INTERRUPT).unwrap();
+        assert_eq!(stop.take().unwrap(), 0);
+        assert_eq!(stop.wait(1_000_000).unwrap(), None);
+        stop.disable(stop_reasons::INTERRUPT).unwrap();
+        println!("sys.stop_request: unterstützt {sup:#x}, enable, take, wait, disable");
+    }
+    if let Some(libs) = ctx.libraries() {
+        let name = libs.file_name("plugin").unwrap();
+        assert!(name.contains("plugin") && name.len() > 6, "{name}");
+        assert_eq!(libs.open("nhal-gibt-es-nicht-xyz").err().unwrap().code, Code::NotFound);
+        println!("sys.library: Dateiname {name}, fehlende Bibliothek");
+    }
+    if let (Some(polls), Some(res), Some(tcp)) = (ctx.polls(), ctx.resolver(), ctx.tcp()) {
+        let local = res.resolve("localhost", 0, Some(Family::V4)).unwrap()[0];
+        let mut server = tcp.listen(&local, 0).unwrap();
+        let mut poller = polls.create().unwrap();
+        unsafe { poller.add_tcp(&server, true, false, 7).unwrap() };
+        assert_eq!(poller.wait(4, 1_000_000).err().unwrap().code, Code::Busy);
+        let _client = tcp.connect(&server.local_address().unwrap()).unwrap();
+        let ev = poller.wait(4, 5_000_000_000).unwrap();
+        assert!(ev.len() == 1 && ev[0].key == 7 && ev[0].readable, "{ev:?}");
+        poller.remove_tcp(&server).unwrap();
+        std::thread::scope(|sc| {
+            let waker = poller.waker();
+            sc.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                waker.wake().unwrap();
+            });
+            assert!(poller.wait(4, 5_000_000_000).unwrap().is_empty()); /* geweckt */
+        });
+        println!("net.poll: Server lesbar, Zeit um, aus anderem Thread geweckt");
+    }
+    if let Some(http) = ctx.http() {
+        /* Kleiner Server mit std::net in einem Thread. */
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for _ in 0..3 { /* Weiterleitung, Ziel, zweite Anfrage */
+                let (mut c, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = c.read(&mut buf).unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                let reply: &[u8] = if text.starts_with("GET /weiter ") {
+                    b"HTTP/1.1 302 Found\r\nLocation: /ziel\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nX-Test: ja\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhallo\r\n6\r\n rust!\r\n0\r\n\r\n"
+                };
+                c.write_all(reply).unwrap();
+            }
+        });
+        let (code, body) = http.get(&format!("http://127.0.0.1:{port}/weiter"), 10_000_000_000).unwrap();
+        assert_eq!((code, body.as_slice()), (200, &b"hallo rust!"[..]));
+        let mut r = http.start(&HttpRequest { url: &format!("http://127.0.0.1:{port}/"), headers: &["X-A: 1"], ..Default::default() }).unwrap();
+        assert_eq!(r.read_to_end(10_000_000_000).unwrap(), b"hallo rust!");
+        assert_eq!(r.header("x-test").unwrap().as_deref(), Some("ja"));
+        assert_eq!(r.header("fehlt").unwrap(), None);
+        assert!(r.headers().unwrap().iter().any(|(n, v)| n == "x-test" && v == "ja"));
+        server.join().unwrap();
+        assert_eq!(http.start(&HttpRequest { url: "ftp://x/", ..Default::default() }).err().unwrap().code, Code::InvalidArgument);
+        println!("net.http: Weiterleitung, chunked, Kopfzeilen, falsche URL");
+    }
+    if let Some(procs) = ctx.processes() {
+        if procs.has_pty() && !cfg!(windows) {
+            let opts = SpawnOptions { flags: proc_flags::PTY | proc_flags::SEARCH_PATH, pty_cols: 100, pty_rows: 30, ..Default::default() };
+            let mut p = procs.spawn("sh", &["-c", "stty size"], &opts).unwrap();
+            let out = p.read_to_end(Stream::Stdout, 10_000_000_000).unwrap();
+            assert!(String::from_utf8_lossy(&out).contains("30 100"), "{:?}", String::from_utf8_lossy(&out));
+            let _ = p.resize(120, 40);
+            println!("proc.spawn: Pseudo-Terminal 100 × 30");
+        }
     }
     if let (Some(wr), Some(fs)) = (ctx.writer(), ctx.files()) {
         let path = std::env::temp_dir().join(format!("nhal-rust-{}.w", std::process::id()));

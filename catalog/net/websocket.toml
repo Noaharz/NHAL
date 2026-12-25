@@ -24,7 +24,7 @@ note = "eigener Client über TCP; wss:// über OpenSSL 3, zur Laufzeit geladen"
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht nicht blockierendes recv oder poll auf Sockets in Xernel"
+note = "poll und O_NONBLOCK für recv gibt es inzwischen in xlibc, aber connect und send warten noch; die gemeinsame Socket-Schicht von NHAL ist für Xernel noch nicht angepasst"
 
 [platforms.web]
 policy = "native"

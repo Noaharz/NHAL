@@ -13,7 +13,7 @@
 #include "nhal/features/net/socket_tcp.h"
 
 struct nhal_tcp_socket {
-    SOCKET fd;
+    SOCKET fd; /* muss das erste Element bleiben: net.poll liest es */
     bool server;
     bool connecting;
     nhal_status failed;

@@ -186,6 +186,15 @@ pub struct nhal_fs_file_v1 {
     pub remove: unsafe extern "C" fn(*const c_char) -> nhal_status,
     /* neu am Ende: nur, wenn struct_size es abdeckt */
     pub rename: unsafe extern "C" fn(*const c_char, *const c_char) -> nhal_status,
+    /* nhal_fs_file_has_ext */
+    pub sync_dir: unsafe extern "C" fn(*const c_char) -> nhal_status,
+    pub get_mode: unsafe extern "C" fn(*const c_char, *mut u32) -> nhal_status,
+    pub set_mode: unsafe extern "C" fn(*const c_char, u32) -> nhal_status,
+    pub make_link: unsafe extern "C" fn(*const c_char, *const c_char) -> nhal_status,
+    pub read_link: unsafe extern "C" fn(*const c_char, *mut c_char, usize, *mut usize) -> nhal_status,
+    pub is_link: unsafe extern "C" fn(*const c_char, *mut bool) -> nhal_status,
+    pub lock: unsafe extern "C" fn(*mut nhal_file, bool, bool) -> nhal_status,
+    pub unlock: unsafe extern "C" fn(*mut nhal_file) -> nhal_status,
 }
 
 /* compute.tensor_basic v1 */
@@ -532,6 +541,8 @@ pub struct nhal_proc_desc {
     pub flags: u32,
     pub stdout_file: *const c_char,
     pub stderr_file: *const c_char,
+    pub pty_cols: u16,
+    pub pty_rows: u16,
 }
 
 #[repr(C)]
@@ -559,6 +570,8 @@ pub struct nhal_proc_spawn_v1 {
     pub status: unsafe extern "C" fn(*mut nhal_proc, *mut nhal_proc_exit) -> nhal_status,
     pub terminate: unsafe extern "C" fn(*mut nhal_proc, bool) -> nhal_status,
     pub close: unsafe extern "C" fn(*mut nhal_proc),
+    /* nhal_proc_has_pty */
+    pub resize: unsafe extern "C" fn(*mut nhal_proc, u16, u16) -> nhal_status,
 }
 
 /* net.websocket v1 */
@@ -1822,3 +1835,125 @@ const _: () = assert!(std::mem::size_of::<nhal_gfx_tlas_desc>() == 8);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_instance>() == 64);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_tlas_build>() == 40);
 const _: () = assert!(std::mem::size_of::<nhal_gfx_raytracing_v1>() == 72);
+
+/* sys.random v1 */
+#[repr(C)]
+pub struct nhal_sys_random_v1 {
+    pub struct_size: u32,
+    pub fill: unsafe extern "C" fn(*mut c_void, usize) -> nhal_status,
+    pub below: unsafe extern "C" fn(u64, *mut u64) -> nhal_status,
+}
+
+/* time.calendar v1 */
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct nhal_datetime {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub weekday: u8,
+    pub yearday: u16,
+    pub nanosecond: u32,
+    pub utc_offset_s: i32,
+}
+
+#[repr(C)]
+pub struct nhal_time_calendar_v1 {
+    pub struct_size: u32,
+    pub now: unsafe extern "C" fn(*mut i64) -> nhal_status,
+    pub to_utc: unsafe extern "C" fn(i64, *mut nhal_datetime) -> nhal_status,
+    pub to_local: unsafe extern "C" fn(i64, *mut nhal_datetime) -> nhal_status,
+    pub from_fields: unsafe extern "C" fn(*const nhal_datetime, *mut i64) -> nhal_status,
+}
+
+/* sys.stop_request v1 */
+pub const NHAL_STOP_TERMINATE: u32 = 1 << 0;
+pub const NHAL_STOP_INTERRUPT: u32 = 1 << 1;
+pub const NHAL_STOP_HANGUP: u32 = 1 << 2;
+pub const NHAL_STOP_CLOSE: u32 = 1 << 3;
+pub const NHAL_STOP_LOGOFF: u32 = 1 << 4;
+pub const NHAL_STOP_SHUTDOWN: u32 = 1 << 5;
+
+#[repr(C)]
+pub struct nhal_sys_stop_request_v1 {
+    pub struct_size: u32,
+    pub supported: unsafe extern "C" fn() -> u32,
+    pub enable: unsafe extern "C" fn(u32) -> nhal_status,
+    pub disable: unsafe extern "C" fn(u32) -> nhal_status,
+    pub take: unsafe extern "C" fn(*mut u32) -> nhal_status,
+    pub wait: unsafe extern "C" fn(u64, *mut u32) -> nhal_status,
+}
+
+/* sys.library v1 */
+pub enum nhal_library {}
+
+#[repr(C)]
+pub struct nhal_sys_library_v1 {
+    pub struct_size: u32,
+    pub open: unsafe extern "C" fn(*const c_char, *mut *mut nhal_library) -> nhal_status,
+    pub symbol: unsafe extern "C" fn(*mut nhal_library, *const c_char, *mut *mut c_void) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_library),
+    pub file_name: unsafe extern "C" fn(*const c_char, *mut c_char, usize, *mut usize) -> nhal_status,
+}
+
+/* net.poll v1 */
+pub enum nhal_net_poller {}
+pub const NHAL_POLL_READABLE: u32 = 1 << 0;
+pub const NHAL_POLL_WRITABLE: u32 = 1 << 1;
+pub const NHAL_POLL_ERROR: u32 = 1 << 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct nhal_net_poll_event {
+    pub user: *mut c_void,
+    pub events: u32,
+}
+
+#[repr(C)]
+pub struct nhal_net_poll_v1 {
+    pub struct_size: u32,
+    pub create: unsafe extern "C" fn(*mut *mut nhal_net_poller) -> nhal_status,
+    pub destroy: unsafe extern "C" fn(*mut nhal_net_poller),
+    pub add_tcp: unsafe extern "C" fn(*mut nhal_net_poller, *mut nhal_tcp_socket, u32, *mut c_void) -> nhal_status,
+    pub add_udp: unsafe extern "C" fn(*mut nhal_net_poller, *mut nhal_udp_socket, u32, *mut c_void) -> nhal_status,
+    pub modify: unsafe extern "C" fn(*mut nhal_net_poller, *const c_void, u32, *mut c_void) -> nhal_status,
+    pub remove: unsafe extern "C" fn(*mut nhal_net_poller, *const c_void) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_net_poller, *mut nhal_net_poll_event, usize, u64, *mut usize) -> nhal_status,
+    pub wake: unsafe extern "C" fn(*mut nhal_net_poller) -> nhal_status,
+}
+
+/* net.http v1 */
+pub enum nhal_http_request {}
+pub const NHAL_HTTP_FOLLOW_REDIRECTS: u32 = 1 << 0;
+pub const NHAL_HTTP_HEADERS: u32 = 1 << 0;
+pub const NHAL_HTTP_BODY: u32 = 1 << 1;
+
+#[repr(C)]
+pub struct nhal_http_desc {
+    pub struct_size: u32,
+    pub method: *const c_char,
+    pub url: *const c_char,
+    pub headers: *const *const c_char,
+    pub body: *const c_void,
+    pub body_size: usize,
+    pub flags: u32,
+    pub ca_file: *const c_char,
+    pub timeout_ns: u64,
+}
+
+pub type nhal_http_header_fn = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> bool;
+
+#[repr(C)]
+pub struct nhal_net_http_v1 {
+    pub struct_size: u32,
+    pub start: unsafe extern "C" fn(*const nhal_http_desc, *mut *mut nhal_http_request) -> nhal_status,
+    pub status: unsafe extern "C" fn(*mut nhal_http_request, *mut u32) -> nhal_status,
+    pub header: unsafe extern "C" fn(*mut nhal_http_request, *const c_char, *mut c_char, usize, *mut usize) -> nhal_status,
+    pub headers: unsafe extern "C" fn(*mut nhal_http_request, nhal_http_header_fn, *mut c_void) -> nhal_status,
+    pub read: unsafe extern "C" fn(*mut nhal_http_request, *mut c_void, usize, *mut usize) -> nhal_status,
+    pub wait: unsafe extern "C" fn(*mut nhal_http_request, u32, u64, *mut u32) -> nhal_status,
+    pub close: unsafe extern "C" fn(*mut nhal_http_request),
+}

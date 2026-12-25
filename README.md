@@ -12,11 +12,11 @@ Auswahl auf die jeweilige Plattform.
 - Ein **Cloud-Dienst** nimmt Netzwerk, Storage und Compute und lässt
   Gamepad-Haptik und Fenster weg.
 
-> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 36 Features:
-> System (`time.monotonic`, `mem.pool`, `mem.frame`, `fs.file`,
+> Status: **Phase 2 und 3 für macOS, Linux, Windows und Web** – Kern, Katalog, Werkzeug und 45 Features:
+> System (`time.monotonic`, `time.calendar`, `mem.pool`, `mem.frame`, `fs.file`,
 > `fs.async_read`, `fs.async_write`, `fs.nworld`, `thread.scheduler`, `thread.basic`,
-> `net.socket_udp`, `net.socket_tcp`, `net.resolve`, `net.websocket`, `net.tls`, `ipc.local_socket`, `proc.spawn`, `sys.shell`, `sys.info`,
-> `sys.process`, `sys.crash_report`), Fenster und Eingabe (`window.basic`, `input.state`,
+> `net.socket_udp`, `net.socket_tcp`, `net.resolve`, `net.poll`, `net.websocket`, `net.tls`, `net.http`, `ipc.local_socket`, `proc.spawn`, `sys.shell`, `sys.info`,
+> `sys.process`, `sys.crash_report`, `sys.random`, `sys.stop_request`, `sys.library`), Fenster und Eingabe (`window.basic`, `input.state`,
 > `input.actions`, `input.gamepad`), Grafik (`gfx.device` v2 mit Metal, Vulkan,
 > D3D12 und WebGPU – Gruppen, Push-Konstanten, Frames in Flight, MRT, MSAA,
 > Indirect, Abfragen, Mip-Stufen, Array- und Cube-Texturen, Views, Stencil,

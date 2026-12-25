@@ -14,4 +14,5 @@ optional = ["sys.info", "sys.process", "fs.file", "fs.async_read", "fs.nworld", 
             "input.gamepad", "input.actions",
             "audio.mixer", "audio.output", "audio.input",
             "gfx.device", "compute.tensor_gpu", "gfx2d.batch", "ui.basic", "gfx.allocator", "gfx.mesh_shader", "gfx.raytracing",
-            "gfx.buffer_address", "gfx.atomics64"]
+            "gfx.buffer_address", "gfx.atomics64",
+            "sys.random", "time.calendar", "sys.stop_request", "sys.library", "net.poll", "net.http"]

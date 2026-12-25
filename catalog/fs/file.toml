@@ -1,31 +1,33 @@
 id = "fs.file"
 version = 1
 status = "experimental"
-summary = "Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten, atomar umbenennen)"
+summary = "Dateien und Ordner, synchron (öffnen, lesen, schreiben, suchen, auflisten, atomar umbenennen, Ordner festschreiben, Rechte, symbolische Links, Sperren)"
 requires = []
 
 [platforms.macos]
 policy = "native"
 sources = ["backends/posix/fs/file.c"]
+note = "Sperren beratend über flock"
 
 [platforms.windows]
 policy = "native"
 sources = ["backends/windows/fs/file.c"]
-note = "Win32 mit UTF-16-Pfaden"
+note = "Win32 mit UTF-16-Pfaden; Sperren verbindlich (LockFileEx); Rechte nur als Schreibschutz; symbolische Links brauchen Entwicklermodus oder Admin"
 
 [platforms.linux]
 policy = "native"
 sources = ["backends/posix/fs/file.c"]
+note = "Sperren beratend über flock"
 
 [platforms.xernel]
 policy = "native"
 sources = ["backends/posix/fs/file.c"]
-note = "POSIX-Dateien aus xlibc (ab Xernel 0.33.0): flüchtige Ramdisk, Dateien höchstens 1 MiB, höchstens 32 offene Dateien, kein rename"
+note = "POSIX-Dateien aus xlibc (ab Xernel 0.33.0): /data dauerhaft auf Platte (ab 0.41, jede Änderung sofort festgeschrieben), sonst flüchtige Ramdisk; Dateien höchstens 1 MiB, höchstens 32 offene Dateien; rename, Rechte, Links und Sperren UNSUPPORTED"
 
 [platforms.web]
 policy = "native"
 sources = ["backends/posix/fs/file.c"]
-note = "virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners"
+note = "virtuelles Dateisystem von Emscripten im Speicher, nicht die Platte des Rechners; Sperren UNSUPPORTED"
 
 [platforms.console]
 policy = "external"

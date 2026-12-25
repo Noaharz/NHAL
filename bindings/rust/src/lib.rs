@@ -425,6 +425,77 @@ impl<'a> Files<'a> {
         let t = c_path(to)?;
         check(unsafe { (self.table.rename)(f.as_ptr(), t.as_ptr()) })
     }
+
+    /// Hat das Backend sync_dir, Rechte, Links und Sperren? Sonst melden diese `Code::Unsupported`.
+    pub fn has_ext(&self) -> bool {
+        fs_has_ext(self.table)
+    }
+
+    /// Ordner selbst festschreiben (nach `rename`, damit der neue Name einen Stromausfall übersteht).
+    pub fn sync_dir(&self, path: &str) -> Result<(), Error> {
+        ext(self.table, "sync_dir")?;
+        let p = c_path(path)?;
+        check(unsafe { (self.table.sync_dir)(p.as_ptr()) })
+    }
+
+    /// Zugriffsrechte als Unix-Bits (0o777); Windows kennt nur den Schreibschutz.
+    pub fn mode(&self, path: &str) -> Result<u32, Error> {
+        ext(self.table, "get_mode")?;
+        let p = c_path(path)?;
+        let mut m = 0u32;
+        check(unsafe { (self.table.get_mode)(p.as_ptr(), &mut m) })?;
+        Ok(m)
+    }
+
+    pub fn set_mode(&self, path: &str, mode: u32) -> Result<(), Error> {
+        ext(self.table, "set_mode")?;
+        let p = c_path(path)?;
+        check(unsafe { (self.table.set_mode)(p.as_ptr(), mode) })
+    }
+
+    /// Symbolischen Link `link_path` anlegen, der auf `target` zeigt.
+    pub fn make_link(&self, target: &str, link_path: &str) -> Result<(), Error> {
+        ext(self.table, "make_link")?;
+        let t = c_path(target)?;
+        let l = c_path(link_path)?;
+        check(unsafe { (self.table.make_link)(t.as_ptr(), l.as_ptr()) })
+    }
+
+    /// Ziel eines symbolischen Links, wie es angelegt wurde.
+    pub fn read_link(&self, link_path: &str) -> Result<String, Error> {
+        ext(self.table, "read_link")?;
+        let l = c_path(link_path)?;
+        let mut len = 0usize;
+        let mut buf = vec![0u8; 256];
+        loop {
+            let st = unsafe { (self.table.read_link)(l.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut len) };
+            if st.code == sys::NHAL_ERR_INVALID_ARGUMENT && len + 1 > buf.len() {
+                buf.resize(len + 1, 0);
+                continue;
+            }
+            check(st)?;
+            buf.truncate(len);
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+    }
+
+    /// Ist der Pfad selbst ein symbolischer Link?
+    pub fn is_link(&self, path: &str) -> Result<bool, Error> {
+        ext(self.table, "is_link")?;
+        let p = c_path(path)?;
+        let mut v = false;
+        check(unsafe { (self.table.is_link)(p.as_ptr(), &mut v) })?;
+        Ok(v)
+    }
+}
+
+fn fs_has_ext(t: &sys::nhal_fs_file_v1) -> bool {
+    let end = std::mem::offset_of!(sys::nhal_fs_file_v1, unlock) + std::mem::size_of::<usize>();
+    t.struct_size as usize >= end
+}
+
+fn ext(t: &sys::nhal_fs_file_v1, what: &str) -> Result<(), Error> {
+    if fs_has_ext(t) { Ok(()) } else { Err(missing(FsFile::NAME, what)) }
 }
 
 /// Offene Datei; `Drop` schließt sie.
@@ -460,6 +531,15 @@ impl File<'_> {
     }
     pub fn sync(&mut self) -> Result<(), Error> {
         check(unsafe { (self.table.sync)(self.raw) })
+    }
+    /// Ganze Datei sperren: `exclusive` = allein, sonst geteilt; ohne `wait` sofort `Code::Busy`, wenn belegt.
+    pub fn lock(&mut self, exclusive: bool, wait: bool) -> Result<(), Error> {
+        ext(self.table, "lock")?;
+        check(unsafe { (self.table.lock)(self.raw, exclusive, wait) })
+    }
+    pub fn unlock(&mut self) -> Result<(), Error> {
+        ext(self.table, "unlock")?;
+        check(unsafe { (self.table.unlock)(self.raw) })
     }
 }
 
@@ -1701,6 +1781,8 @@ pub mod proc_flags {
     pub const SEARCH_PATH: u32 = 1 << 4;
     /// Läuft nach `drop` und dem Ende der App weiter.
     pub const KEEP_RUNNING: u32 = 1 << 5;
+    /// In einem Pseudo-Terminal (`Processes::has_pty`); Ein- und Ausgabe über `write`/`read(Stream::Stdout)`.
+    pub const PTY: u32 = 1 << 6;
 }
 
 /// Was `Processes::spawn` außer Programm und Argumenten braucht.
@@ -1715,6 +1797,9 @@ pub struct SpawnOptions<'s> {
     /// Ausgabe an diese Datei anhängen.
     pub stdout_file: Option<&'s str>,
     pub stderr_file: Option<&'s str>,
+    /// Mit `proc_flags::PTY`: Breite und Höhe in Zeichen, 0 = 80 × 24.
+    pub pty_cols: u16,
+    pub pty_rows: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1748,6 +1833,12 @@ fn c_list(items: &[&str]) -> Result<(Vec<std::ffi::CString>, Vec<*const c_char>)
 }
 
 impl<'a> Processes<'a> {
+    /// Kann das Backend Pseudo-Terminals (`proc_flags::PTY`, `Process::resize`)?
+    pub fn has_pty(&self) -> bool {
+        let end = std::mem::offset_of!(sys::nhal_proc_spawn_v1, resize) + std::mem::size_of::<usize>();
+        self.table.struct_size as usize >= end
+    }
+
     /// Startet `program` mit `args` (ohne Shell). `Code::NotFound` = Programm oder Arbeitsordner fehlt.
     pub fn spawn(&self, program: &str, args: &[&str], options: &SpawnOptions<'_>) -> Result<Process<'a>, Error> {
         let prog = c_path(program)?;
@@ -1766,6 +1857,8 @@ impl<'a> Processes<'a> {
             flags: options.flags,
             stdout_file: opt(&out_file),
             stderr_file: opt(&err_file),
+            pty_cols: options.pty_cols,
+            pty_rows: options.pty_rows,
         };
         let mut raw = std::ptr::null_mut();
         check(unsafe { (self.table.spawn)(&desc, &mut raw) })?;
@@ -1820,6 +1913,14 @@ impl Process<'_> {
             Err(err) if err.code == Code::Busy => Ok(None),
             Err(err) => Err(err),
         }
+    }
+    /// Größe des Pseudo-Terminals ändern (nur mit `proc_flags::PTY`).
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<(), Error> {
+        let end = std::mem::offset_of!(sys::nhal_proc_spawn_v1, resize) + std::mem::size_of::<usize>();
+        if (self.table.struct_size as usize) < end {
+            return Err(missing(ProcSpawn::NAME, "resize"));
+        }
+        check(unsafe { (self.table.resize)(self.raw, cols, rows) })
     }
     /// Ganze Gruppe beenden; `force` = hart. Windows ohne Fenster: höflich gibt `Code::Unsupported`.
     pub fn terminate(&mut self, force: bool) -> Result<(), Error> {
@@ -6581,5 +6682,468 @@ impl<'a> Gpu<'a> {
     /// gfx.raytracing, falls aktiv (die GPU muss Raytracing können).
     pub fn raytracing(&self, ctx: &'a Context) -> Option<GpuRaytracing<'a>> {
         ctx.table::<Raytracing>().map(|table| GpuRaytracing { shared: self.shared.clone(), table })
+    }
+}
+
+/* ── sys.random ─────────────────────────────────────────────────────────── */
+
+pub struct SysRandom;
+impl Feature for SysRandom {
+    const NAME: &'static str = "sys.random";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_random_v1;
+}
+
+/// Sichere Zufallszahlen aus der Quelle des Systems (sys.random).
+#[derive(Clone, Copy)]
+pub struct Random<'a> {
+    table: &'a sys::nhal_sys_random_v1,
+}
+
+impl Random<'_> {
+    pub fn fill(&self, buffer: &mut [u8]) -> Result<(), Error> {
+        check(unsafe { (self.table.fill)(buffer.as_mut_ptr().cast(), buffer.len()) })
+    }
+    /// Gleichverteilt in 0 … bound − 1 (bound > 0).
+    pub fn below(&self, bound: u64) -> Result<u64, Error> {
+        let mut v = 0u64;
+        check(unsafe { (self.table.below)(bound, &mut v) })?;
+        Ok(v)
+    }
+}
+
+/* ── time.calendar ──────────────────────────────────────────────────────── */
+
+pub struct TimeCalendar;
+impl Feature for TimeCalendar {
+    const NAME: &'static str = "time.calendar";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_time_calendar_v1;
+}
+
+/// Datum und Uhrzeit mit Wochentag (1 = Montag), Tag im Jahr und Abstand zu UTC.
+pub type DateTime = sys::nhal_datetime;
+
+/// Kalenderzeit (time.calendar): Unix-Zeit in Nanosekunden und zurück.
+#[derive(Clone, Copy)]
+pub struct Calendar<'a> {
+    table: &'a sys::nhal_time_calendar_v1,
+}
+
+impl Calendar<'_> {
+    /// Jetzt als Nanosekunden seit 1970-01-01 UTC (Systemuhr, kann springen).
+    pub fn now(&self) -> Result<i64, Error> {
+        let mut v = 0i64;
+        check(unsafe { (self.table.now)(&mut v) })?;
+        Ok(v)
+    }
+    pub fn to_utc(&self, unix_ns: i64) -> Result<DateTime, Error> {
+        let mut d = DateTime::default();
+        check(unsafe { (self.table.to_utc)(unix_ns, &mut d) })?;
+        Ok(d)
+    }
+    pub fn to_local(&self, unix_ns: i64) -> Result<DateTime, Error> {
+        let mut d = DateTime::default();
+        check(unsafe { (self.table.to_local)(unix_ns, &mut d) })?;
+        Ok(d)
+    }
+    /// Aus Jahr, Monat, Tag, Uhrzeit, Nanosekunde und `utc_offset_s`; Wochentag und Tag im Jahr zählen nicht.
+    pub fn from_fields(&self, fields: &DateTime) -> Result<i64, Error> {
+        let mut v = 0i64;
+        check(unsafe { (self.table.from_fields)(fields, &mut v) })?;
+        Ok(v)
+    }
+}
+
+/* ── sys.stop_request ───────────────────────────────────────────────────── */
+
+pub struct SysStopRequest;
+impl Feature for SysStopRequest {
+    const NAME: &'static str = "sys.stop_request";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_stop_request_v1;
+}
+
+/// Gründe für `StopRequests` (Bits wie NHAL_STOP_*).
+pub mod stop_reasons {
+    pub const TERMINATE: u32 = 1 << 0;
+    pub const INTERRUPT: u32 = 1 << 1;
+    pub const HANGUP: u32 = 1 << 2;
+    pub const CLOSE: u32 = 1 << 3;
+    pub const LOGOFF: u32 = 1 << 4;
+    pub const SHUTDOWN: u32 = 1 << 5;
+}
+
+/// Bitten ums Beenden abfangen (sys.stop_request).
+#[derive(Clone, Copy)]
+pub struct StopRequests<'a> {
+    table: &'a sys::nhal_sys_stop_request_v1,
+}
+
+impl StopRequests<'_> {
+    /// Gründe, die diese Plattform melden kann (`stop_reasons::*`).
+    pub fn supported(&self) -> u32 {
+        unsafe { (self.table.supported)() }
+    }
+    pub fn enable(&self, reasons: u32) -> Result<(), Error> {
+        check(unsafe { (self.table.enable)(reasons) })
+    }
+    pub fn disable(&self, reasons: u32) -> Result<(), Error> {
+        check(unsafe { (self.table.disable)(reasons) })
+    }
+    /// Angekommene Gründe abholen; 0 = keine.
+    pub fn take(&self) -> Result<u32, Error> {
+        let mut r = 0u32;
+        check(unsafe { (self.table.take)(&mut r) })?;
+        Ok(r)
+    }
+    /// Warten; `None` = Zeit um.
+    pub fn wait(&self, timeout_ns: u64) -> Result<Option<u32>, Error> {
+        let mut r = 0u32;
+        match check(unsafe { (self.table.wait)(timeout_ns, &mut r) }) {
+            Ok(()) => Ok(Some(r)),
+            Err(e) if e.code == Code::Busy => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/* ── sys.library ────────────────────────────────────────────────────────── */
+
+pub struct SysLibrary;
+impl Feature for SysLibrary {
+    const NAME: &'static str = "sys.library";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_sys_library_v1;
+}
+
+/// Bibliotheken zur Laufzeit laden (sys.library).
+#[derive(Clone, Copy)]
+pub struct Libraries<'a> {
+    table: &'a sys::nhal_sys_library_v1,
+}
+
+impl<'a> Libraries<'a> {
+    pub fn open(&self, path: &str) -> Result<Library<'a>, Error> {
+        let p = c_path(path)?;
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.open)(p.as_ptr(), &mut raw) })?;
+        Ok(Library { table: self.table, raw })
+    }
+    /// Dateiname der Plattform zu einem Grundnamen ("plugin" → "libplugin.dylib", "plugin.dll", …).
+    pub fn file_name(&self, base: &str) -> Result<String, Error> {
+        let b = c_path(base)?;
+        let mut buf = vec![0u8; 256];
+        let mut len = 0usize;
+        let st = unsafe { (self.table.file_name)(b.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut len) };
+        if st.code == sys::NHAL_ERR_INVALID_ARGUMENT && len + 1 > buf.len() {
+            buf.resize(len + 1, 0);
+            check(unsafe { (self.table.file_name)(b.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut len) })?;
+        } else {
+            check(st)?;
+        }
+        buf.truncate(len);
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+}
+
+/// Geladene Bibliothek; `Drop` entlädt sie (Zeiger aus `symbol` werden dann ungültig).
+pub struct Library<'a> {
+    table: &'a sys::nhal_sys_library_v1,
+    raw: *mut sys::nhal_library,
+}
+
+impl Library<'_> {
+    /// Adresse eines exportierten Symbols. Der Aufrufer wandelt sie selbst in den richtigen Typ.
+    pub fn symbol(&self, name: &str) -> Result<*mut std::os::raw::c_void, Error> {
+        let n = c_path(name)?;
+        let mut p = std::ptr::null_mut();
+        check(unsafe { (self.table.symbol)(self.raw, n.as_ptr(), &mut p) })?;
+        Ok(p)
+    }
+}
+
+impl Drop for Library<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+/* ── net.poll ───────────────────────────────────────────────────────────── */
+
+pub struct NetPoll;
+impl Feature for NetPoll {
+    const NAME: &'static str = "net.poll";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_poll_v1;
+}
+
+/// Ereignis aus `Poller::wait`: der Schlüssel aus `add_*` und was bereit ist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PollEvent {
+    pub key: usize,
+    pub readable: bool,
+    pub writable: bool,
+    pub error: bool,
+}
+
+/// Auf viele Sockets zugleich warten (net.poll).
+#[derive(Clone, Copy)]
+pub struct Polls<'a> {
+    table: &'a sys::nhal_net_poll_v1,
+}
+
+impl<'a> Polls<'a> {
+    pub fn create(&self) -> Result<Poller<'a>, Error> {
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.create)(&mut raw) })?;
+        Ok(Poller { table: self.table, raw })
+    }
+}
+
+fn poll_bits(readable: bool, writable: bool) -> u32 {
+    (if readable { sys::NHAL_POLL_READABLE } else { 0 }) | (if writable { sys::NHAL_POLL_WRITABLE } else { 0 })
+}
+
+/// Menge beobachteter Sockets; `Drop` gibt sie frei (die Sockets bleiben offen).
+pub struct Poller<'a> {
+    table: &'a sys::nhal_net_poll_v1,
+    raw: *mut sys::nhal_net_poller,
+}
+
+/// Weckt ein `Poller::wait` aus einem anderen Thread.
+#[derive(Clone, Copy)]
+pub struct PollWaker<'p> {
+    table: &'p sys::nhal_net_poll_v1,
+    raw: *mut sys::nhal_net_poller,
+}
+unsafe impl Send for PollWaker<'_> {}
+unsafe impl Sync for PollWaker<'_> {}
+
+impl PollWaker<'_> {
+    pub fn wake(&self) -> Result<(), Error> {
+        check(unsafe { (self.table.wake)(self.raw) })
+    }
+}
+
+impl Poller<'_> {
+    /// Socket beobachten.
+    ///
+    /// # Safety
+    /// Der Socket muss mit `remove` entfernt werden (oder der Poller weg sein), bevor er geschlossen wird.
+    pub unsafe fn add_tcp(&mut self, socket: &TcpSocket<'_>, readable: bool, writable: bool, key: usize) -> Result<(), Error> {
+        check(unsafe { (self.table.add_tcp)(self.raw, socket.raw, poll_bits(readable, writable), key as *mut _) })
+    }
+    /// # Safety
+    /// Wie `add_tcp`.
+    pub unsafe fn add_udp(&mut self, socket: &UdpSocket<'_>, readable: bool, writable: bool, key: usize) -> Result<(), Error> {
+        check(unsafe { (self.table.add_udp)(self.raw, socket.raw, poll_bits(readable, writable), key as *mut _) })
+    }
+    pub fn modify_tcp(&mut self, socket: &TcpSocket<'_>, readable: bool, writable: bool, key: usize) -> Result<(), Error> {
+        check(unsafe { (self.table.modify)(self.raw, socket.raw as *const _, poll_bits(readable, writable), key as *mut _) })
+    }
+    pub fn remove_tcp(&mut self, socket: &TcpSocket<'_>) -> Result<(), Error> {
+        check(unsafe { (self.table.remove)(self.raw, socket.raw as *const _) })
+    }
+    pub fn remove_udp(&mut self, socket: &UdpSocket<'_>) -> Result<(), Error> {
+        check(unsafe { (self.table.remove)(self.raw, socket.raw as *const _) })
+    }
+    /// Wartet bis zu `timeout_ns`; leer = geweckt; `Code::Busy` = Zeit um.
+    pub fn wait(&self, capacity: usize, timeout_ns: u64) -> Result<Vec<PollEvent>, Error> {
+        let mut ev = vec![sys::nhal_net_poll_event { user: std::ptr::null_mut(), events: 0 }; capacity.max(1)];
+        let mut n = 0usize;
+        check(unsafe { (self.table.wait)(self.raw, ev.as_mut_ptr(), ev.len(), timeout_ns, &mut n) })?;
+        Ok(ev[..n]
+            .iter()
+            .map(|e| PollEvent {
+                key: e.user as usize,
+                readable: e.events & sys::NHAL_POLL_READABLE != 0,
+                writable: e.events & sys::NHAL_POLL_WRITABLE != 0,
+                error: e.events & sys::NHAL_POLL_ERROR != 0,
+            })
+            .collect())
+    }
+    pub fn waker(&self) -> PollWaker<'_> {
+        PollWaker { table: self.table, raw: self.raw }
+    }
+}
+
+impl Drop for Poller<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.destroy)(self.raw) };
+    }
+}
+
+/* ── net.http ───────────────────────────────────────────────────────────── */
+
+pub struct NetHttp;
+impl Feature for NetHttp {
+    const NAME: &'static str = "net.http";
+    const VERSION: u32 = 1;
+    type Table = sys::nhal_net_http_v1;
+}
+
+/// Anfrage für `Http::start`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HttpRequest<'s> {
+    /// `None` = "GET"
+    pub method: Option<&'s str>,
+    pub url: &'s str,
+    /// "Name: Wert"
+    pub headers: &'s [&'s str],
+    pub body: &'s [u8],
+    pub follow_redirects: bool,
+    /// PEM mit vertrauenswürdigen Zertifikaten; `None` = die des Systems.
+    pub ca_file: Option<&'s str>,
+    /// ganze Anfrage; 0 = 30 s
+    pub timeout_ns: u64,
+}
+
+/// HTTP/1.1-Client (net.http).
+#[derive(Clone, Copy)]
+pub struct Http<'a> {
+    table: &'a sys::nhal_net_http_v1,
+}
+
+impl<'a> Http<'a> {
+    /// Schickt die Anfrage los und kehrt sofort zurück.
+    pub fn start(&self, req: &HttpRequest<'_>) -> Result<HttpResponse<'a>, Error> {
+        let url = c_path(req.url)?;
+        let method = req.method.map(c_path).transpose()?;
+        let ca = req.ca_file.map(c_path).transpose()?;
+        let (_h, h_ptrs) = c_list(req.headers)?;
+        let desc = sys::nhal_http_desc {
+            struct_size: std::mem::size_of::<sys::nhal_http_desc>() as u32,
+            method: method.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            url: url.as_ptr(),
+            headers: h_ptrs.as_ptr(),
+            body: if req.body.is_empty() { std::ptr::null() } else { req.body.as_ptr().cast() },
+            body_size: req.body.len(),
+            flags: if req.follow_redirects { sys::NHAL_HTTP_FOLLOW_REDIRECTS } else { 0 },
+            ca_file: ca.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            timeout_ns: req.timeout_ns,
+        };
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { (self.table.start)(&desc, &mut raw) })?;
+        Ok(HttpResponse { table: self.table, raw })
+    }
+    /// Einfaches GET bis zum Ende: Statuscode und Inhalt (blockiert, höchstens `timeout_ns`).
+    pub fn get(&self, url: &str, timeout_ns: u64) -> Result<(u32, Vec<u8>), Error> {
+        let mut r = self.start(&HttpRequest { url, follow_redirects: true, timeout_ns, ..Default::default() })?;
+        let body = r.read_to_end(timeout_ns.max(1))?;
+        Ok((r.status()?.unwrap_or(0), body))
+    }
+}
+
+/// Laufende Anfrage; `Drop` bricht ab bzw. gibt frei.
+pub struct HttpResponse<'a> {
+    table: &'a sys::nhal_net_http_v1,
+    raw: *mut sys::nhal_http_request,
+}
+
+impl HttpResponse<'_> {
+    /// Statuscode; `None` = Kopf noch nicht da.
+    pub fn status(&mut self) -> Result<Option<u32>, Error> {
+        let mut c = 0u32;
+        match check(unsafe { (self.table.status)(self.raw, &mut c) }) {
+            Ok(()) => Ok(Some(c)),
+            Err(e) if e.code == Code::Busy => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    /// Kopfzeile (Groß-/Kleinschreibung egal, mehrfache mit ", "); `Ok(None)` = fehlt.
+    pub fn header(&mut self, name: &str) -> Result<Option<String>, Error> {
+        let n = c_path(name)?;
+        let mut buf = vec![0u8; 256];
+        let mut len = 0usize;
+        loop {
+            let st = unsafe { (self.table.header)(self.raw, n.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), &mut len) };
+            if st.code == sys::NHAL_ERR_INVALID_ARGUMENT && len + 1 > buf.len() {
+                buf.resize(len + 1, 0);
+                continue;
+            }
+            if st.code == sys::NHAL_ERR_NOT_FOUND {
+                return Ok(None);
+            }
+            check(st)?;
+            buf.truncate(len);
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+    }
+    /// Alle Kopfzeilen (Namen klein geschrieben).
+    pub fn headers(&mut self) -> Result<Vec<(String, String)>, Error> {
+        unsafe extern "C" fn collect(user: *mut std::os::raw::c_void, n: *const c_char, v: *const c_char) -> bool {
+            let out = unsafe { &mut *(user as *mut Vec<(String, String)>) };
+            out.push((text(n), text(v)));
+            true
+        }
+        let mut out: Vec<(String, String)> = Vec::new();
+        check(unsafe { (self.table.headers)(self.raw, collect, &mut out as *mut _ as *mut _) })?;
+        Ok(out)
+    }
+    /// Nicht blockierend; 0 = Inhalt vollständig gelesen, `Code::Busy` = gerade nichts.
+    pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        check(unsafe { (self.table.read)(self.raw, buffer.as_mut_ptr().cast(), buffer.len(), &mut n) })?;
+        Ok(n)
+    }
+    /// Wartet auf Kopf und/oder Inhalt; liefert (Kopf da, Inhalt lesbar); `Code::Busy` = Zeit um.
+    pub fn wait(&mut self, headers: bool, body: bool, timeout_ns: u64) -> Result<(bool, bool), Error> {
+        let ev = (if headers { sys::NHAL_HTTP_HEADERS } else { 0 }) | (if body { sys::NHAL_HTTP_BODY } else { 0 });
+        let mut r = 0u32;
+        check(unsafe { (self.table.wait)(self.raw, ev, timeout_ns, &mut r) })?;
+        Ok((r & sys::NHAL_HTTP_HEADERS != 0, r & sys::NHAL_HTTP_BODY != 0))
+    }
+    /// Liest den Inhalt bis zum Ende (blockiert dafür, höchstens `timeout_ns`).
+    pub fn read_to_end(&mut self, timeout_ns: u64) -> Result<Vec<u8>, Error> {
+        let (mut out, mut buf) = (Vec::new(), vec![0u8; 65536]);
+        let start = std::time::Instant::now();
+        loop {
+            match self.read(&mut buf) {
+                Ok(0) => return Ok(out),
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.code == Code::Busy => {
+                    let spent = start.elapsed().as_nanos() as u64;
+                    if spent >= timeout_ns {
+                        return Err(e);
+                    }
+                    let _ = self.wait(false, true, (timeout_ns - spent).min(100_000_000));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for HttpResponse<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.table.close)(self.raw) };
+    }
+}
+
+impl Context {
+    /// Sichere Zufallszahlen aus sys.random, falls aktiv.
+    pub fn random(&self) -> Option<Random<'_>> {
+        self.table::<SysRandom>().map(|t| Random { table: t })
+    }
+    /// Kalenderzeit aus time.calendar, falls aktiv.
+    pub fn calendar(&self) -> Option<Calendar<'_>> {
+        self.table::<TimeCalendar>().map(|t| Calendar { table: t })
+    }
+    /// Bitten ums Beenden aus sys.stop_request, falls aktiv.
+    pub fn stop_requests(&self) -> Option<StopRequests<'_>> {
+        self.table::<SysStopRequest>().map(|t| StopRequests { table: t })
+    }
+    /// Bibliotheken laden aus sys.library, falls aktiv.
+    pub fn libraries(&self) -> Option<Libraries<'_>> {
+        self.table::<SysLibrary>().map(|t| Libraries { table: t })
+    }
+    /// Warten auf viele Sockets aus net.poll, falls aktiv.
+    pub fn polls(&self) -> Option<Polls<'_>> {
+        self.table::<NetPoll>().map(|t| Polls { table: t })
+    }
+    /// HTTP-Client aus net.http, falls aktiv.
+    pub fn http(&self) -> Option<Http<'_>> {
+        self.table::<NetHttp>().map(|t| Http { table: t })
     }
 }

@@ -24,7 +24,7 @@ note = "Vulkan 1.3 mit VK_KHR_push_descriptor; Shader in GLSL (glslang zur Laufz
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht einen GPU-Treiber in Xernel"
+note = "der Treiber gpu von Xernel ist virtio-gpu 2D (Bildspeicher und Flush, keine Shader, kein 3D); gfx.device braucht eine 3D-fähige GPU-Schnittstelle"
 
 [platforms.web]
 policy = "native"

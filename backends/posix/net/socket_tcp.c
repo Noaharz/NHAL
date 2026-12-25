@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 struct nhal_tcp_socket {
-    int fd;
+    int fd; /* muss das erste Element bleiben: net.poll liest es */
     bool server;
     bool connecting; /* Aufbau läuft noch */
     nhal_status failed; /* Aufbau gescheitert (code != OK) */

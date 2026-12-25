@@ -22,7 +22,7 @@ note = "QueryPerformanceCounter; Verhalten im Ruhezustand noch nicht verifiziert
 [platforms.xernel]
 policy = "native"
 sources = ["backends/posix/time/monotonic.c"]
-note = "clock_gettime(CLOCK_MONOTONIC) aus xlibc (SYS_CLOCK_NS, gegen den PIT kalibriert, ab Xernel 0.31.0); Xernel kennt keinen Ruhezustand, die Uhr läuft durch; nur x86_64"
+note = "clock_gettime(CLOCK_MONOTONIC) aus xlibc (SYS_CLOCK_NS, ab Xernel 0.31.0); Xernel kennt keinen Ruhezustand, die Uhr läuft durch; x86_64 und AArch64"
 
 [platforms.web]
 policy = "native"

@@ -1,6 +1,6 @@
 // C#-Bindings für NHAL: Kern, time.monotonic, sys.info, sys.shell, fs.file, fs.async_read, fs.nworld,
 // fs.async_write, audio.decode, compute.tensor_basic, net.tls, net.resolve, net.socket_tcp, net.socket_udp, net.websocket,
-// ipc.local_socket, proc.spawn, sys.crash_report, thread.scheduler, window.basic,
+// ipc.local_socket, proc.spawn, sys.crash_report, sys.random, time.calendar, sys.stop_request, sys.library, net.poll, net.http, thread.scheduler, window.basic,
 // input.state, input.gamepad, input.actions, audio.output, audio.input, audio.mixer, gfx.device (Compute-Weg),
 // compute.tensor_gpu, gfx2d.batch, ui.basic, gfx.allocator
 // und text.truetype.
@@ -272,6 +272,19 @@ public sealed unsafe class Context : IDisposable
         }
     }
 
+    /// <summary>Sichere Zufallszahlen aus sys.random; null, wenn nicht aktiv.</summary>
+    public SecureRandom? SecureRandom { get { var t = Table("sys.random", 1); return t == 0 ? null : new SecureRandom(this, (N.SysRandomV1*)t); } }
+    /// <summary>Kalenderzeit aus time.calendar; null, wenn nicht aktiv.</summary>
+    public Calendar? Calendar { get { var t = Table("time.calendar", 1); return t == 0 ? null : new Calendar(this, (N.TimeCalendarV1*)t); } }
+    /// <summary>Bitten ums Beenden aus sys.stop_request; null, wenn nicht aktiv.</summary>
+    public StopRequests? StopRequests { get { var t = Table("sys.stop_request", 1); return t == 0 ? null : new StopRequests(this, (N.SysStopRequestV1*)t); } }
+    /// <summary>Bibliotheken laden aus sys.library; null, wenn nicht aktiv.</summary>
+    public Libraries? Libraries { get { var t = Table("sys.library", 1); return t == 0 ? null : new Libraries(this, (N.SysLibraryV1*)t); } }
+    /// <summary>Warten auf viele Sockets aus net.poll; null, wenn nicht aktiv.</summary>
+    public Polls? Polls { get { var t = Table("net.poll", 1); return t == 0 ? null : new Polls(this, (N.NetPollV1*)t); } }
+    /// <summary>HTTP-Client aus net.http; null, wenn nicht aktiv.</summary>
+    public Http? Http { get { var t = Table("net.http", 1); return t == 0 ? null : new Http(this, (N.NetHttpV1*)t); } }
+
     /// <summary>Programme starten und beaufsichtigen aus proc.spawn; null, wenn nicht aktiv.</summary>
     public Processes? Processes
     {
@@ -478,6 +491,59 @@ public sealed unsafe class Files
             throw new NhalException(Code.Unsupported, "fs.file", "rename fehlt in diesem Backend");
         fixed (byte* f = Utf8(from)) fixed (byte* t = Utf8(to)) NhalException.Check(_t->Rename(f, t));
     }
+
+    /// <summary>Hat das Backend SyncDir, Rechte, Links und Sperren?</summary>
+    public bool HasExt => HasExtTable(_t);
+    internal static bool HasExtTable(N.FsFileV1* t) =>
+        t->StructSize >= (uint)Marshal.OffsetOf<N.FsFileV1>(nameof(N.FsFileV1.Unlock)) + (uint)IntPtr.Size;
+    internal static void Ext(N.FsFileV1* t, string what)
+    {
+        if (!HasExtTable(t)) throw new NhalException(Code.Unsupported, "fs.file", what + " fehlt in diesem Backend");
+    }
+
+    /// <summary>Ordner selbst festschreiben (nach Rename, damit der neue Name einen Stromausfall übersteht).</summary>
+    public void SyncDir(string path) { _ctx.EnsureAlive(); Ext(_t, "sync_dir"); fixed (byte* p = Utf8(path)) NhalException.Check(_t->SyncDir(p)); }
+
+    /// <summary>Zugriffsrechte als Unix-Bits (0777); Windows kennt nur den Schreibschutz.</summary>
+    public uint GetMode(string path)
+    {
+        _ctx.EnsureAlive(); Ext(_t, "get_mode");
+        uint m = 0;
+        fixed (byte* p = Utf8(path)) NhalException.Check(_t->GetMode(p, &m));
+        return m;
+    }
+    public void SetMode(string path, uint mode) { _ctx.EnsureAlive(); Ext(_t, "set_mode"); fixed (byte* p = Utf8(path)) NhalException.Check(_t->SetMode(p, mode)); }
+
+    /// <summary>Symbolischen Link linkPath anlegen, der auf target zeigt.</summary>
+    public void MakeLink(string target, string linkPath)
+    {
+        _ctx.EnsureAlive(); Ext(_t, "make_link");
+        fixed (byte* t = Utf8(target)) fixed (byte* l = Utf8(linkPath)) NhalException.Check(_t->MakeLink(t, l));
+    }
+    public string ReadLink(string linkPath)
+    {
+        _ctx.EnsureAlive(); Ext(_t, "read_link");
+        var buf = new byte[256];
+        fixed (byte* l = Utf8(linkPath))
+        {
+            for (;;)
+            {
+                nuint len = 0;
+                N.Status st;
+                fixed (byte* b = buf) st = _t->ReadLink(l, b, (nuint)buf.Length, &len);
+                if (st.Code == (int)Code.InvalidArgument && (int)len + 1 > buf.Length) { buf = new byte[(int)len + 1]; continue; }
+                NhalException.Check(st);
+                return Encoding.UTF8.GetString(buf, 0, (int)len);
+            }
+        }
+    }
+    public bool IsLink(string path)
+    {
+        _ctx.EnsureAlive(); Ext(_t, "is_link");
+        byte v = 0;
+        fixed (byte* p = Utf8(path)) NhalException.Check(_t->IsLink(p, &v));
+        return v != 0;
+    }
 }
 
 /// <summary>Offene Datei; Dispose schließt sie.</summary>
@@ -512,6 +578,13 @@ public sealed unsafe class NhalFile : IDisposable
 
     public ulong Size { get { ulong s = 0; NhalException.Check(_t->Size(Handle, &s)); return s; } }
     public void Sync() => NhalException.Check(_t->Sync(Handle));
+    /// <summary>Ganze Datei sperren: exclusive = allein, sonst geteilt; ohne wait sofort Busy, wenn belegt.</summary>
+    public void Lock(bool exclusive, bool wait)
+    {
+        Files.Ext(_t, "lock");
+        NhalException.Check(_t->Lock(Handle, exclusive ? (byte)1 : (byte)0, wait ? (byte)1 : (byte)0));
+    }
+    public void Unlock() { Files.Ext(_t, "unlock"); NhalException.Check(_t->Unlock(Handle)); }
 
     public void Dispose()
     {
@@ -1175,6 +1248,7 @@ public sealed unsafe class TcpSocket : IDisposable
     internal TcpSocket(N.NetSocketTcpV1* t, nint s) { _t = t; _s = s; }
 
     nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(TcpSocket));
+    internal nint Raw => Handle;
 
     /// <summary>Wartende Verbindung annehmen; Busy = niemand wartet.</summary>
     public (TcpSocket Connection, Address Peer) Accept()
@@ -1321,6 +1395,7 @@ public sealed unsafe class UdpSocket : IDisposable
     internal UdpSocket(N.NetSocketUdpV1* t, nint s) { _t = t; _s = s; }
 
     nint Handle => _s != 0 ? _s : throw new ObjectDisposedException(nameof(UdpSocket));
+    internal nint Raw => Handle;
 
     public Address LocalAddress
     {
@@ -1569,6 +1644,8 @@ public enum ProcFlags : uint
     SearchPath = 16,
     /// <summary>Läuft nach Dispose und dem Ende der App weiter.</summary>
     KeepRunning = 32,
+    /// <summary>In einem Pseudo-Terminal (Processes.HasPty); Ein- und Ausgabe über Write/Read(Stdout).</summary>
+    Pty = 64,
 }
 
 public enum ProcStream { Stdout = 0, Stderr = 1 }
@@ -1587,6 +1664,9 @@ public sealed record SpawnOptions
     /// <summary>Ausgabe an diese Datei anhängen.</summary>
     public string? StdoutFile { get; init; }
     public string? StderrFile { get; init; }
+    /// <summary>Mit ProcFlags.Pty: Breite und Höhe in Zeichen, 0 = 80 × 24.</summary>
+    public ushort PtyCols { get; init; }
+    public ushort PtyRows { get; init; }
 }
 
 /// <summary>Andere Programme starten und beaufsichtigen (proc.spawn).</summary>
@@ -1595,6 +1675,9 @@ public sealed unsafe class Processes
     readonly Context _ctx;
     readonly N.ProcSpawnV1* _t;
     internal Processes(Context ctx, N.ProcSpawnV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Kann das Backend Pseudo-Terminals (ProcFlags.Pty, Process.Resize)?</summary>
+    public bool HasPty => _t->StructSize >= (uint)Marshal.OffsetOf<N.ProcSpawnV1>(nameof(N.ProcSpawnV1.Resize)) + (uint)IntPtr.Size;
 
     /// <summary>Startet program mit args (ohne Shell). NotFound = Programm oder Arbeitsordner fehlt.</summary>
     public Process Spawn(string program, IReadOnlyList<string> args, SpawnOptions? options = null)
@@ -1629,6 +1712,8 @@ public sealed unsafe class Processes
                 Flags = (uint)options.Flags,
                 StdoutFile = (byte*)Str(options.StdoutFile),
                 StderrFile = (byte*)Str(options.StderrFile),
+                PtyCols = options.PtyCols,
+                PtyRows = options.PtyRows,
             };
             nint h = 0;
             NhalException.Check(_t->Spawn(&d, &h));
@@ -1686,6 +1771,14 @@ public sealed unsafe class Process : IDisposable
         if (s.Code == (int)Code.Busy) return null;
         NhalException.Check(s);
         return new ProcExit(e.ExitCode, e.Signal);
+    }
+
+    /// <summary>Größe des Pseudo-Terminals ändern (nur mit ProcFlags.Pty).</summary>
+    public void Resize(ushort cols, ushort rows)
+    {
+        if (_t->StructSize < (uint)Marshal.OffsetOf<N.ProcSpawnV1>(nameof(N.ProcSpawnV1.Resize)) + (uint)IntPtr.Size)
+            throw new NhalException(Code.Unsupported, "proc.spawn", "resize fehlt in diesem Backend");
+        NhalException.Check(_t->Resize(Handle, cols, rows));
     }
 
     /// <summary>Ganze Gruppe beenden; force = hart. Windows ohne Fenster: höflich gibt Unsupported.</summary>
@@ -4635,4 +4728,378 @@ public sealed unsafe class GpuRaytracing
     /// <summary>TLAS binden (Slot mit BindingKind.AccelerationStructure).</summary>
     public void SetTlas(GpuComputePass pass, uint slot, GpuAccel tlas) => _t->PassSetTlas(pass.Raw, slot, tlas.Raw);
     public void SetTlas(GpuRenderPass pass, uint slot, GpuAccel tlas) => _t->PassSetTlas(pass.Raw, slot, tlas.Raw);
+}
+
+/* ── sys.random ───────────────────────────────────────────────────────── */
+
+/// <summary>Sichere Zufallszahlen aus der Quelle des Systems (sys.random).</summary>
+public sealed unsafe class SecureRandom
+{
+    readonly Context _ctx;
+    readonly N.SysRandomV1* _t;
+    internal SecureRandom(Context ctx, N.SysRandomV1* t) { _ctx = ctx; _t = t; }
+    public void Fill(Span<byte> buffer)
+    {
+        _ctx.EnsureAlive();
+        fixed (byte* p = buffer) NhalException.Check(_t->Fill(p, (nuint)buffer.Length));
+    }
+    /// <summary>Gleichverteilt in 0 … bound − 1 (bound > 0).</summary>
+    public ulong Below(ulong bound)
+    {
+        _ctx.EnsureAlive();
+        ulong v = 0;
+        NhalException.Check(_t->Below(bound, &v));
+        return v;
+    }
+}
+
+/* ── time.calendar ────────────────────────────────────────────────────── */
+
+/// <summary>Datum und Uhrzeit; Weekday 1 = Montag (ISO 8601), UtcOffsetS = Abstand der Zone zu UTC.</summary>
+public readonly record struct CalendarTime(int Year, int Month, int Day, int Hour, int Minute, int Second,
+                                           int Weekday = 0, int Yearday = 0, uint Nanosecond = 0, int UtcOffsetS = 0)
+{
+    internal static CalendarTime From(in N.Datetime d) =>
+        new(d.Year, d.Month, d.Day, d.Hour, d.Minute, d.Second, d.Weekday, d.Yearday, d.Nanosecond, d.UtcOffsetS);
+    internal N.Datetime ToRaw() => new()
+    {
+        Year = Year, Month = (byte)Month, Day = (byte)Day, Hour = (byte)Hour, Minute = (byte)Minute, Second = (byte)Second,
+        Weekday = (byte)Weekday, Yearday = (ushort)Yearday, Nanosecond = Nanosecond, UtcOffsetS = UtcOffsetS,
+    };
+}
+
+/// <summary>Kalenderzeit (time.calendar): Unix-Zeit in Nanosekunden und zurück.</summary>
+public sealed unsafe class Calendar
+{
+    readonly Context _ctx;
+    readonly N.TimeCalendarV1* _t;
+    internal Calendar(Context ctx, N.TimeCalendarV1* t) { _ctx = ctx; _t = t; }
+    /// <summary>Nanosekunden seit 1970-01-01 UTC (Systemuhr, kann springen).</summary>
+    public long Now() { _ctx.EnsureAlive(); long v = 0; NhalException.Check(_t->Now(&v)); return v; }
+    public CalendarTime ToUtc(long unixNs) { _ctx.EnsureAlive(); N.Datetime d; NhalException.Check(_t->ToUtc(unixNs, &d)); return CalendarTime.From(d); }
+    public CalendarTime ToLocal(long unixNs) { _ctx.EnsureAlive(); N.Datetime d; NhalException.Check(_t->ToLocal(unixNs, &d)); return CalendarTime.From(d); }
+    /// <summary>Aus Feldern und UtcOffsetS; Weekday und Yearday zählen nicht.</summary>
+    public long FromFields(CalendarTime t)
+    {
+        _ctx.EnsureAlive();
+        var d = t.ToRaw();
+        long v = 0;
+        NhalException.Check(_t->FromFields(&d, &v));
+        return v;
+    }
+}
+
+/* ── sys.stop_request ─────────────────────────────────────────────────── */
+
+[Flags]
+public enum StopReason : uint { None = 0, Terminate = 1, Interrupt = 2, Hangup = 4, Close = 8, Logoff = 16, Shutdown = 32 }
+
+/// <summary>Bitten ums Beenden abfangen (sys.stop_request).</summary>
+public sealed unsafe class StopRequests
+{
+    readonly Context _ctx;
+    readonly N.SysStopRequestV1* _t;
+    internal StopRequests(Context ctx, N.SysStopRequestV1* t) { _ctx = ctx; _t = t; }
+    /// <summary>Gründe, die diese Plattform melden kann.</summary>
+    public StopReason Supported { get { _ctx.EnsureAlive(); return (StopReason)_t->Supported(); } }
+    public void Enable(StopReason r) { _ctx.EnsureAlive(); NhalException.Check(_t->Enable((uint)r)); }
+    public void Disable(StopReason r) { _ctx.EnsureAlive(); NhalException.Check(_t->Disable((uint)r)); }
+    /// <summary>Angekommene Gründe abholen; None = keine.</summary>
+    public StopReason Take() { _ctx.EnsureAlive(); uint r = 0; NhalException.Check(_t->Take(&r)); return (StopReason)r; }
+    /// <summary>Warten; null = Zeit um.</summary>
+    public StopReason? Wait(ulong timeoutNs)
+    {
+        _ctx.EnsureAlive();
+        uint r = 0;
+        var s = _t->Wait(timeoutNs, &r);
+        if (s.Code == (int)Code.Busy) return null;
+        NhalException.Check(s);
+        return (StopReason)r;
+    }
+}
+
+/* ── sys.library ──────────────────────────────────────────────────────── */
+
+/// <summary>Bibliotheken zur Laufzeit laden (sys.library).</summary>
+public sealed unsafe class Libraries
+{
+    readonly Context _ctx;
+    readonly N.SysLibraryV1* _t;
+    internal Libraries(Context ctx, N.SysLibraryV1* t) { _ctx = ctx; _t = t; }
+    static byte[] Utf8(string s) => Encoding.UTF8.GetBytes(s + "\0");
+    public NativeLibraryHandle Open(string path)
+    {
+        _ctx.EnsureAlive();
+        nint h = 0;
+        fixed (byte* p = Utf8(path)) NhalException.Check(_t->Open(p, &h));
+        return new NativeLibraryHandle(_t, h);
+    }
+    /// <summary>Dateiname der Plattform zu einem Grundnamen ("plugin" → "libplugin.dylib", "plugin.dll", …).</summary>
+    public string FileName(string baseName)
+    {
+        _ctx.EnsureAlive();
+        var buf = new byte[256];
+        fixed (byte* b0 = Utf8(baseName))
+        {
+            for (;;)
+            {
+                nuint len = 0;
+                N.Status st;
+                fixed (byte* b = buf) st = _t->FileName(b0, b, (nuint)buf.Length, &len);
+                if (st.Code == (int)Code.InvalidArgument && (int)len + 1 > buf.Length) { buf = new byte[(int)len + 1]; continue; }
+                NhalException.Check(st);
+                return Encoding.UTF8.GetString(buf, 0, (int)len);
+            }
+        }
+    }
+}
+
+/// <summary>Geladene Bibliothek; Dispose entlädt sie (Zeiger aus Symbol werden dann ungültig).</summary>
+public sealed unsafe class NativeLibraryHandle : IDisposable
+{
+    readonly N.SysLibraryV1* _t;
+    nint _h;
+    internal NativeLibraryHandle(N.SysLibraryV1* t, nint h) { _t = t; _h = h; }
+    /// <summary>Adresse eines exportierten Symbols; NotFound, wenn es fehlt.</summary>
+    public nint Symbol(string name)
+    {
+        if (_h == 0) throw new ObjectDisposedException(nameof(NativeLibraryHandle));
+        nint p = 0;
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0")) NhalException.Check(_t->Symbol(_h, n, &p));
+        return p;
+    }
+    public void Dispose()
+    {
+        if (_h != 0) _t->Close(_h);
+        _h = 0;
+    }
+}
+
+/* ── net.poll ─────────────────────────────────────────────────────────── */
+
+public readonly record struct PollEvent(nint Key, bool Readable, bool Writable, bool Error);
+
+/// <summary>Auf viele Sockets zugleich warten (net.poll).</summary>
+public sealed unsafe class Polls
+{
+    readonly Context _ctx;
+    readonly N.NetPollV1* _t;
+    internal Polls(Context ctx, N.NetPollV1* t) { _ctx = ctx; _t = t; }
+    public Poller Create()
+    {
+        _ctx.EnsureAlive();
+        nint h = 0;
+        NhalException.Check(_t->Create(&h));
+        return new Poller(_t, h);
+    }
+}
+
+/// <summary>Menge beobachteter Sockets. Sockets vor dem Schließen mit Remove austragen. Wake darf aus jedem Thread kommen.</summary>
+public sealed unsafe class Poller : IDisposable
+{
+    readonly N.NetPollV1* _t;
+    nint _h;
+    internal Poller(N.NetPollV1* t, nint h) { _t = t; _h = h; }
+    nint Handle => _h != 0 ? _h : throw new ObjectDisposedException(nameof(Poller));
+    static uint Bits(bool r, bool w) => (r ? 1u : 0u) | (w ? 2u : 0u);
+    public void Add(TcpSocket s, bool readable, bool writable, nint key) => NhalException.Check(_t->AddTcp(Handle, s.Raw, Bits(readable, writable), key));
+    public void Add(UdpSocket s, bool readable, bool writable, nint key) => NhalException.Check(_t->AddUdp(Handle, s.Raw, Bits(readable, writable), key));
+    public void Modify(TcpSocket s, bool readable, bool writable, nint key) => NhalException.Check(_t->Modify(Handle, s.Raw, Bits(readable, writable), key));
+    public void Remove(TcpSocket s) => NhalException.Check(_t->Remove(Handle, s.Raw));
+    public void Remove(UdpSocket s) => NhalException.Check(_t->Remove(Handle, s.Raw));
+    /// <summary>Wartet bis zu timeoutNs; leer = geweckt; Busy = Zeit um.</summary>
+    public PollEvent[] Wait(int capacity, ulong timeoutNs)
+    {
+        var ev = new N.PollEvent[Math.Max(1, capacity)];
+        nuint n = 0;
+        fixed (N.PollEvent* e = ev) NhalException.Check(_t->Wait(Handle, e, (nuint)ev.Length, timeoutNs, &n));
+        var outp = new PollEvent[(int)n];
+        for (int i = 0; i < (int)n; ++i)
+            outp[i] = new PollEvent(ev[i].User, (ev[i].Events & 1) != 0, (ev[i].Events & 2) != 0, (ev[i].Events & 4) != 0);
+        return outp;
+    }
+    public void Wake() => NhalException.Check(_t->Wake(Handle));
+    public void Dispose()
+    {
+        if (_h != 0) _t->Destroy(_h);
+        _h = 0;
+    }
+}
+
+/* ── net.http ─────────────────────────────────────────────────────────── */
+
+/// <summary>Anfrage für Http.Start.</summary>
+public sealed record HttpRequest(string Url)
+{
+    /// <summary>null = "GET"</summary>
+    public string? Method { get; init; }
+    /// <summary>"Name: Wert"</summary>
+    public IReadOnlyList<string> Headers { get; init; } = Array.Empty<string>();
+    public byte[] Body { get; init; } = Array.Empty<byte>();
+    public bool FollowRedirects { get; init; }
+    /// <summary>PEM mit vertrauenswürdigen Zertifikaten; null = die des Systems.</summary>
+    public string? CaFile { get; init; }
+    /// <summary>ganze Anfrage; 0 = 30 s</summary>
+    public ulong TimeoutNs { get; init; }
+}
+
+/// <summary>HTTP/1.1-Client (net.http).</summary>
+public sealed unsafe class Http
+{
+    readonly Context _ctx;
+    readonly N.NetHttpV1* _t;
+    internal Http(Context ctx, N.NetHttpV1* t) { _ctx = ctx; _t = t; }
+
+    /// <summary>Schickt die Anfrage los und kehrt sofort zurück.</summary>
+    public HttpResponse Start(HttpRequest req)
+    {
+        _ctx.EnsureAlive();
+        var mem = new List<nint>();
+        nint Str(string? v)
+        {
+            if (v is null) return 0;
+            var p = Marshal.StringToCoTaskMemUTF8(v);
+            mem.Add(p);
+            return p;
+        }
+        try
+        {
+            var hp = Marshal.AllocCoTaskMem((req.Headers.Count + 1) * sizeof(nint));
+            mem.Add(hp);
+            for (int i = 0; i < req.Headers.Count; ++i) Marshal.WriteIntPtr(hp, i * sizeof(nint), Str(req.Headers[i]));
+            Marshal.WriteIntPtr(hp, req.Headers.Count * sizeof(nint), 0);
+            fixed (byte* body = req.Body)
+            {
+                var d = new N.HttpDesc
+                {
+                    StructSize = (uint)sizeof(N.HttpDesc),
+                    Method = (byte*)Str(req.Method),
+                    Url = (byte*)Str(req.Url),
+                    Headers = (byte**)hp,
+                    Body = req.Body.Length > 0 ? body : null,
+                    BodySize = (nuint)req.Body.Length,
+                    Flags = req.FollowRedirects ? 1u : 0u,
+                    CaFile = (byte*)Str(req.CaFile),
+                    TimeoutNs = req.TimeoutNs,
+                };
+                nint h = 0;
+                NhalException.Check(_t->Start(&d, &h));
+                return new HttpResponse(_t, h);
+            }
+        }
+        finally
+        {
+            foreach (var p in mem) Marshal.FreeCoTaskMem(p);
+        }
+    }
+
+    /// <summary>Einfaches GET bis zum Ende, folgt Weiterleitungen (blockiert, höchstens timeoutNs).</summary>
+    public (uint Status, byte[] Body) Get(string url, ulong timeoutNs)
+    {
+        using var r = Start(new HttpRequest(url) { FollowRedirects = true, TimeoutNs = timeoutNs });
+        var body = r.ReadToEnd(timeoutNs);
+        return (r.Status() ?? 0, body);
+    }
+}
+
+/// <summary>Laufende Anfrage; Dispose bricht ab bzw. gibt frei.</summary>
+public sealed unsafe class HttpResponse : IDisposable
+{
+    readonly N.NetHttpV1* _t;
+    nint _h;
+    internal HttpResponse(N.NetHttpV1* t, nint h) { _t = t; _h = h; }
+    nint Handle => _h != 0 ? _h : throw new ObjectDisposedException(nameof(HttpResponse));
+
+    /// <summary>Statuscode; null = Kopf noch nicht da.</summary>
+    public uint? Status()
+    {
+        uint c = 0;
+        var s = _t->GetStatus(Handle, &c);
+        if (s.Code == (int)Code.Busy) return null;
+        NhalException.Check(s);
+        return c;
+    }
+
+    /// <summary>Kopfzeile (Groß-/Kleinschreibung egal, mehrfache mit ", "); null = fehlt.</summary>
+    public string? Header(string name)
+    {
+        var buf = new byte[256];
+        fixed (byte* n = Encoding.UTF8.GetBytes(name + "\0"))
+        {
+            for (;;)
+            {
+                nuint len = 0;
+                N.Status st;
+                fixed (byte* b = buf) st = _t->Header(Handle, n, b, (nuint)buf.Length, &len);
+                if (st.Code == (int)Code.InvalidArgument && (int)len + 1 > buf.Length) { buf = new byte[(int)len + 1]; continue; }
+                if (st.Code == (int)Code.NotFound) return null;
+                NhalException.Check(st);
+                return Encoding.UTF8.GetString(buf, 0, (int)len);
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    static byte CollectHeader(nint user, byte* n, byte* v)
+    {
+        var list = (List<(string, string)>)GCHandle.FromIntPtr(user).Target!;
+        list.Add((Marshal.PtrToStringUTF8((nint)n) ?? "", Marshal.PtrToStringUTF8((nint)v) ?? ""));
+        return 1;
+    }
+
+    /// <summary>Alle Kopfzeilen (Namen klein geschrieben).</summary>
+    public IReadOnlyList<(string Name, string Value)> Headers()
+    {
+        var list = new List<(string, string)>();
+        var h = GCHandle.Alloc(list);
+        try { NhalException.Check(_t->Headers(Handle, &CollectHeader, GCHandle.ToIntPtr(h))); }
+        finally { h.Free(); }
+        return list;
+    }
+
+    /// <summary>Nicht blockierend; 0 = Inhalt vollständig gelesen, Busy = gerade nichts.</summary>
+    public int Read(Span<byte> buffer)
+    {
+        nuint n = 0;
+        fixed (byte* p = buffer) NhalException.Check(_t->Read(Handle, p, (nuint)buffer.Length, &n));
+        return (int)n;
+    }
+
+    /// <summary>Wartet auf Kopf und/oder Inhalt; Busy = Zeit um.</summary>
+    public (bool Headers, bool Body) Wait(bool headers, bool body, ulong timeoutNs)
+    {
+        uint r = 0;
+        NhalException.Check(_t->Wait(Handle, (headers ? 1u : 0u) | (body ? 2u : 0u), timeoutNs, &r));
+        return ((r & 1u) != 0, (r & 2u) != 0);
+    }
+
+    /// <summary>Liest den Inhalt bis zum Ende (blockiert dafür, höchstens timeoutNs).</summary>
+    public byte[] ReadToEnd(ulong timeoutNs)
+    {
+        var all = new MemoryStream();
+        var buf = new byte[65536];
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        for (;;)
+        {
+            try
+            {
+                int n = Read(buf);
+                if (n == 0) return all.ToArray();
+                all.Write(buf, 0, n);
+            }
+            catch (NhalException e) when (e.Code == Code.Busy)
+            {
+                ulong spent = (ulong)watch.Elapsed.Ticks * 100;
+                if (spent >= timeoutNs) throw;
+                try { Wait(false, true, Math.Min(timeoutNs - spent, 100_000_000)); }
+                catch (NhalException w) when (w.Code == Code.Busy) { }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_h != 0) _t->Close(_h);
+        _h = 0;
+    }
 }

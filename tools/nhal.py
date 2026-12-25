@@ -248,7 +248,8 @@ def cmd_build(cat: nhalgen.Catalog, args) -> int:
 
         steps = [cmd, ["cmake", "--build", str(build), "--config", "Release"]]
         runs_here = pid == host_platform_id() or (pid == "web" and shutil.which("node") is not None)
-        on_target = pid == "xernel" and bool(os.environ.get("XERNEL_ROOT")) and shutil.which("qemu-system-x86_64")
+        xernel_arch = os.environ.get("XERNEL_ARCH") or "x86_64"
+        on_target = pid == "xernel" and bool(os.environ.get("XERNEL_ROOT")) and shutil.which(f"qemu-system-{xernel_arch}")
         if args.test and runs_here:
             steps.append(["ctest", "--test-dir", str(build), "-C", "Release", "--output-on-failure"])
         elif args.test and on_target:

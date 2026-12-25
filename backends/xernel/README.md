@@ -1,6 +1,6 @@
 # Backend: Xernel
 
-Xernel ist ein eigenständiges Betriebssystem (Mikrokernel in Rust, x86_64),
+Xernel ist ein eigenständiges Betriebssystem (Mikrokernel in Rust, x86_64 und AArch64),
 so wie Linux eines ist, und für NHAL eine Plattform wie jede andere: `--xernel`.
 NHAL nutzt die C-Bibliothek von Xernel, **xlibc**.
 
@@ -10,11 +10,15 @@ NHAL nutzt die C-Bibliothek von Xernel, **xlibc**.
 export XERNEL_ROOT=<pfad>/Xernel/Xernel      # Xernel-Workspace (enthält libs/xlibc)
 ./nhal build --xernel                        # Bibliothek und Testprogramme
 ./nhal build --xernel --test                 # dazu: Tests in QEMU auf Xernel ausführen
+XERNEL_ARCH=aarch64 ./nhal build --xernel    # dasselbe für AArch64 (Standard: x86_64)
 ```
 
-- `cmake/toolchains/xernel-x86_64.cmake` übersetzt mit clang nach den Regeln
-  des Xernel-Userlands: kein SSE/MMX, keine Red Zone, statisch, nicht
-  positionsunabhängig. Gelinkt wird mit `rust-lld`, dem Linkerskript des
+- `cmake/toolchains/xernel.cmake` übersetzt mit clang nach den Regeln des
+  Xernel-Userlands, für die Architektur aus `XERNEL_ARCH` (`x86_64` oder
+  `aarch64`): auf x86_64 kein SSE/MMX und keine Red Zone, auf AArch64
+  ARMv8-A ohne ausgelagerte Atomics; immer statisch, nicht
+  positionsunabhängig. `xernel-x86_64.cmake` und `xernel-aarch64.cmake`
+  setzen nur die Architektur fest. Gelinkt wird mit `rust-lld`, dem Linkerskript des
   Userlands und `libxlibc.a` (inklusive `crt0`).
 - Vorher muss `libxlibc.a` gebaut sein (im Xernel-Workspace, siehe dessen
   xlibc-Doku). `XERNEL_PROFILE=release` nimmt die Release-Variante, Standard
@@ -24,7 +28,8 @@ export XERNEL_ROOT=<pfad>/Xernel/Xernel      # Xernel-Workspace (enthält libs/x
   aus (`tools/xernel_qemu.py`). Am Xernel-Workspace selbst ändert das nichts.
 
 Gebraucht werden `clang`, `cargo` mit der Xernel-Toolchain (bringt `llvm-ar`
-und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
+und `rust-lld` mit), `qemu-system-x86_64` bzw. `qemu-system-aarch64` und `xorriso`.
+`tools/xernel_qemu.py --arch aarch64` testet auf AArch64.
 
 ## Was NHAL auf Xernel nutzt
 
@@ -40,6 +45,7 @@ und `rust-lld` mit), `qemu-system-x86_64` und `xorriso`.
 | Sockets in xlibc (`socket`, `connect`, `send`, `recv`, `SO_RCVTIMEO`; Netz-Server ab 0.42.0; `bind`/`listen`/`accept`, UDP ab 0.49.0; `shutdown`, `O_NONBLOCK` ab 0.50.0) | `net.socket_tcp` (eigenes Backend): Clients und Server über IPv4; `connect` wartet, bis die Verbindung steht; `wait` liest bzw. nimmt mit Frist vor (`recv`/`accept` mit `SO_RCVTIMEO`); höchstens 16 wartende Verbindungen, kein TIME_WAIT; `set_nodelay(true)` ohne Wirkung (Xernel sendet ohne Nagle). `net.socket_udp` (eigenes Backend): IPv4, Datagramme bis 1472 Bytes, Kürzung erkennt NHAL über einen eigenen Puffer. Adressen als Text in beiden Familien, IPv6-Sockets UNSUPPORTED |
 | `getaddrinfo` in xlibc (ab 0.49.0: DNS über UDP an den Server aus DHCP) | `net.resolve` (eigenes Backend): nur IPv4, keine hosts-Datei; in QEMU löst `example.com` über den Namensdienst des Rechners auf |
 | Umgebung `XERNEL_DATA_DIR=/data` (init) | `sys.shell` (eigenes Backend): Nutzerdaten unter `/data/<app>`, Programm- und Ressourcenordner `/`; `open` UNSUPPORTED |
+| `<xernel/proc.h>`: `xernel_spawnv` (angehalten), Fähigkeiten weitergeben, `xernel_resume`, `xernel_wait`, `xernel_kill` | `proc.spawn` (eigenes Backend): Programme nach Image-Namen starten, Argumente und Umgebung, Namensdienst und 1 KiB Speicherbudget für das Kind, warten, beenden (15, dann 9). Leitungen, Ausgabe in Dateien, Arbeitsordner, KEEP_RUNNING und Pseudo-Terminals UNSUPPORTED |
 | `<xernel/crashd.h>` (ab 0.35.0) | `sys.crash_report` (eigenes Backend): Berichte von crashd in `/var/crash/<app>-<pid>.txt`, ohne Stack-Abzug; überleben keinen Neustart |
 
 ## Tests in QEMU
@@ -59,10 +65,16 @@ große statische Puffer (mehrere MiB) lassen den Start scheitern.
 | Feature | Grund | Was Xernel bräuchte |
 |---|---|---|
 | IPv6 | Der Netz-Server kennt nur IPv4 | IPv6 im Netz-Server und in xlibc |
-| Fenster, Grafik, Audio-Ausgabe, Gamepads | keine Treiber bzw. Server | eigene große Kapitel in Xernel |
+| Fenster, Grafik, Gamepads | gpu ist virtio-gpu 2D (keine Shader), kein Fenster- oder Eingabedienst für Apps | 3D-fähige GPU-Schnittstelle, Fensterdienst |
+| `audio.output`, `audio.input` | snd spielt nur ab und hat nur ein Rust-Protokoll | C-Schnittstelle in xlibc, Aufnahme-Strom |
+| `net.tls`, `sys.random` | keine sichere Zufallsquelle für Apps, keine TLS-Bibliothek | Zufallsquelle (z. B. `getentropy`), TLS-Bibliothek |
+| `net.websocket`, `net.http`, `net.poll` | connect und send warten in xlibc; die gemeinsame Socket-Schicht von NHAL ist noch nicht an Xernel angepasst | nicht blockierendes connect/send |
+| `fs.file`: rename, Rechte, Links, Sperren; Grenzen 1 MiB je Datei, 32 offene Dateien | Dateiserver kann das nicht | rename, Metadaten, größere Dateien |
+| `proc.spawn`: Leitungen, Dateien, Arbeitsordner, Pseudo-Terminals | keine Pipes, kein dup, kein cwd | Pipes und Handle-Weitergabe |
+| `sys.stop_request` | keine Signale an Apps | Beenden-Nachricht an Apps |
+| `sys.library` | nur statische Programme | dynamisches Laden |
 
-Geprüft auf x86_64. Xernel läuft seit 0.39.0 auch auf AArch64; die
-NHAL-Toolchain für Xernel baut bisher nur x86_64.
+Geprüft auf x86_64 und AArch64 (alle Testprogramme in QEMU).
 
 Hinweis: `printf` in xlibc kann Gleitkomma erst ab Xernel 0.37.0; davor
 werden `%f`, `%.1f` wörtlich ausgegeben. In NHAL betrifft das nur Testausgaben.

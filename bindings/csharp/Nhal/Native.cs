@@ -116,6 +116,15 @@ public unsafe struct FsFileV1
     public delegate* unmanaged[Cdecl]<byte*, Status> MakeDir;
     public delegate* unmanaged[Cdecl]<byte*, Status> Remove;
     public delegate* unmanaged[Cdecl]<byte*, byte*, Status> Rename;   // neu am Ende: nur, wenn StructSize es abdeckt
+    // nhal_fs_file_has_ext
+    public delegate* unmanaged[Cdecl]<byte*, Status> SyncDir;
+    public delegate* unmanaged[Cdecl]<byte*, uint*, Status> GetMode;
+    public delegate* unmanaged[Cdecl]<byte*, uint, Status> SetMode;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, Status> MakeLink;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, nuint*, Status> ReadLink;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, Status> IsLink;            // C bool*
+    public delegate* unmanaged[Cdecl]<nint, byte, byte, Status> Lock;          // C bool, bool
+    public delegate* unmanaged[Cdecl]<nint, Status> Unlock;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -403,6 +412,8 @@ public unsafe struct ProcDesc
     public uint Flags;
     public byte* StdoutFile;
     public byte* StderrFile;
+    public ushort PtyCols;  // neu am Ende
+    public ushort PtyRows;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -421,6 +432,7 @@ public unsafe struct ProcSpawnV1
     public delegate* unmanaged[Cdecl]<nint, ProcExit*, Status> GetStatus;
     public delegate* unmanaged[Cdecl]<nint, byte, Status> Terminate; // C bool
     public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<nint, ushort, ushort, Status> Resize; // nhal_proc_has_pty
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -1161,4 +1173,101 @@ public unsafe struct GfxRaytracingV1
     public delegate* unmanaged[Cdecl]<nint, uint, nint, void> PassSetTlas;
     public delegate* unmanaged[Cdecl]<nint, nint, void> CommandsRefitBlas;
     public delegate* unmanaged[Cdecl]<nint, nint, GfxTlasBuild*, void> CommandsBuildTlasEx;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysRandomV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<void*, nuint, Status> Fill;
+    public delegate* unmanaged[Cdecl]<ulong, ulong*, Status> Below;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct Datetime
+{
+    public int Year;
+    public byte Month, Day, Hour, Minute, Second, Weekday;
+    public ushort Yearday;
+    public uint Nanosecond;
+    public int UtcOffsetS;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TimeCalendarV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<long*, Status> Now;
+    public delegate* unmanaged[Cdecl]<long, Datetime*, Status> ToUtc;
+    public delegate* unmanaged[Cdecl]<long, Datetime*, Status> ToLocal;
+    public delegate* unmanaged[Cdecl]<Datetime*, long*, Status> FromFields;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysStopRequestV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<uint> Supported;
+    public delegate* unmanaged[Cdecl]<uint, Status> Enable;
+    public delegate* unmanaged[Cdecl]<uint, Status> Disable;
+    public delegate* unmanaged[Cdecl]<uint*, Status> Take;
+    public delegate* unmanaged[Cdecl]<ulong, uint*, Status> Wait;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct SysLibraryV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<byte*, nint*, Status> Open;
+    public delegate* unmanaged[Cdecl]<nint, byte*, nint*, Status> Symbol;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, nuint, nuint*, Status> FileName;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct PollEvent
+{
+    public nint User;
+    public uint Events;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetPollV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<nint*, Status> Create;
+    public delegate* unmanaged[Cdecl]<nint, void> Destroy;
+    public delegate* unmanaged[Cdecl]<nint, nint, uint, nint, Status> AddTcp;
+    public delegate* unmanaged[Cdecl]<nint, nint, uint, nint, Status> AddUdp;
+    public delegate* unmanaged[Cdecl]<nint, nint, uint, nint, Status> Modify;
+    public delegate* unmanaged[Cdecl]<nint, nint, Status> Remove;
+    public delegate* unmanaged[Cdecl]<nint, PollEvent*, nuint, ulong, nuint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, Status> Wake;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct HttpDesc
+{
+    public uint StructSize;
+    public byte* Method;
+    public byte* Url;
+    public byte** Headers;
+    public void* Body;
+    public nuint BodySize;
+    public uint Flags;
+    public byte* CaFile;
+    public ulong TimeoutNs;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NetHttpV1
+{
+    public uint StructSize;
+    public delegate* unmanaged[Cdecl]<HttpDesc*, nint*, Status> Start;
+    public delegate* unmanaged[Cdecl]<nint, uint*, Status> GetStatus;
+    public delegate* unmanaged[Cdecl]<nint, byte*, byte*, nuint, nuint*, Status> Header;
+    public delegate* unmanaged[Cdecl]<nint, delegate* unmanaged[Cdecl]<nint, byte*, byte*, byte>, nint, Status> Headers;
+    public delegate* unmanaged[Cdecl]<nint, void*, nuint, nuint*, Status> Read;
+    public delegate* unmanaged[Cdecl]<nint, uint, ulong, uint*, Status> Wait;
+    public delegate* unmanaged[Cdecl]<nint, void> Close;
 }

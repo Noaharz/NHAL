@@ -47,7 +47,7 @@ class NhalCliTest(unittest.TestCase):
         r = run("check", "--xernel", "--features", "window.basic,gfx.device")
         self.assertEqual(r.returncode, 1)
         self.assertIn("Fenster-Server", r.stdout)
-        self.assertIn("GPU-Treiber", r.stdout)
+        self.assertIn("3D-fähige GPU-Schnittstelle", r.stdout)
 
     def test_optional_is_not_fatal(self):
         r = run("check", "--xernel", "--optional", "window.basic")

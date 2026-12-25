@@ -33,6 +33,19 @@
  *   - Umgebung: env NULL = die der App. Sonst eine mit NULL beendete Liste:
  *     "NAME=WERT" setzt oder ersetzt, "NAME" (ohne '=') entfernt; alles
  *     Übrige erbt das Kind.
+ *   - Pseudo-Terminal (NHAL_PROC_PTY, neu am Ende): Das Programm läuft in
+ *     einem Terminal, das die App bedient – für Shells, Editoren und alles,
+ *     was nur mit einem Terminal richtig arbeitet (Farben, Zeileneditor,
+ *     Passwortabfragen). write() tippt, read(NHAL_PROC_STDOUT) liest, was
+ *     das Terminal anzeigt (stdout und stderr gemischt, mit
+ *     Steuersequenzen). Größe in Zeichen über pty_cols/pty_rows im desc
+ *     (0 = 80 × 24) und resize(). Nicht zusammen mit PIPE_*, MERGE_STDERR
+ *     oder Dateien; read(NHAL_PROC_STDERR) und close_stdin() sind dann
+ *     NHAL_ERR_INVALID_ARGUMENT (Dateiende tippt man: Strg+D bzw. unter
+ *     Windows Strg+Z und Enter). Die Zeilenenden der Ausgabe sind "\r\n".
+ *     Neu sind dabei pty_cols/pty_rows am Ende von nhal_proc_desc (ältere
+ *     Aufrufer mit kleinerem struct_size bleiben gültig) und resize() am
+ *     Ende der Tabelle (nhal_proc_has_pty).
  *
  * Plattformabhängig:
  *   - macOS/Linux: posix_spawn, eigene Prozessgruppe; terminate() schickt
@@ -45,6 +58,10 @@
  *     Konsolenprogramme öffnen kein eigenes Konsolenfenster. program braucht
  *     die Endung (.exe); mit SEARCH_PATH darf sie fehlen.
  *   - Web: abgelehnt, ein Browser startet keine Programme.
+ *   - PTY: macOS/Linux mit posix_openpt (eigene Sitzung, das Terminal ist
+ *     das steuernde); Windows mit ConPTY (ab Windows 10 1809, sonst
+ *     NHAL_ERR_UNSUPPORTED), dort entfernt ConPTY Leerzeilen und schickt
+ *     eigene Steuersequenzen. Xernel: NHAL_ERR_UNSUPPORTED.
  */
 #ifndef NHAL_FEATURES_PROC_SPAWN_H
 #define NHAL_FEATURES_PROC_SPAWN_H
@@ -65,7 +82,8 @@ enum {
     NHAL_PROC_PIPE_STDERR = 1u << 2,  /* read(NHAL_PROC_STDERR) */
     NHAL_PROC_MERGE_STDERR = 1u << 3, /* stderr wohin stdout geht */
     NHAL_PROC_SEARCH_PATH = 1u << 4,  /* program im PATH suchen */
-    NHAL_PROC_KEEP_RUNNING = 1u << 5  /* überlebt close() und das Ende der App */
+    NHAL_PROC_KEEP_RUNNING = 1u << 5, /* überlebt close() und das Ende der App */
+    NHAL_PROC_PTY = 1u << 6           /* in einem Pseudo-Terminal (nhal_proc_has_pty) */
 };
 
 /* Welche Leitung read() und wait() meinen. */
@@ -90,7 +108,13 @@ typedef struct nhal_proc_desc {
     uint32_t flags;              /* NHAL_PROC_* */
     const char* stdout_file;     /* anhängen statt erben; nicht mit PIPE_STDOUT */
     const char* stderr_file;     /* anhängen statt erben; nicht mit PIPE_STDERR oder MERGE */
+    /* ── neu, gilt nur, wenn struct_size sie abdeckt ── */
+    uint16_t pty_cols;           /* mit NHAL_PROC_PTY: Breite in Zeichen, 0 = 80 */
+    uint16_t pty_rows;           /* mit NHAL_PROC_PTY: Höhe in Zeilen, 0 = 24 */
 } nhal_proc_desc;
+
+/* Kleinstes gültiges struct_size (desc ohne die PTY-Felder). */
+#define NHAL_PROC_DESC_MIN_SIZE (offsetof(nhal_proc_desc, stderr_file) + sizeof(const char*))
 
 typedef struct nhal_proc_exit {
     int32_t exit_code; /* Rückgabewert von main/exit; gilt, wenn signal 0 ist */
@@ -119,7 +143,15 @@ typedef struct nhal_proc_spawn_v1 {
     nhal_status (*terminate)(nhal_proc* p, bool force);
     /* Griff freigeben; ein laufendes Programm ohne KEEP_RUNNING endet hart. */
     void (*close)(nhal_proc* p);
+    /* ── ab hier: nhal_proc_has_pty ── */
+    /* Größe des Pseudo-Terminals ändern (das Programm bekommt SIGWINCH bzw.
+     * ein Fenster-Ereignis). Ohne NHAL_PROC_PTY: NHAL_ERR_INVALID_ARGUMENT. */
+    nhal_status (*resize)(nhal_proc* p, uint16_t cols, uint16_t rows);
 } nhal_proc_spawn_v1;
+
+static inline bool nhal_proc_has_pty(const nhal_proc_spawn_v1* sp) {
+    return sp && sp->struct_size >= offsetof(nhal_proc_spawn_v1, resize) + sizeof sp->resize && sp->resize;
+}
 
 static inline const nhal_proc_spawn_v1* nhal_get_proc_spawn_v1(const nhal_context* ctx) {
     return (const nhal_proc_spawn_v1*)nhal_get(ctx, NHAL_FEATURE_PROC_SPAWN, 1u);

@@ -7,9 +7,13 @@ echte init startet Namensdienst, Dateiserver und crashd, dann die App mit
 XERNEL_NAMES=6 und etwas Budget. Bestanden heißt: "…: alles in Ordnung" auf
 der Konsole und "app beendet, Exit-Code 0".
 
-  xernel_qemu.py --xernel-root <workspace> <programm> [<programm> …]
+  xernel_qemu.py --xernel-root <workspace> [--arch aarch64] <programm> [<programm> …]
 
-Voraussetzungen: cargo (Xernel-Toolchain), qemu-system-x86_64, xorriso.
+Die Architektur kommt aus --arch, sonst aus XERNEL_ARCH (Standard x86_64);
+sie muss zu der passen, für die die Programme gebaut sind.
+
+Voraussetzungen: cargo (Xernel-Toolchain), qemu-system-x86_64 bzw.
+qemu-system-aarch64, xorriso.
 """
 
 from __future__ import annotations
@@ -31,11 +35,11 @@ EXIT_RE = re.compile(r"app beendet, Exit-Code (\d+)")
 RUN_TWICE = {"crash"}
 
 
-def run_one(xernel_root: Path, program: Path, timeout: float) -> tuple[bool, str]:
+def run_one(xernel_root: Path, arch: str, program: Path, timeout: float) -> tuple[bool, str]:
     """Startet das Programm als App unter dem vollen Xernel (names, vfs, crashd)."""
     env = dict(os.environ, XERNEL_TEST_TIMEOUT=str(int(timeout)))
     proc = subprocess.Popen(
-        ["cargo", "run", "--package", "xtask", "--release", "--", "run", "--test", "--app", str(program)]
+        ["cargo", "run", "--package", "xtask", "--release", "--", "run", "--arch", arch.replace("_", "-"), "--test", "--app", str(program)]
         + (["--app", str(program)] if program.stem in RUN_TWICE else []),
         cwd=xernel_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
         start_new_session=True,   # eigene Prozessgruppe: QEMU endet mit
@@ -70,6 +74,7 @@ def run_one(xernel_root: Path, program: Path, timeout: float) -> tuple[bool, str
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="xernel_qemu", description=__doc__.splitlines()[0])
     ap.add_argument("--xernel-root", type=Path, default=os.environ.get("XERNEL_ROOT"))
+    ap.add_argument("--arch", choices=["x86_64", "aarch64"], default=os.environ.get("XERNEL_ARCH") or "x86_64")
     ap.add_argument("--timeout", type=float, default=300.0, help="Sekunden je Programm (ohne Bauen)")
     ap.add_argument("programs", nargs="+", type=Path)
     args = ap.parse_args(argv)
@@ -80,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     failed = 0
     for prog in args.programs:
         print(f"xernel_qemu: {prog.name} …", flush=True)
-        ok, text = run_one(args.xernel_root.resolve(), prog.resolve(), args.timeout)
+        ok, text = run_one(args.xernel_root.resolve(), args.arch, prog.resolve(), args.timeout)
         for line in text.splitlines():
             print(f"    {line}")
         print(f"xernel_qemu: {prog.name}: {'bestanden' if ok else 'FEHLGESCHLAGEN'}", flush=True)

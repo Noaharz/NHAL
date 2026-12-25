@@ -1,0 +1,35 @@
+id = "net.http"
+version = 1
+status = "experimental"
+summary = "HTTP/1.1-Client (http:// und https://), nicht blockierend, Inhalt Stück für Stück, Weiterleitungen auf Wunsch"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/net/http.c"]
+link = ["-Wl,-framework,Security", "-Wl,-framework,CoreFoundation"]
+note = "eigener Client über TCP; https:// über SecureTransport"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/net/http.c"]
+link = ["ws2_32", "secur32", "crypt32"]
+note = "eigener Client über Winsock; https:// über SChannel"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/net/http.c"]
+link = ["-ldl"]
+note = "eigener Client über TCP; https:// über OpenSSL 3, zur Laufzeit geladen"
+
+[platforms.xernel]
+policy = "planned"
+note = "wie net.websocket: connect und send warten in xlibc noch, die gemeinsame Socket-Schicht ist für Xernel noch nicht angepasst; https:// braucht zusätzlich net.tls"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/web/net/http.c"]
+note = "fetch() des Browsers (CORS, Weiterleitungen immer, ca_file ohne Wirkung); wait() blockiert nicht"
+
+[platforms.console]
+policy = "external"

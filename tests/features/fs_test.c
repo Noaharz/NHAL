@@ -88,6 +88,115 @@ static void test_rename(const nhal_fs_file_v1* fs) {
 #undef WEG
 }
 
+/* sync_dir, Rechte, Links, Sperren. Läuft im Testordner, der danach leer sein muss. */
+static void test_ext(const nhal_fs_file_v1* fs) {
+    CHECK(nhal_fs_file_has_ext(fs));
+    if (!nhal_fs_file_has_ext(fs)) return;
+#define DATEI DIR_NAME "/ext.txt"
+#define LINK DIR_NAME "/ext.link"
+    put_text(fs, DATEI, "inhalt");
+    CHECK_OK(fs->sync_dir(DIR_NAME));
+    CHECK(fs->sync_dir(DATEI).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(fs->sync_dir(DIR_NAME "/fehlt").code == NHAL_ERR_NOT_FOUND);
+
+    /* Rechte */
+    uint32_t mode = 0;
+    nhal_status st = fs->get_mode(DATEI, &mode);
+#if defined(NHAL_PLATFORM_XERNEL)
+    CHECK(st.code == NHAL_ERR_UNSUPPORTED);
+    CHECK(fs->set_mode(DATEI, 0600).code == NHAL_ERR_UNSUPPORTED);
+#else
+    CHECK_OK(st);
+    CHECK((mode & 0200u) != 0);
+    CHECK_OK(fs->set_mode(DATEI, 0444));
+    CHECK_OK(fs->get_mode(DATEI, &mode));
+    CHECK((mode & 0222u) == 0 && (mode & 0444u) == 0444u);
+#if !defined(_WIN32)
+    CHECK_OK(fs->set_mode(DATEI, 0640));
+    CHECK_OK(fs->get_mode(DATEI, &mode));
+    CHECK(mode == 0640);
+#endif
+    CHECK_OK(fs->set_mode(DATEI, 0644));
+    CHECK_OK(fs->get_mode(DATEI, &mode));
+    CHECK((mode & 0200u) != 0);
+    CHECK(fs->set_mode(DATEI, 01777).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(fs->get_mode(DIR_NAME "/fehlt", &mode).code == NHAL_ERR_NOT_FOUND);
+#endif
+
+    /* Links: relativ zum Ordner des Links */
+    bool is_link = true;
+    CHECK_OK(fs->is_link(DATEI, &is_link));
+    CHECK(!is_link);
+    CHECK(fs->is_link(DIR_NAME "/fehlt", &is_link).code == NHAL_ERR_NOT_FOUND);
+    st = fs->make_link("ext.txt", LINK);
+#if defined(NHAL_PLATFORM_XERNEL)
+    CHECK(st.code == NHAL_ERR_UNSUPPORTED);
+#else
+#if defined(_WIN32)
+    if (st.code == NHAL_ERR_UNAVAILABLE) printf("fs_test: symbolische Links ohne Rechte hier nicht möglich (%s)\n", st.reason);
+    else
+#endif
+    {
+        CHECK_OK(st);
+        CHECK_OK(fs->is_link(LINK, &is_link));
+        CHECK(is_link);
+        char target[64];
+        size_t len = 0;
+        CHECK_OK(fs->read_link(LINK, target, sizeof target, &len));
+        CHECK(len == 7 && strcmp(target, "ext.txt") == 0);
+        CHECK(fs->read_link(LINK, target, 7, &len).code == NHAL_ERR_INVALID_ARGUMENT && len == 7);
+        CHECK(fs->read_link(DATEI, target, sizeof target, &len).code == NHAL_ERR_INVALID_ARGUMENT);
+        CHECK(has_text(fs, LINK, "inhalt")); /* open folgt dem Link */
+        nhal_file_stat fst;
+        CHECK_OK(fs->stat(LINK, &fst));
+        CHECK(fst.exists && !fst.is_dir && fst.size == 6);
+        CHECK_OK(fs->remove(LINK)); /* entfernt nur den Link */
+        CHECK(has_text(fs, DATEI, "inhalt"));
+        /* Ziel muss nicht existieren */
+        CHECK_OK(fs->make_link("gibt-es-nicht", LINK));
+        CHECK_OK(fs->read_link(LINK, target, sizeof target, &len));
+        CHECK(strcmp(target, "gibt-es-nicht") == 0);
+        CHECK(fs->make_link("ext.txt", LINK).code != NHAL_OK); /* Link gibt es schon */
+        CHECK_OK(fs->remove(LINK));
+    }
+#endif
+
+    /* Sperren: zwei Öffnungen derselben Datei */
+    nhal_file* a = NULL;
+    nhal_file* b = NULL;
+    CHECK_OK(fs->open(DATEI, NHAL_FILE_READ | NHAL_FILE_WRITE, &a));
+    CHECK_OK(fs->open(DATEI, NHAL_FILE_READ, &b));
+    if (a && b) {
+        st = fs->lock(a, true, false);
+#if defined(NHAL_PLATFORM_XERNEL) || defined(__EMSCRIPTEN__)
+        CHECK(st.code == NHAL_ERR_UNSUPPORTED);
+        CHECK(fs->unlock(a).code == NHAL_ERR_UNSUPPORTED);
+#else
+        CHECK_OK(st);
+        CHECK(fs->lock(b, false, false).code == NHAL_ERR_BUSY);  /* exklusiv gehalten */
+        CHECK(fs->lock(b, true, false).code == NHAL_ERR_BUSY);
+        CHECK_OK(fs->unlock(a));
+        CHECK_OK(fs->lock(a, false, false));                     /* zwei Leser */
+        CHECK_OK(fs->lock(b, false, true));
+        CHECK_OK(fs->unlock(b));
+        CHECK_OK(fs->unlock(b));                                 /* ohne Sperre: kein Fehler */
+        CHECK_OK(fs->unlock(a));
+        CHECK_OK(fs->lock(b, true, true));
+        fs->close(b);                                            /* close gibt die Sperre frei */
+        b = NULL;
+        CHECK_OK(fs->lock(a, true, false));
+        CHECK_OK(fs->unlock(a));
+#endif
+    }
+    if (a) fs->close(a);
+    if (b) fs->close(b);
+    CHECK(fs->lock(NULL, true, false).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK_OK(fs->remove(DATEI));
+#undef DATEI
+#undef LINK
+    printf("fs_test: sync_dir, Rechte, Links und Sperren\n");
+}
+
 static void test_file(const nhal_fs_file_v1* fs) {
     nhal_file_stat st;
     CHECK_OK(fs->stat(DIR_NAME, &st));
@@ -382,6 +491,7 @@ int main(void) {
 
     test_file(fs);
     test_rename(fs);
+    test_ext(fs);
     const nhal_fs_async_read_v2* ar = nhal_get_fs_async_read_v2(ctx);
     if (ar) test_async(ar);
     if (ar) test_cancel_read(ar);

@@ -350,6 +350,78 @@ static void to_files(void) {
     printf("proc_test: Ausgabe an eine Datei angehängt\n");
 }
 
+/* Pseudo-Terminal: das Kind sieht ein Terminal mit der verlangten Größe, liest eine getippte Zeile. */
+static void pty(void) {
+    CHECK(nhal_proc_has_pty(P));
+    if (!nhal_proc_has_pty(P)) return;
+    const char* const a[] = { "tty", NULL };
+    nhal_proc_desc d = { sizeof d, NHAL_PROC_CHILD, a, NULL, NULL, NHAL_PROC_PTY, NULL, NULL, 100, 30 };
+    nhal_proc* p = NULL;
+    const nhal_status st = P->spawn(&d, &p);
+#if defined(_WIN32)
+    if (st.code == NHAL_ERR_UNSUPPORTED) {
+        printf("proc_test: PTY hier nicht verfügbar (%s)\n", st.reason);
+        return;
+    }
+#endif
+    CHECK_OK(st);
+    if (!p) return;
+    /* Erste Zeile abwarten, dann tippen. Das Terminal gibt Getipptes zurück (Echo). */
+    char out[2048];
+    size_t n = 0;
+    out[0] = '\0';
+    bool typed = false;
+    for (int i = 0; i < 1000; ++i) {
+        char buf[256];
+        size_t got = 0;
+        const nhal_status r = P->read(p, NHAL_PROC_STDOUT, buf, sizeof buf, &got);
+        if (r.code == NHAL_ERR_UNAVAILABLE) break;
+        if (r.code == NHAL_ERR_BUSY) {
+            uint32_t ev = 0;
+            P->wait(p, NHAL_PROC_READABLE_STDOUT, SEC / 100, &ev);
+            continue;
+        }
+        CHECK_OK(r);
+        for (size_t k = 0; k < got && n + 1 < sizeof out; ++k) out[n++] = buf[k];
+        out[n] = '\0';
+        if (!typed && strstr(out, "tty ")) {
+            CHECK_OK(P->resize(p, 120, 40)); /* während es läuft */
+            size_t w = 0;
+            CHECK_OK(P->write(p, "hallo pty\r", 10, &w));
+            CHECK(w == 10);
+            typed = true;
+        }
+    }
+    CHECK(strstr(out, "tty ja 100x30") != NULL);
+    CHECK(strstr(out, "<HALLO PTY>") != NULL);
+    if (!strstr(out, "<HALLO PTY>") || !strstr(out, "tty ja 100x30")) fprintf(stderr, "PTY-Ausgabe: %s\n", out);
+    CHECK(wait_exit(p).exit_code == 0);
+    size_t got = 0;
+    char buf[8];
+    CHECK(P->read(p, NHAL_PROC_STDERR, buf, sizeof buf, &got).code == NHAL_ERR_INVALID_ARGUMENT);
+    CHECK(P->close_stdin(p).code == NHAL_ERR_INVALID_ARGUMENT);
+    P->close(p);
+
+    /* PTY verträgt sich nicht mit Leitungen; resize ohne PTY ist ein Fehler */
+    d.flags = NHAL_PROC_PTY | NHAL_PROC_PIPE_STDOUT;
+    CHECK(P->spawn(&d, &p).code == NHAL_ERR_INVALID_ARGUMENT && !p);
+    const char* const e[] = { "exit", "0", NULL };
+    p = start(e, 0);
+    if (p) {
+        CHECK(P->resize(p, 80, 24).code == NHAL_ERR_INVALID_ARGUMENT);
+        wait_exit(p);
+        P->close(p);
+    }
+    /* Alter Aufrufer: struct_size ohne die PTY-Felder gilt weiter */
+    nhal_proc_desc old = { NHAL_PROC_DESC_MIN_SIZE, NHAL_PROC_CHILD, e, NULL, NULL, 0, NULL, NULL, 0, 0 };
+    CHECK_OK(P->spawn(&old, &p));
+    if (p) {
+        wait_exit(p);
+        P->close(p);
+    }
+    printf("proc_test: Pseudo-Terminal (Größe, Eingabe, resize), alte struct_size\n");
+}
+
 int main(void) {
     const nhal_request req = { NHAL_FEATURE_PROC_SPAWN, 1u, NHAL_REQUIRED };
     const nhal_manifest m = { &req, 1 };
@@ -365,6 +437,7 @@ int main(void) {
     exit_codes();
     supervise();
     to_files();
+    pty();
     /* Ein noch laufendes Programm räumt nhal_shutdown ab. */
     const char* const sl[] = { "sleep", NULL };
     nhal_proc* left = start(sl, 0);

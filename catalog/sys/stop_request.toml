@@ -1,0 +1,32 @@
+id = "sys.stop_request"
+version = 1
+status = "experimental"
+summary = "Aufforderungen des Systems zum Beenden (SIGTERM, Strg+C, Abmelden, Herunterfahren) abfangen und geordnet stoppen"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/posix/sys/stop_request.c"]
+note = "SIGTERM, SIGINT, SIGHUP über sigaction und eine Selbst-Pipe"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/windows/sys/stop_request.c"]
+link = ["user32"]
+note = "Strg+C und Konsolenfenster über SetConsoleCtrlHandler, Abmelden und Herunterfahren über ein unsichtbares Fenster; kein TERMINATE/HANGUP; Windows lässt bei CLOSE/LOGOFF/SHUTDOWN nur wenige Sekunden"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/posix/sys/stop_request.c"]
+note = "SIGTERM, SIGINT, SIGHUP über sigaction und eine Selbst-Pipe"
+
+[platforms.xernel]
+policy = "planned"
+note = "Xernel beendet Prozesse sofort (KILL wirkt wie SIGKILL); braucht zustellbare Signale oder eine Stopp-Nachricht"
+
+[platforms.web]
+policy = "reject"
+note = "Eine Seite endet ohne Frist zum Aufräumen; Schließen eines Tabs lässt sich nicht aufhalten"
+
+[platforms.console]
+policy = "external"

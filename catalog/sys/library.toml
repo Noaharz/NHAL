@@ -1,0 +1,32 @@
+id = "sys.library"
+version = 1
+status = "experimental"
+summary = "Bibliotheken zur Laufzeit laden und Symbole holen (Plugins, optionale Systembibliotheken)"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/sys/library.c"]
+note = "dlopen(RTLD_NOW | RTLD_LOCAL), dlsym, dlclose"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/sys/library.c"]
+note = "LoadLibraryExW (mit Ordner auch Abhängigkeiten neben der DLL), GetProcAddress, FreeLibrary"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/sys/library.c"]
+link = ["-ldl"]
+note = "dlopen(RTLD_NOW | RTLD_LOCAL), dlsym, dlclose"
+
+[platforms.xernel]
+policy = "reject"
+note = "Xernel startet nur statisch gelinkte Programme und hat keinen Lader für Bibliotheken"
+
+[platforms.web]
+policy = "reject"
+note = "WebAssembly-Programme sind statisch gelinkt; Nachladen ginge nur mit einem eigenen Build-Modus von Emscripten (MAIN_MODULE/SIDE_MODULE)"
+
+[platforms.console]
+policy = "external"

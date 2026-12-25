@@ -24,7 +24,7 @@ note = "OpenSSL 3, zur Laufzeit geladen (libssl.so.3)"
 
 [platforms.xernel]
 policy = "planned"
-note = "braucht eine TLS-Bibliothek in Xernel"
+note = "wartet auf Xernel: braucht eine sichere Zufallsquelle und eine TLS-Bibliothek in Xernel"
 
 [platforms.web]
 policy = "reject"

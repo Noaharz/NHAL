@@ -1,0 +1,33 @@
+id = "time.calendar"
+version = 1
+status = "experimental"
+summary = "Uhrzeit und Datum: Unix-Zeit in Nanosekunden, Zerlegen in UTC und Ortszeit, Zurückrechnen"
+requires = []
+
+[platforms.macos]
+policy = "native"
+sources = ["backends/common/time/calendar.c"]
+note = "clock_gettime(CLOCK_REALTIME), Zone über localtime_r"
+
+[platforms.windows]
+policy = "native"
+sources = ["backends/common/time/calendar.c"]
+note = "GetSystemTimePreciseAsFileTime (100 ns), Zone über SystemTimeToTzSpecificLocalTimeEx"
+
+[platforms.linux]
+policy = "native"
+sources = ["backends/common/time/calendar.c"]
+note = "clock_gettime(CLOCK_REALTIME), Zone über localtime_r"
+
+[platforms.xernel]
+policy = "native"
+sources = ["backends/common/time/calendar.c"]
+note = "clock_gettime(CLOCK_REALTIME) aus xlibc (ab Xernel 0.45); keine Zeitzonen, Ortszeit = UTC"
+
+[platforms.web]
+policy = "native"
+sources = ["backends/common/time/calendar.c"]
+note = "Date.now() (1 ms) und die Zone des Browsers über Emscripten"
+
+[platforms.console]
+policy = "external"

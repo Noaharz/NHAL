@@ -21,7 +21,7 @@
 #endif
 
 struct nhal_udp_socket {
-    SOCKET fd;
+    SOCKET fd; /* muss das erste Element bleiben: net.poll liest es */
     nhal_net_family family;
 };
 

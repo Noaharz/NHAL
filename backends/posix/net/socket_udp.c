@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 struct nhal_udp_socket {
-    int fd;
+    int fd; /* muss das erste Element bleiben: net.poll liest es */
     nhal_net_family family;
 };
 
