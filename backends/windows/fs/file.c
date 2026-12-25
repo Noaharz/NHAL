@@ -162,6 +162,27 @@ static nhal_status file_stat(const char* path, nhal_file_stat* out) {
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return nhal_status_ok();
         return nhal_win_error(err);
     }
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        /* Symbolischer Link: wie auf POSIX gilt das Ziel. CreateFileW folgt dem Link. */
+        wpath = nhal_win_wide(g_alloc, path, &wbytes);
+        if (!wpath) return INVALID_PATH;
+        HANDLE h = CreateFileW(wpath, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        const DWORD herr = GetLastError();
+        nhal_win_free_wide(g_alloc, wpath, wbytes);
+        if (h == INVALID_HANDLE_VALUE) {
+            if (herr == ERROR_FILE_NOT_FOUND || herr == ERROR_PATH_NOT_FOUND) return nhal_status_ok(); /* Ziel fehlt */
+            return nhal_win_error(herr);
+        }
+        BY_HANDLE_FILE_INFORMATION info;
+        const BOOL got = GetFileInformationByHandle(h, &info);
+        const DWORD ierr = GetLastError();
+        CloseHandle(h);
+        if (!got) return nhal_win_error(ierr);
+        data.dwFileAttributes = info.dwFileAttributes;
+        data.nFileSizeHigh = info.nFileSizeHigh;
+        data.nFileSizeLow = info.nFileSizeLow;
+    }
     out->exists = true;
     out->is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     out->size = out->is_dir ? 0 : ((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow;

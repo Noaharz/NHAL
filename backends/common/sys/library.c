@@ -35,16 +35,23 @@ static nhal_status lib_open(const char* path, nhal_library** out) {
     size_t wbytes = 0;
     wchar_t* wpath = nhal_win_wide(g_alloc, path, &wbytes);
     if (!wpath) return nhal_status_error(NHAL_ERR_INVALID_ARGUMENT, "Pfad ist kein gültiges UTF-8");
-    /* Mit Ordner: Abhängigkeiten auch neben der DLL suchen. */
-    const DWORD flags = has_dir(path) ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) : 0;
+    /* Mit Ordner: Abhängigkeiten auch neben der DLL suchen. LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR verlangt
+     * einen absoluten Pfad, darum vorher vervollständigen. */
+    wchar_t full[MAX_PATH * 4];
+    const bool dir = has_dir(path);
+    const DWORD full_len = dir ? GetFullPathNameW(wpath, (DWORD)(sizeof full / sizeof full[0]), full, NULL) : 0;
+    const bool absolute = full_len > 0 && full_len < sizeof full / sizeof full[0];
+    const wchar_t* load = absolute ? full : wpath;
+    const DWORD flags = absolute ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) : 0;
     const UINT old_mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
-    HMODULE h = LoadLibraryExW(wpath, NULL, flags);
+    HMODULE h = LoadLibraryExW(load, NULL, flags);
     const DWORD err = GetLastError();
     SetErrorMode(old_mode);
-    const DWORD attr = h ? 0 : GetFileAttributesW(wpath);
+    const DWORD attr = h ? 0 : GetFileAttributesW(load);
     nhal_win_free_wide(g_alloc, wpath, wbytes);
     if (!h) {
-        if (err == ERROR_MOD_NOT_FOUND && (!has_dir(path) || attr == INVALID_FILE_ATTRIBUTES))
+        /* Mit Ordner entscheidet, ob die Datei da ist; ohne Ordner sucht Windows selbst. */
+        if (dir ? attr == INVALID_FILE_ATTRIBUTES : err == ERROR_MOD_NOT_FOUND)
             return nhal_status_error(NHAL_ERR_NOT_FOUND, "Bibliothek nicht gefunden");
         if (err == ERROR_MOD_NOT_FOUND)
             return nhal_status_error(NHAL_ERR_UNAVAILABLE, "Bibliothek gefunden, aber eine ihrer Abhängigkeiten fehlt");
